@@ -1,5 +1,7 @@
 import {createManifestPublisher} from './lds-manifest-publisher.mjs';
 import {createSlotClient} from './lds-slot-transport.mjs';
+import {LdsReplicaSet} from './lds-replica-set.mjs';
+import {LdsRemoteStore} from './lds-transport.mjs';
 import {X509Certificate} from 'node:crypto';
 
 // Experimental composition root. Replica stores must independently authenticate
@@ -14,4 +16,17 @@ export function createNetworkPublisher({id,peers,tls,ballotWal,replicas,timeoutM
  createSlotClient({tls,peers:fixed,slot:'validation',timeoutMs});
  return createManifestPublisher({id,members,ballotWal,replicas,timeoutMs,
   rpcForSlot:slot=>createSlotClient({tls,peers:fixed,slot,timeoutMs})});
+}
+
+// Fixed membership: each replica endpoint must bind to the same certificate
+// identity as its consensus participant. Domains are deployment assertions.
+export function createDurableNetworkPublisher({replicaPeers,...config}){
+ const members=Object.keys(config.peers??{});
+ if(!replicaPeers||Object.keys(replicaPeers).length!==members.length)throw Error('replica membership mismatch');
+ const nodes=members.map(id=>{
+  const peer=replicaPeers[id];
+  if(!Object.hasOwn(replicaPeers,id)||peer?.fingerprint!==config.peers[id].fingerprint)throw Error('replica identity mismatch');
+  return {id,domain:peer.domain,store:new LdsRemoteStore({url:peer.url,fingerprint:peer.fingerprint,tls:config.tls,timeoutMs:config.timeoutMs})};
+ });
+ return createNetworkPublisher({...config,replicas:new LdsReplicaSet(nodes,{replicas:members.length})});
 }
