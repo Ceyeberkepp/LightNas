@@ -1,4 +1,5 @@
 import https from 'node:https';
+import tlsModule from 'node:tls';
 import {createHash} from 'node:crypto';
 const MAX=8388608;
 const digest=b=>createHash('sha256').update(b).digest('hex');
@@ -33,15 +34,16 @@ export function createReplicaServer({store,tls,allowedFingerprints,timeoutMs=100
  return server;
 }
 export class LdsRemoteStore{
- constructor({url,tls,timeoutMs=10000}){
+ constructor({url,tls,fingerprint,timeoutMs=10000}){
  const u=new URL(url);
  if(u.protocol!=='https:'||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new TypeError('HTTPS origin required');
- this.url=u.origin;this.tls=tlsOptions(tls);this.timeoutMs=deadline(timeoutMs);
+ if(typeof fingerprint!=='string'||!/^[A-F0-9]{2}(:[A-F0-9]{2}){31}$/.test(fingerprint))throw new TypeError('replica certificate fingerprint required');
+ this.fingerprint=fingerprint;this.url=u.origin;this.tls=tlsOptions(tls);this.timeoutMs=deadline(timeoutMs);
  }
  async request(method,id,body){
  if(!valid(id))throw new TypeError('invalid chunk ID');
  return new Promise((resolve,reject)=>{
- const req=https.request(new URL('/chunks/'+id,this.url),{...this.tls,method,agent:false,headers:body?{'content-length':body.length}:{}},async res=>{
+ const req=https.request(new URL('/chunks/'+id,this.url),{...this.tls,method,agent:false,checkServerIdentity:(host,cert)=>tlsModule.checkServerIdentity(host,cert)||(cert.fingerprint256!==this.fingerprint?Error('replica peer pin mismatch'):undefined),headers:body?{'content-length':body.length}:{}},async res=>{
  try{if(res.statusCode!==(method==='PUT'?201:200)){res.destroy();throw Error('replica HTTP '+res.statusCode)}resolve(await collect(res,method==='PUT'?64:MAX))}catch(e){res.destroy();reject(e)}
  });
  const timer=setTimeout(()=>req.destroy(Error('replica deadline exceeded')),this.timeoutMs);
