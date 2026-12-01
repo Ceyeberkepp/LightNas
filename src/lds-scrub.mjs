@@ -9,7 +9,7 @@ export async function scrubChunks({ids,nodes,limit=1000}){
  for(const id of new Set(ids)){
   const replicas=await Promise.all(nodes.map(async n=>{
    try{const b=await n.store.get(id);return {node:n.id,status:createHash('sha256').update(b).digest('hex')===id?'healthy':'corrupt'}}
-   catch(e){return {node:n.id,status:e.code==='ENOENT'?'missing':'unreadable'}}
+   catch(e){return {node:n.id,status:e?.code==='ENOENT'?'missing':e?.code==='LDS_CHECKSUM_MISMATCH'?'corrupt':'unreadable'}}
   }));
   results.push({id,replicas,healthy:replicas.filter(r=>r.status==='healthy').length});
  }
