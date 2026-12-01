@@ -26,3 +26,22 @@ test('rejects duplicate failure domains before writing',async()=>{
  await assert.rejects(repairMissingChunk(id,[a,b,c]),/placement/);
  assert.equal(b.writes,0);
 });
+
+import {LdsChunkStore} from '../src/lds-chunk-store.mjs';
+import {scrubChunks} from '../src/lds-scrub.mjs';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+test('real stores distinguish corruption from missing replicas without overwriting corruption',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'lds-repair-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const nodes=await Promise.all(['a','b','c'].map(async name=>({id:name,domain:name,store:await new LdsChunkStore(join(root,name)).init()})));
+ await nodes[0].store.put(bytes);
+ await nodes[2].store.put(bytes);
+ await writeFile(join(root,'c','chunks',id),Buffer.from('corrupt'));
+ const [before]=await scrubChunks({ids:[id],nodes});
+ assert.deepEqual(before.replicas.map(x=>x.status),['healthy','missing','corrupt']);
+ const repaired=await repairMissingChunk(id,nodes);
+ assert.deepEqual(repaired.results.map(x=>x.status),['healthy','repaired','corrupt']);
+ await assert.rejects(nodes[2].store.get(id),{code:'LDS_CHECKSUM_MISMATCH'});
+});
