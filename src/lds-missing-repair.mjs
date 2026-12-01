@@ -7,7 +7,7 @@ export async function repairMissingChunk(id,nodes){
  const hash=b=>createHash('sha256').update(b).digest('hex');
  const observations=await Promise.all(nodes.map(async n=>{
   try{const b=Buffer.from(await n.store.get(id));return hash(b)===id?{n,b,status:'healthy'}:{n,status:'corrupt'}}
-  catch(e){return {n,status:e?.code==='ENOENT'?'missing':'unreadable'}}
+  catch(e){return {n,status:e?.code==='ENOENT'?'missing':e?.code==='LDS_CHECKSUM_MISMATCH'?'corrupt':'unreadable'}}
  }));
  const source=observations.find(r=>r.status==='healthy');
  if(!source)throw Error('no verified repair source');
