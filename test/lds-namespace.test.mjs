@@ -35,3 +35,20 @@ test('namespace transactions survive reopen and torn WAL tail', async () => {
     await assert.rejects(ns.stat('/b'),{code:'ENOENT'});
   } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
 });
+
+test('oversized writes fail before touching chunks or namespace', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-limit-'));
+  let ns;
+  try {
+    let puts = 0;
+    const chunks = {put: async () => { puts++; throw Error('unexpected put'); }};
+    ns = await openNamespace(join(root,'namespace.wal'), chunks);
+    await ns.write('/empty', Buffer.alloc(0));
+    const oversized = new Uint8Array(67108865);
+    await assert.rejects(ns.write('/new', oversized), RangeError);
+    await assert.rejects(ns.writeRange('/empty', 0, oversized), RangeError);
+    assert.equal(puts, 0);
+    assert.equal((await ns.stat('/empty')).size, 0);
+    await assert.rejects(ns.stat('/new'), {code:'ENOENT'});
+  } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
+});
