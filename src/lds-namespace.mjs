@@ -78,6 +78,26 @@ export async function openNamespace(path, chunks) {
     const inode = {id:names.get(name)?.id ?? randomUUID(), size:bytes.length, chunks:ids};
     await commit({kind:'set',name,inode});
   }
+  // Copy-on-write: publish the new mapping only after all chunks are durable.
+  async function resizeChunks(name, old, size, offset, bytes) {
+    const unit = 1048576, ids = [];
+    for (let pos = 0; pos < size; pos += unit) {
+      const index = pos / unit, len = Math.min(unit, size - pos);
+      const prior = Math.max(0, Math.min(unit, old.size - pos));
+      const lo = Math.max(pos, offset), hi = Math.min(pos + len, offset + bytes.length);
+      const touched = bytes.length > 0 && hi > lo;
+      if (prior === len && !touched) { ids.push(old.chunks[index]); continue; }
+      const next = Buffer.alloc(len);
+      if (prior && !(touched && lo === pos && hi === pos + len)) {
+        const b = await chunks.get(old.chunks[index]);
+        if (b.length !== prior) throw Error('invalid chunk length');
+        b.copy(next, 0, 0, Math.min(prior, len));
+      }
+      if (touched) bytes.copy(next, lo - pos, lo - offset, hi - offset);
+      ids.push(await chunks.put(next));
+    }
+    await commit({kind:'set',name,inode:{id:old.id,size,chunks:ids}});
+  }
   return {
     stat: name => serial(() => structuredClone(lookup(name))),
     read: name => serial(() => read(name)),
@@ -87,10 +107,21 @@ export async function openNamespace(path, chunks) {
       const bytes = Buffer.from(data);
       return serial(() => replace(name,bytes));
     },
+    writeRange(name, offset, data) {
+      if (!(data instanceof Uint8Array)) return Promise.reject(TypeError('bytes required'));
+      const bytes = Buffer.from(data);
+      return serial(async () => {
+        const old = lookup(name);
+        if (!Number.isSafeInteger(offset) || offset < 0 || offset + bytes.length > 67108864)
+          throw RangeError('invalid range');
+        if (!bytes.length) return;
+        const size = Math.max(old.size, offset + bytes.length);
+        await resizeChunks(name, old, size, offset, bytes);
+      });
+    },
     truncate: (name,size) => serial(async () => {
       if (!Number.isSafeInteger(size) || size < 0 || size > 67108864) throw RangeError('invalid size');
-      const old = await read(name), next = Buffer.alloc(size);
-      old.copy(next); await replace(name,next);
+      await resizeChunks(name, lookup(name), size, 0, Buffer.alloc(0));
     }),
     rename: (name,to) => serial(async () => {
       lookup(name); valid(to);
