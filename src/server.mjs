@@ -2229,7 +2229,7 @@ async function api(req, res, url) {
     const id=String(url.searchParams.get('id')||'');if(!/^[a-z0-9._-]{1,160}$/.test(id))return send(res,400,{error:'Invalid catalog application'});
     const app=catalog.find(item=>item.id===id)||(await communityCatalog()).apps.find(item=>item.id===id);
     if(!app)return send(res,404,{error:'Catalog application not found'});
-    const icon=await appIconCache.get(app);if(!icon)return send(res,404,{error:'Application thumbnail unavailable'});
+    const icon=await appIconCache.get(app).catch(()=>null) || {contentType:'image/svg+xml',buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="10" fill="#64748b"/><path d="M12 12h10v10H12zm14 0h10v10H26zM12 26h10v10H12zm14 0h10v10H26z" fill="#fff"/></svg>')};
     res.writeHead(200,{'Content-Type':icon.contentType,'Content-Length':icon.buffer.length,'Cache-Control':'private, max-age=86400','X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'"});return res.end(icon.buffer);
   }
   if (req.method === 'GET' && url.pathname === '/api/catalog/builtin') {
