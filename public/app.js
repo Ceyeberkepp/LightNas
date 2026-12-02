@@ -137,7 +137,7 @@ function saveMobileFilesCache() {
 }
 
 const $ = (selector, parent = document) => parent.querySelector(selector);
-const $$ = (selector, parent = document) => [...parent.querySelectorAll(selector)];
+const $ = (selector, parent = document) => [...(parent?.querySelectorAll(selector) || [])];
 const themeChoices = ['system', 'light', 'dark'];
 let theme = themeChoices.includes(localStorage.getItem('lightnas-theme')) ? localStorage.getItem('lightnas-theme') : 'system';
 let overviewTimer = null;
@@ -3368,8 +3368,7 @@ function bindViewActions() {
     button.textContent = '↻'; button.title = 'Refreshing…'; button.setAttribute('aria-label', 'Refreshing');
     try {
       if (state.view === 'apps') {
-        await loadCommunityCatalog(true);
-        loadRuntimes(true).catch(() => null);
+        await Promise.all([loadCommunityCatalog(true), loadRuntimes(true)]);
       } else if (state.view === 'containers') {
         await Promise.all([loadContainers(), loadRuntimes(true)]);
       } else {
