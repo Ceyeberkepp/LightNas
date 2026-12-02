@@ -104,11 +104,13 @@ export async function openNamespace(path, chunks) {
     readRange: (name, offset, length) => serial(() => readRange(name, offset, length)),
     write(name, data) {
       if (!(data instanceof Uint8Array)) return Promise.reject(TypeError('bytes required'));
+      if (data.byteLength > 67108864) return Promise.reject(RangeError('invalid size'));
       const bytes = Buffer.from(data);
       return serial(() => replace(name,bytes));
     },
     writeRange(name, offset, data) {
       if (!(data instanceof Uint8Array)) return Promise.reject(TypeError('bytes required'));
+      if (data.byteLength > 67108864) return Promise.reject(RangeError('invalid range'));
       const bytes = Buffer.from(data);
       return serial(async () => {
         const old = lookup(name);
