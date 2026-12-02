@@ -52,6 +52,24 @@ export async function openNamespace(path, chunks) {
     }
     return Buffer.concat(parts, inode.size);
   }
+  async function readRange(name, offset, length) {
+    const inode = lookup(name);
+    if (!Number.isSafeInteger(offset) || offset < 0 ||
+        !Number.isSafeInteger(length) || length < 0 || length > 67108864)
+      throw RangeError('invalid range');
+    const count = Math.min(length, Math.max(0, inode.size - offset));
+    const out = Buffer.alloc(count);
+    for (let done = 0; done < count;) {
+      const pos = offset + done, index = Math.floor(pos / 1048576);
+      const b = await chunks.get(inode.chunks[index]);
+      if (b.length !== Math.min(1048576, inode.size - index * 1048576))
+        throw Error('invalid chunk length');
+      const start = pos % 1048576, n = Math.min(count - done, b.length - start);
+      b.copy(out, done, start, start + n);
+      done += n;
+    }
+    return out;
+  }
   async function commit(op) { await wal.append(op); apply(op); }
   async function replace(name, bytes) {
     valid(name);
@@ -63,6 +81,7 @@ export async function openNamespace(path, chunks) {
   return {
     stat: name => serial(() => structuredClone(lookup(name))),
     read: name => serial(() => read(name)),
+    readRange: (name, offset, length) => serial(() => readRange(name, offset, length)),
     write(name, data) {
       if (!(data instanceof Uint8Array)) return Promise.reject(TypeError('bytes required'));
       const bytes = Buffer.from(data);
