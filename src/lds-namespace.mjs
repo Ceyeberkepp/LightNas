@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 export async function openNamespace(path, chunks) {
   const wal = await openMetadataWal(path);
   const names = new Map();
-  let tail = Promise.resolve(), closed = false;
+  let tail = Promise.resolve(), closed = false, uncertain = false;
   const valid = name => {
     if (typeof name !== 'string' || !name.startsWith('/') || name === '/' ||
         name.includes('\0') || name.split('/').slice(1).some(p => !p || p === '.' || p === '..'))
@@ -33,7 +33,10 @@ export async function openNamespace(path, chunks) {
   catch (e) { await wal.close(); throw e; }
   function serial(fn) {
     if (closed) return Promise.reject(Error('namespace closed'));
-    const next = tail.then(fn);
+    const next = tail.then(() => {
+      if (uncertain) throw Error('namespace requires recovery');
+      return fn();
+    });
     tail = next.catch(() => {});
     return next;
   }
@@ -70,7 +73,12 @@ export async function openNamespace(path, chunks) {
     }
     return out;
   }
-  async function commit(op) { await wal.append(op); apply(op); }
+  async function commit(op) {
+    // An append failure can occur after bytes reach disk but before fsync returns.
+    // Do not serve stale mappings until replay resolves the outcome.
+    try { await wal.append(op); apply(op); }
+    catch (e) { uncertain = true; throw e; }
+  }
   async function replace(name, bytes) {
     valid(name);
     const ids = [];
