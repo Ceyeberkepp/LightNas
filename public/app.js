@@ -2591,7 +2591,20 @@ function moduleView(view) {
     const docker = state.runtimes?.docker;
     const builtInApps = state.builtinCatalog || state.runtimes?.catalog || [];
     const communityApps = state.communityCatalog?.apps || [];
-    const allApps = [...new Map([...builtInApps, ...communityApps].map(app => [app.id || `${app.source || ''}:${app.name}`, app])).values()];
+    // Group only equivalent single-image Docker recipes; retain original IDs for installed instances.
+    const groups = new Map();
+    for (const app of [...builtInApps, ...communityApps]) {
+      if (!app || !app.id) continue;
+      const image = String(app.image || '').trim().toLowerCase();
+      const name = String(app.name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+      const key = app.community && !app.installable || app.trueNasCatalog || !image || !name
+        ? 'id:' + app.id : 'recipe:' + name + ':' + image;
+      const existing = groups.get(key);
+      if (existing) {
+        if (!existing.catalogIds.includes(app.id)) existing.catalogIds.push(app.id);
+      } else groups.set(key, { ...app, catalogIds: [app.id] });
+    }
+    const allApps = [...groups.values()];
     const categories = [...new Set(allApps.map(app => app.category).filter(Boolean))].sort();
     const search = String(state.appSearch || '').trim().toLowerCase();
     const category = state.appCategory || '';
@@ -2620,11 +2633,12 @@ function moduleView(view) {
       </section>
       <div class="tool-grid app-catalog-grid">${visibleApps.map(app => {
         const instances = (docker?.containers || []).filter(container =>
-          container.catalogId === app.id || container.name === `lightnas-app-${app.id}`
+          app.catalogIds.some(id => container.catalogId === id || container.name === `lightnas-app-${id}`)
         );
         const searchText = `${app.name} ${app.category} ${app.description} ${app.image}`.toLowerCase();
         const namedInstances = instances.map(instance => {
-          const instanceName = instance.instanceName || (instance.name === `lightnas-app-${app.id}` ? 'default' : instance.name.replace(`lightnas-app-${app.id}-`, ''));
+          const originalId = app.catalogIds.find(id => instance.catalogId === id || instance.name === `lightnas-app-${id}`) || app.id;
+          const instanceName = instance.instanceName || (instance.name === `lightnas-app-${originalId}` ? 'default' : instance.name.replace(`lightnas-app-${originalId}-`, ''));
           return instanceName === 'default' ? '' : `<section class="app-instance-row"><div class="app-instance-summary"><b>${escapeHtml(instanceName)}</b></div></section>`;
         }).filter(Boolean);
         const instanceList = namedInstances.length ? `<div class="app-instance-list">${namedInstances.join('')}</div>` : '';
