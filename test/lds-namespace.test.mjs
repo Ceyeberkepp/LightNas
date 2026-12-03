@@ -52,3 +52,26 @@ test('oversized writes fail before touching chunks or namespace', async () => {
     await assert.rejects(ns.stat('/new'), {code:'ENOENT'});
   } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
 });
+
+test('namespace rejects oversized replay mappings and out-of-bounds range writes', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-replay-limit-'));
+  let ns;
+  try {
+    const path = join(root,'namespace.wal');
+    ns = await openNamespace(path, {});
+    await ns.write('/empty', Buffer.alloc(0));
+    await assert.rejects(ns.writeRange('/empty', 67108864, Buffer.from('x')), RangeError);
+    await assert.rejects(ns.writeRange('/empty', Number.MAX_SAFE_INTEGER, Buffer.alloc(0)), RangeError);
+    assert.equal((await ns.stat('/empty')).size, 0);
+    await ns.close();
+    ns = undefined;
+    const {openMetadataWal} = await import('../src/lds-metadata-wal.mjs');
+    const wal = await openMetadataWal(path);
+    try {
+      await wal.append({kind:'set', name:'/oversized', inode:{
+        id:'oversized', size:67108865, chunks:Array(65).fill('a'.repeat(64))
+      }});
+    } finally { await wal.close(); }
+    await assert.rejects(openNamespace(path, {}), /invalid inode/);
+  } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
+});
