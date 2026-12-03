@@ -75,3 +75,18 @@ test('namespace rejects oversized replay mappings and out-of-bounds range writes
     await assert.rejects(openNamespace(path, {}), /invalid inode/);
   } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
 });
+
+test('namespace rejects coercible non-string chunk identifiers on replay', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-chunk-id-'));
+  try {
+    const path = join(root,'namespace.wal');
+    const {openMetadataWal} = await import('../src/lds-metadata-wal.mjs');
+    const wal = await openMetadataWal(path);
+    try {
+      await wal.append({kind:'set', name:'/bad', inode:{
+        id:'bad', size:1, chunks:[['a'.repeat(64)]]
+      }});
+    } finally { await wal.close(); }
+    await assert.rejects(openNamespace(path, {}), /invalid inode/);
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
