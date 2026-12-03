@@ -20,7 +20,7 @@ export async function openNamespace(path, chunks) {
           !Number.isSafeInteger(op.inode.size) || op.inode.size < 0 || op.inode.size > 67108864 ||
           !Array.isArray(op.inode.chunks) ||
           op.inode.chunks.length !== Math.ceil(op.inode.size / 1048576) ||
-          op.inode.chunks.some(id => !/^[a-f0-9]{64}$/.test(id))) throw Error('invalid inode');
+          op.inode.chunks.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) throw Error('invalid inode');
       names.set(op.name, op.inode);
     } else if (op.kind === 'delete' && names.has(op.name)) names.delete(op.name);
     else if (op.kind === 'rename' && names.has(op.name)) {
