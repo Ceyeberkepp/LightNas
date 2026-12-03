@@ -17,7 +17,7 @@ export async function openNamespace(path, chunks) {
     valid(op.name);
     if (op.kind === 'set') {
       if (!op.inode || typeof op.inode.id !== 'string' ||
-          !Number.isSafeInteger(op.inode.size) || op.inode.size < 0 ||
+          !Number.isSafeInteger(op.inode.size) || op.inode.size < 0 || op.inode.size > 67108864 ||
           !Array.isArray(op.inode.chunks) ||
           op.inode.chunks.length !== Math.ceil(op.inode.size / 1048576) ||
           op.inode.chunks.some(id => !/^[a-f0-9]{64}$/.test(id))) throw Error('invalid inode');
@@ -118,7 +118,8 @@ export async function openNamespace(path, chunks) {
     },
     writeRange(name, offset, data) {
       if (!(data instanceof Uint8Array)) return Promise.reject(TypeError('bytes required'));
-      if (data.byteLength > 67108864) return Promise.reject(RangeError('invalid range'));
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > 67108864 ||
+          data.byteLength > 67108864 - offset) return Promise.reject(RangeError('invalid range'));
       const bytes = Buffer.from(data);
       return serial(async () => {
         const old = lookup(name);
