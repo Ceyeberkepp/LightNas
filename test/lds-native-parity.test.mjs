@@ -25,11 +25,11 @@ test('native adapter rejects fraudulent recovery, oversized output and deadlines
  const root=await mkdtemp(join(tmpdir(),'lds-native-parity-'));
  try {
   const binary=join(root,'worker');
-  await writeFile(binary,'#!/bin/sh\nprintf "\\000\\000"\n',{mode:0o700});
+  await writeFile(binary,'#!/bin/sh\ncat >/dev/null\nprintf "\\000\\000"\n',{mode:0o700});
   const p=new LdsNativeParity(binary);
   await assert.rejects(p.recover([null,...all.slice(1)],options),/checksum mismatch/);
   await assert.rejects(p.encode(data),/truncated/);
-  await writeFile(binary,'#!/bin/sh\nprintf "123456789"\n',{mode:0o700});
+  await writeFile(binary,'#!/bin/sh\ncat >/dev/null\nprintf "123456789"\n',{mode:0o700});
   await assert.rejects(p.encode(data),/exceeds expected size/);
   await writeFile(binary,'#!/bin/sh\nexec sleep 5\n',{mode:0o700});
   await assert.rejects(new LdsNativeParity(binary,{timeoutMs:50}).encode(data),/deadline/);
