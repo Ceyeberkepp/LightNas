@@ -34,7 +34,7 @@ document.addEventListener('change', async event => {
   const error = document.querySelector('[data-favicon-error]');
   if (file.size > 1024 * 1024) { if (error) error.textContent = 'Favicon must be under 1 MiB.'; return; }
   try {
-    const response = await fetch('/api/branding/favicon', { method: 'PUT', headers: { 'Content-Type': file.type || (file.name.toLowerCase().endsWith('.ico') ? 'image/x-icon' : 'application/octet-stream') }, body: file, credentials: 'same-origin' });
+    const response = await fetch('/api/branding/favicon', { method: 'PUT', headers: { 'X-LightNAS-Request': '1', 'Content-Type': file.type || (file.name.toLowerCase().endsWith('.ico') ? 'image/x-icon' : 'application/octet-stream') }, body: file, credentials: 'same-origin' });
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Favicon upload failed.');
     if (error) error.textContent = 'Favicon saved.';
     refreshBrowserFavicon();
@@ -45,7 +45,7 @@ document.addEventListener('click', async event => {
   if (event.target?.id !== 'favicon-reset') return;
   const error = document.querySelector('[data-favicon-error]');
   try {
-    const response = await fetch('/api/branding/favicon', { method: 'DELETE', credentials: 'same-origin' });
+    const response = await fetch('/api/branding/favicon', { method: 'DELETE', headers: { 'X-LightNAS-Request': '1' }, credentials: 'same-origin' });
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Favicon reset failed.');
     if (error) error.textContent = 'Default favicon restored.';
     refreshBrowserFavicon();
@@ -2026,28 +2026,28 @@ async function ensureUploadDirectories(paths) {
   const byDepth = new Map();
   for (const path of paths) {
     const parts = String(path || '').split('/').filter(Boolean);
-    for (let index = 1; index < parts.length; index += 1) {
-      const depth = index;
+    for (let depth = 1; depth < parts.length; depth += 1) {
       if (!byDepth.has(depth)) byDepth.set(depth, new Set());
-      byDepth.get(depth).add(parts.slice(0, index).join('/'));
+      byDepth.get(depth).add(parts.slice(0, depth).join('/'));
     }
   }
-  // Parent directories must exist before their children, but independent
-  // folders at the same depth can be created concurrently. Limit in-flight
-  // requests to avoid overloading small appliances.
+  // Parents finish before children; independent directories are prepared
+  // concurrently. Stop scheduling on errors and drain already-started
+  // requests before rejecting so upload retries cannot race this batch.
   for (const depth of [...byDepth.keys()].sort((a, b) => a - b)) {
     const folders = [...byDepth.get(depth)];
-    let next = 0;
+    let next = 0, failure, failed = false;
     await Promise.all(Array.from({ length: Math.min(6, folders.length) }, async () => {
-      while (next < folders.length) {
+      while (!failed && next < folders.length) {
         const folder = folders[next++];
         try {
           await request(`/api/files?path=${encodeURIComponent(folder)}`, { method: 'POST', body: '{}' });
         } catch (error) {
-          if (error.status !== 409) throw error;
+          if (error?.status !== 409 && !failed) { failure = error; failed = true; }
         }
       }
     }));
+    if (failed) throw failure;
   }
 }
 
@@ -3478,6 +3478,16 @@ function bindViewActions() {
     if (terminalWindow) terminalWindow.focus();
     else toast('The browser blocked the terminal window. Allow pop-ups for this LightNAS site.');
   }));
+  // Explain nested-LXC AppArmor failures in the Apps GUI without silently
+  // weakening Docker container isolation or changing the host configuration.
+  const appActionError = error => {
+    const message = String(error?.message || 'Application operation failed.');
+    if (/docker-default|apparmor_parser|not policy admin/i.test(message) &&
+        /apparmor|policy admin/i.test(message)) {
+      return 'Docker cannot load its AppArmor profile inside this LXC. The application was not started. Ask the Proxmox administrator to review nested-container AppArmor policy; do not disable host AppArmor. An explicit per-container compatibility override may work but reduces isolation. Details: ' + message;
+    }
+    return message;
+  };
   document.querySelectorAll('#content [data-app-action]').forEach(button => button.addEventListener('click', async () => {
     const { appId, appAction, appInstance, appHostPort } = button.dataset;
     const instanceName = appInstance || 'default';
@@ -3491,7 +3501,7 @@ function bindViewActions() {
       await loadRuntimes(true);
       toast(`${instanceName}: ${appAction} complete.`);
     }
-    catch (error) { toast(error.message); button.disabled = false; }
+    catch (error) { toast(appActionError(error)); button.disabled = false; }
   }));
   for (const [selector, path, message] of [['#container-form', '/api/containers', 'Container created.'], ['#vm-form', '/api/vms', 'VM creation submitted. Check the host task status.']]) {
     $(selector, $('#content'))?.addEventListener('submit', async event => {
