@@ -145,3 +145,31 @@ test('namespace rejects coercible non-string chunk identifiers on replay', async
     await assert.rejects(openNamespace(path, {}), /invalid inode/);
   } finally { await rm(root,{recursive:true,force:true}); }
 });
+
+test('failed chunk publication preserves previous inode across reopen', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-failed-publication-'));
+  let ns;
+  try {
+    const store = await new LdsChunkStore(root).init();
+    const path = join(root,'namespace.wal');
+    let fail = false, puts = 0;
+    const chunks = {
+      get: id => store.get(id),
+      put: async bytes => {
+        if (fail && ++puts === 2) throw Error('injected chunk failure');
+        return store.put(bytes);
+      }
+    };
+    ns = await openNamespace(path,chunks);
+    await ns.write('/a',Buffer.from('original'));
+    const before = await ns.stat('/a');
+    fail = true;
+    await assert.rejects(ns.write('/a',Buffer.alloc(1048577,7)), /injected chunk failure/);
+    assert.deepEqual(await ns.stat('/a'),before);
+    assert.equal((await ns.read('/a')).toString(),'original');
+    await ns.close();
+    ns = await openNamespace(path,store);
+    assert.deepEqual(await ns.stat('/a'),before);
+    assert.equal((await ns.read('/a')).toString(),'original');
+  } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
+});
