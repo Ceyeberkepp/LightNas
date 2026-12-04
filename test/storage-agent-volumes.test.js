@@ -15,3 +15,16 @@ test('changed disk identity blocks approval without writes',async()=>{const e=aw
 test('cancelled initialization never writes',async()=>{const e=await setup();const j=await e.op.preview(input);const done=finish(e.op);await e.op.approve(j.id,j.approvalHash,j.impact.confirmation);await e.op.cancel(j.id);assert.equal((await done).status,'cancelled');assert.equal(e.writes,0);});
 test('restart marks active work interrupted rather than replaying writes',async()=>{const e=await setup();const j=await e.op.preview(input);j.status='running';j.commitStarted=true;await e.op.save();const next=new Operations({dir:e.dir,adapter:{},discover:async()=>hardware()});await next.init();assert.equal(next.jobs.get(j.id).status,'interrupted');assert.equal(e.writes,0);});
 test('preview tampering invalidates approval',async()=>{const e=await setup();const j=await e.op.preview(input);j.impact.command.push('/dev/sdc');await assert.rejects(e.op.approve(j.id,j.approvalHash,j.impact.confirmation),/Invalid/);assert.equal(e.writes,0);});
+
+test('RAID0, JBOD and RAID10 produce explicit layouts and conservative capacity estimates',()=>{
+ const h=hardware();h.disks.push(disk('C','/dev/sdc'),disk('D','/dev/sdd'));h.disks[3].size=20*1024**3;
+ const base={...input,type:'pool.create',filesystem:'btrfs',diskIds:['A','B','C','D']};
+ for(const [profile,capacity,redundant,metadata] of [['raid0',40,false,'raid1'],['single',50,false,'raid1'],['raid10',20,true,'raid10']]){
+  const p=planVolume({...base,profile},h);
+  assert.equal(p.profile,profile);assert.equal(p.layout.capacityEstimateBytes,capacity*1024**3);
+  assert.equal(p.layout.redundant,redundant);assert.deepEqual(p.command.slice(3,7),['-d',profile,'-m',metadata]);
+ }
+ for(const profile of ['raid5','raid6','invalid'])assert.throws(()=>planVolume({...base,profile},h));
+ assert.throws(()=>planVolume({...base,profile:'raid10',diskIds:['A','B','C']},h),/even number/);
+ h.filesystems.push({devices:['/dev/sdc']});assert.throws(()=>planVolume({...base,profile:'raid1'},h),/active dependents/);
+});

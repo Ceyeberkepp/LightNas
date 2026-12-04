@@ -1,11 +1,32 @@
 import {openMetadataWal} from './lds-metadata-wal.mjs';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 
 // Local-only namespace. Caller must hold exclusive ownership of WAL and chunks.
 // No distributed publication, mount integration or garbage collection.
 export async function openNamespace(path, chunks) {
   const wal = await openMetadataWal(path);
-  const names = new Map();
+  let names = new Map();
+  const snapshots = new Map();
+  const maxSnapshots = 64;
+  let dirs = new Map([['/', {id:'root',type:'directory'}]]);
+  const fsError = (code, message) => Object.assign(Error(message), {code});
+  const parent = name => name.slice(0,name.lastIndexOf('/')) || '/';
+  const exists = name => names.has(name) || dirs.has(name);
+  const children = name => [...dirs.keys(),...names.keys()].filter(p => p !== name && parent(p) === name);
+  function requireParent(name) {
+    const p = parent(name);
+    if (names.has(p)) throw fsError('ENOTDIR','parent is a file');
+    if (!dirs.has(p)) throw fsError('ENOENT','parent directory not found');
+  }
+  // Earlier experimental WALs allowed flat paths with implicit parents.
+  // Reconstruct them deterministically, but never hide a conflicting file.
+  function legacyParents(name) {
+    const p = parent(name);
+    if (dirs.has(p)) return;
+    if (names.has(p)) throw fsError('ENOTDIR','legacy namespace parent is a file');
+    legacyParents(p);
+    dirs.set(p,{id:'legacy-'+createHash('sha256').update(p).digest('hex'),type:'directory'});
+  }
   let tail = Promise.resolve(), closed = false, uncertain = false;
   const valid = name => {
     if (typeof name !== 'string' || !name.startsWith('/') || name === '/' ||
@@ -13,9 +34,54 @@ export async function openNamespace(path, chunks) {
       throw Error('invalid file path');
     return name;
   };
-  function apply(op) {
+  function snapshotName(name) {
+    if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name))
+      throw fsError('EINVAL','invalid snapshot name');
+    return name;
+  }
+  function getSnapshot(name) {
+    const entry = snapshots.get(snapshotName(name));
+    if (!entry) throw fsError('ENOENT','snapshot not found');
+    return entry;
+  }
+  function apply(op, replay = false) {
+    if (op.kind === 'snapshot-create') {
+      snapshotName(op.name);
+      if (snapshots.has(op.name) || snapshots.size >= maxSnapshots ||
+          !Number.isSafeInteger(op.createdAt) || op.createdAt < 0)
+        throw Error('invalid snapshot creation');
+      // Inodes are replaced, never mutated. Share immutable mappings, not data.
+      snapshots.set(op.name,{createdAt:op.createdAt,names:new Map(names),dirs:new Map(dirs)});
+      return;
+    }
+    if (op.kind === 'snapshot-delete') {
+      getSnapshot(op.name); snapshots.delete(op.name); return;
+    }
+    if (op.kind === 'snapshot-restore') {
+      const entry = getSnapshot(op.name);
+      names = new Map(entry.names); dirs = new Map(entry.dirs); return;
+    }
     valid(op.name);
-    if (op.kind === 'set') {
+    if (op.kind === 'mkdir') {
+      requireParent(op.name);
+      if (exists(op.name) || typeof op.id !== 'string' || !op.id) throw Error('invalid directory creation');
+      dirs.set(op.name,{id:op.id,type:'directory'});
+    } else if (op.kind === 'rmdir') {
+      if (!dirs.has(op.name) || children(op.name).length) throw Error('invalid directory removal');
+      dirs.delete(op.name);
+    } else if (op.kind === 'move-directory') {
+      valid(op.to);
+      requireParent(op.to);
+      if (!dirs.has(op.name) || exists(op.to) || op.to.startsWith(op.name+'/')) throw Error('invalid directory move');
+      for (const map of [dirs,names]) {
+        const entries = [...map].filter(([key]) => key === op.name || key.startsWith(op.name+'/'));
+        for (const [key] of entries) map.delete(key);
+        for (const [key,value] of entries) map.set(op.to+key.slice(op.name.length),value);
+      }
+    } else if (op.kind === 'set') {
+      if (replay && !op.strict) legacyParents(op.name);
+      requireParent(op.name);
+      if (dirs.has(op.name)) throw fsError('EISDIR','path is a directory');
       if (!op.inode || typeof op.inode.id !== 'string' ||
           !Number.isSafeInteger(op.inode.size) || op.inode.size < 0 || op.inode.size > 67108864 ||
           !Array.isArray(op.inode.chunks) ||
@@ -25,11 +91,14 @@ export async function openNamespace(path, chunks) {
     } else if (op.kind === 'delete' && names.has(op.name)) names.delete(op.name);
     else if (op.kind === 'rename' && names.has(op.name)) {
       valid(op.to);
+      if (replay && !op.strict) legacyParents(op.to);
+      requireParent(op.to);
+      if (dirs.has(op.to)) throw fsError('EISDIR','destination is a directory');
       const inode = names.get(op.name);
       names.delete(op.name); names.set(op.to, inode);
     } else throw Error('invalid namespace transaction');
   }
-  try { for (const {value} of wal.replay()) apply(value); }
+  try { for (const {value} of wal.replay()) apply(value,true); }
   catch (e) { await wal.close(); throw e; }
   function serial(fn) {
     if (closed) return Promise.reject(Error('namespace closed'));
@@ -40,13 +109,14 @@ export async function openNamespace(path, chunks) {
     tail = next.catch(() => {});
     return next;
   }
-  function lookup(name) {
-    const inode = names.get(valid(name));
+  function lookup(name, fileMap = names, dirMap = dirs) {
+    if (name === '/' || dirMap.has(valid(name))) throw fsError('EISDIR','path is a directory');
+    const inode = fileMap.get(name);
     if (!inode) throw Object.assign(Error('file not found'), {code:'ENOENT'});
     return inode;
   }
-  async function read(name) {
-    const inode = lookup(name);
+  async function read(name, fileMap = names, dirMap = dirs) {
+    const inode = lookup(name,fileMap,dirMap);
     const parts = [];
     for (const [i,id] of inode.chunks.entries()) {
       const b = await chunks.get(id);
@@ -55,8 +125,8 @@ export async function openNamespace(path, chunks) {
     }
     return Buffer.concat(parts, inode.size);
   }
-  async function readRange(name, offset, length) {
-    const inode = lookup(name);
+  async function readRange(name, offset, length, fileMap = names, dirMap = dirs) {
+    const inode = lookup(name,fileMap,dirMap);
     if (!Number.isSafeInteger(offset) || offset < 0 ||
         !Number.isSafeInteger(length) || length < 0 || length > 67108864)
       throw RangeError('invalid range');
@@ -76,11 +146,13 @@ export async function openNamespace(path, chunks) {
   async function commit(op) {
     // An append failure can occur after bytes reach disk but before fsync returns.
     // Do not serve stale mappings until replay resolves the outcome.
-    try { await wal.append(op); apply(op); }
+    try { await wal.append({...op,strict:true}); apply(op); }
     catch (e) { uncertain = true; throw e; }
   }
   async function replace(name, bytes) {
     valid(name);
+    requireParent(name);
+    if (dirs.has(name)) throw fsError('EISDIR','path is a directory');
     const ids = [];
     for (let i=0;i<bytes.length;i+=1048576) ids.push(await chunks.put(bytes.subarray(i,i+1048576)));
     const inode = {id:names.get(name)?.id ?? randomUUID(), size:bytes.length, chunks:ids};
@@ -106,8 +178,65 @@ export async function openNamespace(path, chunks) {
     }
     await commit({kind:'set',name,inode:{id:old.id,size,chunks:ids}});
   }
+  function listDirectory(name, fileMap = names, dirMap = dirs) {
+    if (name !== '/') valid(name);
+    if (fileMap.has(name)) throw fsError('ENOTDIR','path is a file');
+    if (!dirMap.has(name)) throw fsError('ENOENT','directory not found');
+    return [...dirMap.keys(),...fileMap.keys()].filter(p => p !== name && parent(p) === name)
+      .sort().map(path => ({name:path.slice(path.lastIndexOf('/')+1),type:dirMap.has(path)?'directory':'file'}));
+  }
   return {
-    stat: name => serial(() => structuredClone(lookup(name))),
+    createSnapshot: name => serial(async () => {
+      snapshotName(name);
+      if (snapshots.has(name)) throw fsError('EEXIST','snapshot already exists');
+      if (snapshots.size >= maxSnapshots) throw fsError('ENOSPC','snapshot limit reached');
+      await commit({kind:'snapshot-create',name,createdAt:Date.now()});
+    }),
+    listSnapshots: () => serial(() => [...snapshots].map(([name,s]) => ({
+      name,createdAt:s.createdAt,files:s.names.size,directories:s.dirs.size-1
+    }))),
+    deleteSnapshot: name => serial(async () => {
+      getSnapshot(name); await commit({kind:'snapshot-delete',name});
+    }),
+    restoreSnapshot: (name, confirmation) => serial(async () => {
+      getSnapshot(name);
+      if (confirmation !== 'RESTORE '+name) throw fsError('EINVAL','snapshot restore confirmation required');
+      await commit({kind:'snapshot-restore',name});
+    }),
+    snapshotStat: (snapshot,name) => serial(() => {
+      const s = getSnapshot(snapshot);
+      return structuredClone(s.dirs.get(name === '/' ? name : valid(name)) || lookup(name,s.names,s.dirs));
+    }),
+    snapshotReaddir: (snapshot,name) => serial(() => {
+      const s = getSnapshot(snapshot); return listDirectory(name,s.names,s.dirs);
+    }),
+    snapshotRead: (snapshot,name) => serial(() => {
+      const s = getSnapshot(snapshot); return read(name,s.names,s.dirs);
+    }),
+    snapshotReadRange: (snapshot,name,offset,length) => serial(() => {
+      const s = getSnapshot(snapshot); return readRange(name,offset,length,s.names,s.dirs);
+    }),
+    referencedChunks: () => serial(() => {
+      const ids = new Set();
+      for (const map of [names,...[...snapshots.values()].map(s=>s.names)])
+        for (const inode of map.values()) for (const id of inode.chunks) ids.add(id);
+      return [...ids].sort();
+    }),
+    stat: name => serial(() => structuredClone(dirs.get(name === '/' ? name : valid(name)) || lookup(name))),
+    mkdir: name => serial(async () => {
+      valid(name); requireParent(name);
+      if (exists(name)) throw fsError('EEXIST','path already exists');
+      await commit({kind:'mkdir',name,id:randomUUID()});
+    }),
+    readdir: name => serial(() => listDirectory(name)),
+    rmdir: name => serial(async () => {
+      if (name === '/') throw fsError('EBUSY','cannot remove root');
+      valid(name);
+      if (names.has(name)) throw fsError('ENOTDIR','path is a file');
+      if (!dirs.has(name)) throw fsError('ENOENT','directory not found');
+      if (children(name).length) throw fsError('ENOTEMPTY','directory not empty');
+      await commit({kind:'rmdir',name});
+    }),
     read: name => serial(() => read(name)),
     readRange: (name, offset, length) => serial(() => readRange(name, offset, length)),
     write(name, data) {
@@ -135,8 +264,18 @@ export async function openNamespace(path, chunks) {
       await resizeChunks(name, lookup(name), size, 0, Buffer.alloc(0));
     }),
     rename: (name,to) => serial(async () => {
-      lookup(name); valid(to);
-      await commit({kind:'rename',name,to});
+      valid(name); valid(to);
+      if (!exists(name)) throw fsError('ENOENT','path not found');
+      if (name === to) return;
+      requireParent(to);
+      if (dirs.has(name)) {
+        if (to.startsWith(name+'/')) throw fsError('EINVAL','cannot move directory inside itself');
+        if (exists(to)) throw fsError('EEXIST','directory move requires unused destination');
+        await commit({kind:'move-directory',name,to});
+      } else {
+        if (dirs.has(to)) throw fsError('EISDIR','destination is a directory');
+        await commit({kind:'rename',name,to});
+      }
     }),
     delete: name => serial(async () => {
       lookup(name); await commit({kind:'delete',name});

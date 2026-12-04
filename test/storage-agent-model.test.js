@@ -15,3 +15,25 @@ test('managed configuration already in place is a no-op without reload',async()=
 test('SMART bitmask failures still preserve reported health and missing signatures fail closed',async()=>{const {inventory}=await import('../src/storage-agent/storage.js');const data=await inventory(async bin=>{if(bin.endsWith('lsblk'))return {ok:true,stdout:JSON.stringify({blockdevices:[{type:'disk',path:'/dev/testdisk',size:1024**3,serial:'T'}]})};if(bin.endsWith('smartctl'))return {ok:false,stdout:JSON.stringify({smart_status:{passed:false},smartctl:{exit_status:8},temperature:{current:42}})};return {ok:false,stdout:''};});assert.equal(data.health[0].status,'Critical');assert.equal(data.health[0].temperature,42);assert.equal(data.disks[0].signatures,null);assert.equal(data.disks[0].udev,null);});
 test('multi-device Btrfs is one filesystem resource with all backing devices',()=>{const data=normalize([{type:'disk',path:'/dev/sda',serial:'A',size:10,fstype:'btrfs',uuid:'shared',mountpoints:['/data']},{type:'disk',path:'/dev/sdb',serial:'B',size:10,fstype:'btrfs',uuid:'shared',mountpoints:[]}]);assert.equal(data.filesystems.length,1);assert.deepEqual(data.filesystems[0].devices,['/dev/sda','/dev/sdb']);assert.equal(data.pools.length,1);assert.equal(data.disks.length,2);});
 test('share host-configuration drift invalidates approved previews',async()=>{const {op}=await engine();let context={samba:'initial'};op.adapter.context=async()=>context;const j=await op.preview({type:'shares.replace',shares:[share]});context={samba:'edited'};await assert.rejects(op.approve(j.id,j.approvalHash),/configuration changed/);});
+
+test('additive sharing preserves current shares and rejects duplicate definitions',async()=>{
+ const {op}=await engine();
+ const initial=await op.preview({type:'shares.replace',shares:[share]});
+ const first=finish(op);await op.approve(initial.id,initial.approvalHash);await first;
+ const next={name:'photos',path:'/srv/lightnas/photos',protocol:'nfs',readOnly:true,clients:['192.168.1.0/24']};
+ const preview=await op.preview({type:'shares.add',share:next});
+ assert.deepEqual(preview.impact.shares,validateShares([share,next]));
+ assert.match(preview.impact.warning,/preserves all existing/);
+ await assert.rejects(op.preview({type:'shares.add',share}),/duplicate/);
+ const done=finish(op);await op.approve(preview.id,preview.approvalHash);
+ assert.equal((await done).status,'succeeded');
+ assert.deepEqual(JSON.parse((await op.adapter.snapshot()).manifest),validateShares([share,next]));
+});
+test('additive sharing fails closed when a newer configuration appears before approval',async()=>{
+ const {op,change}=await engine();
+ const initial=await op.preview({type:'shares.replace',shares:[share]});
+ const first=finish(op);await op.approve(initial.id,initial.approvalHash);await first;
+ const next={...share,name:'photos',path:'/srv/lightnas/photos'};
+ const preview=await op.preview({type:'shares.add',share:next});
+ change();await assert.rejects(op.approve(preview.id,preview.approvalHash),/changed/);
+});

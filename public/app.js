@@ -1,4 +1,5 @@
 import {setProfileImageSource} from './profile-image-source.js';
+import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
 function applySettingsTab(tab) {
   const dashboard = document.querySelector('[data-settings-tab-content]');
@@ -34,7 +35,7 @@ document.addEventListener('change', async event => {
   const error = document.querySelector('[data-favicon-error]');
   if (file.size > 1024 * 1024) { if (error) error.textContent = 'Favicon must be under 1 MiB.'; return; }
   try {
-    const response = await fetch('/api/branding/favicon', { method: 'PUT', headers: { 'Content-Type': file.type || (file.name.toLowerCase().endsWith('.ico') ? 'image/x-icon' : 'application/octet-stream') }, body: file, credentials: 'same-origin' });
+    const response = await fetch('/api/branding/favicon', { method: 'PUT', headers: { 'X-LightNAS-Request': '1', 'Content-Type': file.type || (file.name.toLowerCase().endsWith('.ico') ? 'image/x-icon' : 'application/octet-stream') }, body: file, credentials: 'same-origin' });
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Favicon upload failed.');
     if (error) error.textContent = 'Favicon saved.';
     refreshBrowserFavicon();
@@ -45,7 +46,7 @@ document.addEventListener('click', async event => {
   if (event.target?.id !== 'favicon-reset') return;
   const error = document.querySelector('[data-favicon-error]');
   try {
-    const response = await fetch('/api/branding/favicon', { method: 'DELETE', credentials: 'same-origin' });
+    const response = await fetch('/api/branding/favicon', { method: 'DELETE', headers: { 'X-LightNAS-Request': '1' }, credentials: 'same-origin' });
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Favicon reset failed.');
     if (error) error.textContent = 'Default favicon restored.';
     refreshBrowserFavicon();
@@ -605,6 +606,24 @@ function overviewComputeInventory() {
   return `<div class="overview-compute-list">${entries.map(item => `<button class="overview-compute-row" type="button" data-view-link="${item.view}"><span class="overview-compute-type">${escapeHtml(item.type)}</span><div><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.detail)}</small></div><span class="compute-status"><i class="${/running|active|up/i.test(String(item.status)) ? 'online' : 'offline'}"></i>${escapeHtml(item.status)}</span></button>`).join('')}</div>`;
 }
 
+document.addEventListener('lightnas-shares-updated', async () => {
+  try { state.overview = await request('/api/overview'); window.LightNASOverview = state.overview; if (state.view === 'shares') render('shares'); }
+  catch (error) { toast('Share saved. Refresh to update the list: ' + error.message); }
+});
+
+function guidedWorkflowPanel() {
+  const {cards,warnings} = guidedWorkflowModel({
+    overview:state.overview, users:state.users, runtimes:state.runtimes,
+    runtimeError:state.runtimeError, canView
+  });
+  if (!cards.length && !warnings.length) return '';
+  return `<section class="panel ln-guided-workflows" aria-label="Getting things done">
+    <div class="panel-head"><div><h2>Getting things done</h2><p class="muted">Start here or jump directly to any existing workspace.</p></div></div>
+    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><button type="button" class="secondary" data-view-link="storage">Review storage</button></div>` : ''}
+    <div class="ln-guided-grid">${cards.map(card => `<article class="ln-guided-card"><div><h3>${escapeHtml(card.title)}</h3><small>${escapeHtml(card.status)}</small></div><p>${escapeHtml(card.description)}</p><button class="secondary" type="button" data-view-link="${card.view}">${escapeHtml(card.action)} <span aria-hidden="true">→</span></button></article>`).join('')}</div>
+  </section>`;
+}
+
 function homeView() {
   const { system, filesystems, storage, activity, appliance } = state.overview;
   const visibleStorage = storage.usableStorage || storage.virtualStorage || storage.local || { totalBytes: 0, usedBytes: 0, availableBytes: 0, usedPercent: 0, count: 0 };
@@ -624,10 +643,10 @@ function homeView() {
       <div class="ln-home-intro-actions"><span class="ln-live-state"><i aria-hidden="true"></i> Live monitoring</span><button class="secondary refresh-icon-button" data-action="refresh" aria-label="Refresh system status" title="Refresh system status"><span aria-hidden="true">↻</span></button></div>
     </section>
     <section class="ln-home-kpis" aria-label="Live system summary">
-      <article class="ln-kpi ln-kpi-health"><span class="ln-kpi-symbol" aria-hidden="true">✓</span><div><small>System status</small><strong>Healthy</strong><span>${escapeHtml(appliance.deviceName || 'LightNAS')} · Online</span></div></article>
+      <article class="ln-kpi ln-kpi-health"><span class="ln-kpi-symbol" aria-hidden="true">✓</span><div><small>System status</small><strong>Online</strong><span>${escapeHtml(appliance.deviceName || 'LightNAS')} · Online</span></div></article>
       <article class="ln-kpi"><span class="ln-kpi-symbol" aria-hidden="true">♟</span><div><small>Users</small><strong>${Array.isArray(state.users) ? state.users.length : '—'}</strong><span>Local accounts</span></div></article>
       <article class="ln-kpi"><span class="ln-kpi-symbol" aria-hidden="true">⬡</span><div><small>Apps</small><strong>${state.runtimes?.docker?.containers ? state.runtimes.docker.containers.filter(item => item.managed && String(item.name || '').startsWith('lightnas-app-')).length : '—'}</strong><span>Installed apps</span></div></article>
-      <article class="ln-kpi"><span class="ln-kpi-symbol" aria-hidden="true">↶</span><div><small>Backups</small><strong>${Array.isArray(state.backupJobs) ? state.backupJobs.length : '—'}</strong><span>Configured jobs</span></div></article>
+      <article class="ln-kpi"><span class="ln-kpi-symbol" aria-hidden="true">↶</span><div><small>Backups</small><strong>${Array.isArray(state.backupJobs) ? state.backupJobs.length : '—'}</strong><span>Saved legacy plans</span></div></article>
     </section>
     <section class="node-overview-grid">
       <article class="panel node-summary-card"><div class="panel-head"><div><span class="eyebrow">${escapeHtml(appliance.deviceName)}</span><h2>System status</h2></div><span class="volume-state writable">ONLINE</span></div>
@@ -638,6 +657,7 @@ function homeView() {
       </article>
       <section class="overview-graph-panel"><nav class="overview-graph-tabs" aria-label="Performance graph">${graphButtons}</nav>${graph}</section>
     </section>
+    ${guidedWorkflowPanel()}
     <section class="dashboard-grid overview-bottom-grid">
       <article class="panel overview-compute-panel"><div class="panel-head"><div><h2>Installed compute</h2><p class="muted">Virtual machines, native containers, and App Store applications.</p></div><button class="panel-link" data-view-link="containers">Open compute</button></div>${overviewComputeInventory()}</article>
       <article class="panel"><div class="panel-head"><h2>Recent activity</h2></div><div class="activity-list">${activity.length ? activity.slice(0, 5).map(item => `<div class="activity"><span class="activity-icon">${item.type === 'setup' ? '✓' : '↗'}</span><div><b>${escapeHtml(item.message)}</b><time>${relativeTime(item.timestamp)}</time></div></div>`).join('') : '<p class="muted">No recent activity.</p>'}</div></article>
@@ -1516,9 +1536,9 @@ function vmsView() {
 }
 function sharesView() {
   const { shares } = state.overview;
-  return `${pageHead('Network shares', 'Configure approved SMB/NFS shares and view existing legacy connections.', '<a class="primary" href="/storage-operations.html">Configure SMB/NFS shares</a>')}
+  return `${pageHead('Network shares', 'Configure approved SMB/NFS shares and view existing legacy connections.', state.overview.appliance.role === 'administrator' ? '<div class="head-actions"><button type="button" class="primary" data-nf-action="share-add">+ Share a folder</button><a class="secondary" href="/storage-operations.html">Advanced configuration</a></div>' : '')}
     <section class="module-note share-help"><b>Quick connect:</b> Windows File Explorer uses <code>\\\\LIGHTNAS-IP\\share</code>. The built-in <code>Files</code> share is the same Documents, Photos, Videos, and Audio library shown in Files & media and requires the LightNAS administrator credentials.</section>
-    <div class="share-list">${shares.map(share => `<article class="share-row network-share-row"><div><div class="volume-title"><h3>${escapeHtml(share.name)}</h3><span class="volume-state writable">${share.system ? 'SYSTEM' : 'CONFIGURED'}</span></div><p>${escapeHtml(share.protocol)} · user ${escapeHtml(share.username || '—')} · ${escapeHtml(share.description || 'No description')}</p><div class="share-addresses">${share.smb ? `<code>${escapeHtml(share.smb)}</code>` : ''}${share.smbUrl ? `<code>${escapeHtml(share.smbUrl)}</code>` : ''}${share.sftp ? `<code>${escapeHtml(share.sftp)}</code>` : ''}${share.nfs ? `<code>${escapeHtml(share.nfs)}</code>` : ''}</div></div>${share.system ? '<span class="muted share-managed-label">Managed by LightNAS</span>' : share.agentManaged ? '<a class="secondary" href="/storage-operations.html">Review / manage</a>' : '<span class="muted">Legacy definition · typed removal unavailable</span>'}</article>`).join('') || '<div class="empty"><p>No network shares configured yet.</p></div>'}</div>`;
+    <div class="share-list">${shares.map(share => `<article class="share-row network-share-row"><div><div class="volume-title"><h3>${escapeHtml(share.name)}</h3><span class="volume-state writable">${share.system ? 'SYSTEM' : 'CONFIGURED'}</span></div><p>${escapeHtml(share.protocol)} · user ${escapeHtml(share.username || '—')} · ${escapeHtml(share.description || 'No description')}</p><div class="share-addresses">${shareConnectionEntries(share).map(([label,address]) => `<div class="ln-share-connect"><span>${escapeHtml(label)}</span><code>${escapeHtml(address)}</code><button type="button" class="secondary" data-copy-share-address aria-label="Copy ${escapeHtml(label)} address">Copy</button></div>`).join('')}</div></div>${share.system ? '<span class="muted share-managed-label">Managed by LightNAS</span>' : share.agentManaged ? '<a class="secondary" href="/storage-operations.html">Review / manage</a>' : '<span class="muted">Legacy definition · typed removal unavailable</span>'}</article>`).join('') || '<div class="empty"><p>No network shares configured yet.</p></div>'}</div>`;
 }
 
 const librarySections = [
@@ -2023,14 +2043,31 @@ function chunkUploadRequest(path, file, onProgress) {
 }
 
 async function ensureUploadDirectories(paths) {
-  const folders = new Set();
+  const byDepth = new Map();
   for (const path of paths) {
     const parts = String(path || '').split('/').filter(Boolean);
-    for (let index = 1; index < parts.length; index += 1) folders.add(parts.slice(0, index).join('/'));
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      if (!byDepth.has(depth)) byDepth.set(depth, new Set());
+      byDepth.get(depth).add(parts.slice(0, depth).join('/'));
+    }
   }
-  for (const folder of [...folders].sort((a, b) => a.split('/').length - b.split('/').length)) {
-    try { await request(`/api/files?path=${encodeURIComponent(folder)}`, { method: 'POST', body: '{}' }); }
-    catch (error) { if (error.status !== 409) throw error; }
+  // Parents finish before children; independent directories are prepared
+  // concurrently. Stop scheduling on errors and drain already-started
+  // requests before rejecting so upload retries cannot race this batch.
+  for (const depth of [...byDepth.keys()].sort((a, b) => a - b)) {
+    const folders = [...byDepth.get(depth)];
+    let next = 0, failure, failed = false;
+    await Promise.all(Array.from({ length: Math.min(6, folders.length) }, async () => {
+      while (!failed && next < folders.length) {
+        const folder = folders[next++];
+        try {
+          await request(`/api/files?path=${encodeURIComponent(folder)}`, { method: 'POST', body: '{}' });
+        } catch (error) {
+          if (error?.status !== 409 && !failed) { failure = error; failed = true; }
+        }
+      }
+    }));
+    if (failed) throw failure;
   }
 }
 
@@ -3738,6 +3775,22 @@ function bindViewActions() {
     state.appVisibleLimit = (Number(state.appVisibleLimit) || 72) + 72;
     render('apps');
   });
+  $$('[data-copy-share-address]', $('#content')).forEach(button => button.addEventListener('click', async () => {
+    const code = button.parentElement.querySelector('code');
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      toast('Connection address copied.');
+    } catch {
+      const selection = window.getSelection();
+      if (!selection) { toast('Could not copy. Select the displayed address manually.'); return; }
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      toast('Address selected. Use Copy or Ctrl+C to copy it.');
+    }
+  }));
   $$('[data-action="new-share"]', $('#content')).forEach(button => button.addEventListener('click', () => $('#share-dialog').showModal()));
   $$('[data-view-link]', $('#content')).forEach(button => button.addEventListener('click', event => {
     event.preventDefault();

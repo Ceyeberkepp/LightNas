@@ -276,3 +276,17 @@ dialog.ln-management-editor .form-error:not(:empty) {margin-top:12px;overflow-wr
   #content[data-current-view="users"] .user-card,
   #content[data-current-view="admin"] .user-card {grid-template-columns:34px minmax(0,1fr);}
 }
+
+/* NAS task guidance: existing LightNAS colors, typography, and layout. */
+#content[data-current-view="home"] .ln-guided-workflows {margin-top:12px;padding:14px;}
+.ln-guided-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:10px;}
+.ln-guided-card {display:flex;flex-direction:column;gap:7px;min-width:0;padding:12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel-2);}
+.ln-guided-card h3 {margin:0;font-size:14px;}
+.ln-guided-card small {color:var(--muted);}
+.ln-guided-card p {margin:0;color:var(--muted);font-size:12px;flex:1;}
+.ln-guided-card button {align-self:flex-start;max-width:100%;white-space:normal;text-align:left;}
+.ln-guided-warning {border:1px solid var(--warning);border-radius:var(--radius);padding:10px;margin-bottom:12px;}
+.ln-guided-warning ul {margin:6px 0 10px;padding-left:20px;overflow-wrap:anywhere;}
+.share-addresses .ln-share-connect {display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;}
+.ln-share-connect > span {min-width:106px;color:var(--muted);font-size:12px;}
+.ln-share-connect code {max-width:100%;overflow-wrap:anywhere;white-space:normal;user-select:all;}

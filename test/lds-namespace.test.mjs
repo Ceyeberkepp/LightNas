@@ -53,6 +53,61 @@ test('oversized writes fail before touching chunks or namespace', async () => {
   } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
 });
 
+test('directory hierarchy, atomic subtree rename and empty-only removal persist after recovery', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-tree-'));
+  let ns;
+  try {
+    const chunks = await new LdsChunkStore(root).init();
+    const path = join(root,'tree.wal');
+    ns = await openNamespace(path,chunks);
+    await assert.rejects(ns.write('/missing/a',Buffer.from('x')),{code:'ENOENT'});
+    await ns.mkdir('/share');
+    await ns.mkdir('/share/photos');
+    await ns.write('/share/photos/a',Buffer.from('photo'));
+    const id = (await ns.stat('/share/photos')).id;
+    await assert.rejects(ns.write('/share',Buffer.from('x')),{code:'EISDIR'});
+    await assert.rejects(ns.mkdir('/share/photos/a/child'),{code:'ENOTDIR'});
+    await assert.rejects(ns.rmdir('/share'),{code:'ENOTEMPTY'});
+    await assert.rejects(ns.rename('/share','/share/photos/loop'),{code:'EINVAL'});
+    await ns.mkdir('/occupied');
+    await assert.rejects(ns.rename('/share','/occupied'),{code:'EEXIST'});
+    await ns.rename('/share','/archive');
+    await ns.close();
+    ns = await openNamespace(path,chunks);
+    assert.deepEqual(await ns.readdir('/'),[{name:'archive',type:'directory'},{name:'occupied',type:'directory'}]);
+    assert.equal((await ns.stat('/archive/photos')).id,id);
+    assert.deepEqual(await ns.readdir('/archive/photos'),[{name:'a',type:'file'}]);
+    assert.equal((await ns.read('/archive/photos/a')).toString(),'photo');
+    await assert.rejects(ns.stat('/share'),{code:'ENOENT'});
+    await ns.delete('/archive/photos/a');
+    await ns.rmdir('/archive/photos');
+    await ns.rmdir('/archive');
+    await ns.close();
+    ns = await openNamespace(path,chunks);
+    assert.deepEqual(await ns.readdir('/'),[{name:'occupied',type:'directory'}]);
+  } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
+});
+
+test('legacy nested flat WAL paths recover deterministic parent directories', async () => {
+ const {openMetadataWal} = await import('../src/lds-metadata-wal.mjs');
+ const root = await mkdtemp(join(tmpdir(),'lds-legacy-tree-'));
+ let ns;
+ try {
+   const chunks = await new LdsChunkStore(root).init();
+   const path = join(root,'tree.wal');
+   const wal = await openMetadataWal(path);
+   await wal.append({kind:'set',name:'/legacy/a',inode:{id:'old',size:0,chunks:[]}});
+   await wal.close();
+   ns = await openNamespace(path,chunks);
+   const id = (await ns.stat('/legacy')).id;
+   await ns.rename('/legacy','/new');
+   await ns.close();
+   ns = await openNamespace(path,chunks);
+   assert.equal((await ns.stat('/new')).id,id);
+   assert.equal((await ns.stat('/new/a')).id,'old');
+ } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
+});
+
 test('namespace rejects oversized replay mappings and out-of-bounds range writes', async () => {
   const root = await mkdtemp(join(tmpdir(),'lds-replay-limit-'));
   let ns;
