@@ -6,7 +6,7 @@ const dialogApi = async (path, options = {}) => {
   });
   if(response.status===428)return approveStoragePreview((await response.json()).preview);
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || 'Request failed.');
+  if (!response.ok) throw Object.assign(new Error(body.error || 'Request failed.'),{status:response.status});
   if (path === '/api/network' && body.pendingConfirmation) {
     const confirmed = window.confirm(
       'NetworkManager applied the change under a rollback checkpoint. ' +
@@ -216,7 +216,7 @@ const lightnasTasks = (() => {
   const cancelHandlers = new Map();
   try { items = JSON.parse(localStorage.getItem('lightnas-tasks') || sessionStorage.getItem('lightnas-tasks') || '[]'); } catch {}
   if (!Array.isArray(items)) items = [];
-  items = items.slice(-80).map(item => item?.status === 'running'
+  items = items.slice(-80).map(item => item?.status === 'running' && !item.serverManaged
     ? { ...item, status:'canceled', detail:item.detail ? `${item.detail} · interrupted by page reload` : 'Interrupted by page reload' }
     : item);
 
@@ -224,9 +224,10 @@ const lightnasTasks = (() => {
     try { const saved = JSON.stringify(items.slice(-80)); localStorage.setItem('lightnas-tasks', saved); sessionStorage.setItem('lightnas-tasks', saved); } catch {}
   };
   const statusLabel = item => item.status === 'success' ? 'OK'
+    : item.status === 'warning' ? 'Attention'
     : item.status === 'error' ? 'Error'
     : item.status === 'canceled' ? 'Canceled'
-    : Number.isFinite(item.percent) ? item.percent + '%' : 'Running';
+    : item.serverManaged ? 'Creating' : Number.isFinite(item.percent) ? item.percent + '%' : 'Running';
   const render = () => {
     const dock = document.getElementById('task-dock');
     const list = document.getElementById('task-dock-list');
@@ -235,25 +236,25 @@ const lightnasTasks = (() => {
     const cancelAllButton = document.getElementById('task-cancel-all');
     const clearAllButton = document.getElementById('task-clear-all');
     if (!dock || !list || !count || !summary) return;
-    const safeTaskStatus = value => ['running', 'complete', 'completed', 'success', 'failed', 'error', 'cancelled', 'pending'].includes(value) ? value : 'pending';
+    const safeTaskStatus = value => ['running', 'complete', 'completed', 'success', 'failed', 'error', 'cancelled', 'pending', 'warning'].includes(value) ? value : 'pending';
     const safeTaskPercent = value => Math.max(2, Math.min(100, Number.isFinite(Number(value)) ? Number(value) : 2));
     const active = items.filter(item => item.status === 'running').length;
     count.textContent = String(active);
     count.classList.toggle('active', active > 0);
     summary.textContent = active ? `${active} active task${active === 1 ? '' : 's'}` : (items.length ? 'Recent tasks complete' : 'No active tasks');
-    if (cancelAllButton) cancelAllButton.disabled = active === 0;
+    if (cancelAllButton) cancelAllButton.disabled = !items.some(item=>item.status==='running'&&!item.serverManaged);
     if (clearAllButton) clearAllButton.disabled = items.length === 0;
     list.innerHTML = items.length ? [...items].reverse().map(item => `
       <article class="task-row" data-task-id="${dialogEsc(item.id)}">
         <time>${dialogEsc(item.time || '')}</time>
-        <div><b>${dialogEsc(item.title)}</b><small>${dialogEsc(item.detail || '')}</small>${item.status === 'running' ? `<div class="task-mini-progress"><span style="width:${safeTaskPercent(item.percent)}%"></span></div>` : ''}</div>
+        <div><b>${dialogEsc(item.title)}</b><small>${dialogEsc(item.detail || '')}</small>${item.status === 'running' && !item.serverManaged ? `<div class="task-mini-progress"><span style="width:${safeTaskPercent(item.percent)}%"></span></div>` : ''}</div>
         <span class="task-status ${safeTaskStatus(item.status)}">${statusLabel(item)}</span>
-        <div class="task-row-actions">${item.status === 'running' ? `<button class="secondary" type="button" data-task-cancel="${dialogEsc(item.id)}">Cancel</button>` : ''}<button class="secondary" type="button" data-task-clear="${dialogEsc(item.id)}">Clear</button></div>
+        <div class="task-row-actions">${item.status === 'running' && !item.serverManaged ? `<button class="secondary" type="button" data-task-cancel="${dialogEsc(item.id)}">Cancel</button>` : ''}<button class="secondary" type="button" data-task-clear="${dialogEsc(item.id)}">Clear</button></div>
       </article>`).join('') : '<div class="task-empty">Uploads, installs, VM/container jobs, and transfers will appear here.</div>';
   };
   const cancel = id => {
     const task = items.find(item => item.id === id);
-    if (!task || task.status !== 'running') return;
+    if (!task || task.status !== 'running' || task.serverManaged) return;
     try { cancelHandlers.get(id)?.(); } catch {}
     cancelHandlers.delete(id);
     task.status = 'canceled';
@@ -261,6 +262,7 @@ const lightnasTasks = (() => {
     save(); render();
   };
   const clear = id => {
+    if(items.some(item=>item.id===id&&item.serverManaged&&item.status==='running'))return;
     cancelHandlers.delete(id);
     items = items.filter(item => item.id !== id);
     save(); render();
@@ -270,12 +272,20 @@ const lightnasTasks = (() => {
   };
   const clearAll = () => {
     cancelHandlers.clear();
-    items = [];
+    items = items.filter(item=>item.serverManaged&&item.status==='running');
     save(); render();
   };
+  const handle = task => ({
+      id: task.id,
+      update(percent,message){if(task.status!=='running')return;task.percent=percent;if(message)task.detail=message;save();render();},
+      success(message){if(task.status!=='running')return;task.status='success';task.percent=100;task.detail=message;save();render();},
+      warning(message){if(task.status!=='running')return;task.status='warning';task.detail=message;save();render();},
+      error(message){if(task.status!=='running')return;task.status='error';task.detail=message;save();render();}
+  });
   const create = (title, detail, options = {}) => {
-    const task = { id: crypto.randomUUID?.() || String(Date.now() + Math.random()), title, detail, time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', second:'2-digit' }), status:'running', percent:null };
+    const task = { id: options.id || crypto.randomUUID?.() || String(Date.now() + Math.random()), serverManaged:options.serverManaged||null, title, detail, time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', second:'2-digit' }), status:'running', percent:null };
     items.push(task);
+    if(task.serverManaged){save();render();return handle(task);}
     if (typeof options.cancel === 'function') cancelHandlers.set(task.id, options.cancel);
     save(); render();
     return {
@@ -310,9 +320,39 @@ const lightnasTasks = (() => {
     });
     save();
     render();
+    for(const item of items.filter(item=>item.serverManaged&&item.status==='running')) monitorRuntimeCreation(item.serverManaged.kind,item.id,item.serverManaged.name,handle(item));
   });
   return { create, render, cancel, clear, cancelAll, clearAll };
 })();
+
+const runtimeDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function monitorRuntimeCreation(kind,id,name,task){
+ const path='/api/runtime-create/'+kind+'/'+id;
+ let misses=0;
+ for(;;){
+  try{
+   const job=await dialogApi(path);
+   misses=0;
+   if(job.status==='running'){task.update(10,`${name}: host is creating the guest. You can safely reload this page.`);}
+   else{
+    const result=job.result||{};
+    if(job.status==='success'){
+     const lanStatus=kind==='container'&&result.ipv4?` LAN IP: ${result.ipv4}.${result.networkMode==='direct-lan'?' Direct LAN networking is ready.':''}`:'';
+     task.success(kind==='container'?`${name} was created and is running.${lanStatus}`:`${name} was created successfully.`);
+    }else if(job.status==='warning')task.warning(result.warning||`${name} was created; check runtime status.`);
+    else if(job.status==='unknown')task.warning((job.error||'Host response lost.')+' Check inventory before retrying; creation may have completed.');
+    else task.error(job.error||'Creation failed.');
+    refreshRuntime();return;
+   }
+  }catch(error){
+   if(error.status===401||error.status===403){task.warning('Sign in again and check inventory; the host task may still be running.');return;}
+   if(error.status===404&&++misses>=3){task.warning('Creation task status is unavailable. Refresh inventory before retrying; the guest may already exist.');refreshRuntime();return;}
+   task.update(10,'Waiting to reconnect to the host task; this is not a creation failure.');
+  }
+  await runtimeDelay(3000);
+ }
+}
+function runtimeCreationId(){return [...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');}
 
 window.LightNASTasks = lightnasTasks;
 
@@ -642,39 +682,21 @@ async function showRuntimeWizard(kind) {
     // Once the operator confirms Create, get the wizard out of the way
     // immediately. The bottom Tasks dock becomes the source of truth for the
     // long-running operation so the rest of LightNAS remains usable.
-    const progress = openProgressDialog(
-      isContainer ? 'Creating system container' : 'Creating virtual machine',
-      `Submitted ${name}. Waiting for the host runtime…`,
-      { taskOnly:true }
-    );
+    const kind=isContainer?'container':'vm';
+    const id=runtimeCreationId();
+    const task=lightnasTasks.create(isContainer?'Creating system container':'Creating virtual machine',
+      `Submitting ${name} to the host runtime…`,{id,serverManaged:{kind,name}});
     dialog.close();
-    progress.update(10, `Submitting ${name} to the host runtime…`);
-
-    try {
-      const result = await dialogApi(isContainer ? '/api/containers' : '/api/vms', {
-        method: 'POST',
-        headers: { 'X-LightNAS-Task-Managed': '1' },
-        body: JSON.stringify(payload)
-      });
-      progress.update(90, `${name} was created. Refreshing runtime inventory…`);
-      refreshRuntime();
-      const selectedImage = images.find(item => item.value === (isContainer ? payload.image : payload.iso))?.label || payload.image || payload.iso || '';
-      const createdApplication = result.application;
-      const createdUrl = createdApplication
-        ? (createdApplication.mode === 'direct'
-          ? `${createdApplication.scheme || 'http'}://${createdApplication.targetHost}${((createdApplication.scheme || 'http') === 'https' && Number(createdApplication.targetPort) === 443) || ((createdApplication.scheme || 'http') === 'http' && Number(createdApplication.targetPort) === 80) ? '' : `:${createdApplication.targetPort}`}/`
-          : `${createdApplication.scheme || 'http'}://${location.hostname}:${createdApplication.hostPort}/`)
-        : '';
-      const lanStatus = isContainer && result.ipv4
-        ? ` LAN IP: ${result.ipv4}.${result.networkMode === 'direct-lan' ? ' Direct LAN networking is ready.' : ''}`
-        : '';
-      progress.succeed(isContainer
-        ? `${name} was created, ${result.installedImage || selectedImage} was verified and installed, and the container is running.${lanStatus}${createdUrl ? ` Application access: ${createdUrl}` : ' LightNAS will detect any web application automatically.'}`
-        : `${name} was created successfully and is ready to use.`);
-    } catch (problem) {
-      progress.fail(problem.message || `${name} could not be created.`);
-      refreshRuntime();
+    try{
+      await dialogApi('/api/runtime-create/'+kind+'/'+id,{method:'POST',body:JSON.stringify(payload)});
+    }catch(error){
+      if(error.status>=400&&error.status<500){task.error(error.message);refreshRuntime();return;}
+      // A gateway/transport failure may occur after the server accepted the job.
+      // Query the original task ID rather than submitting a second guest.
+      task.update(10,'Connection interrupted; checking the original host task…');
     }
+    await monitorRuntimeCreation(kind,id,name,task);
+
   });
 
   document.body.append(dialog);

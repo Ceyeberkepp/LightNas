@@ -4670,3 +4670,5 @@ dialog.viewer-more-sheet.viewer-desktop-popover::backdrop { background: transpar
 #storage-operations-panel label { display: block; margin: 8px 0; }
 #storage-operations-panel textarea { width: 100%; min-height: 130px; }
 #storage-operations-panel progress { width: 100%; accent-color: var(--accent); }
+
+.task-status.warning { color:var(--warning); background:color-mix(in srgb,var(--warning) 12%,var(--panel)); }
