@@ -11,6 +11,7 @@ import { listContainerTemplates, resolveContainerTemplate } from './templates.mj
 import { listStoragePools, listContentAcrossPools, resolveStoragePool } from './storage-pools.mjs';
 import { ensureWindowsVirtioDrivers, vmGuestToolsInventory } from './guest-tools.mjs';
 import { nativeDockerPlatform } from './native-docker-platform.mjs';
+import { appContainerIdentity, authorizeAppContainer } from './app-container-identity.mjs';
 
 const execute = promisify(execFile);
 const dataRoot = dirname(process.env.NAS_DATA_FILE || 'data/state.json');
@@ -1010,10 +1011,10 @@ export async function runtimeInventory() {
       runtime.docker.containers = list.output.split('\n').filter(Boolean).flatMap(row => {
         try {
           const item = JSON.parse(row);
-          return [{ name: item.Names, image: item.Image, state: item.State, status: item.Status, ports: item.Ports, ip: '', managed: item.Names?.startsWith('lightnas-') }];
+          return [{ name: item.Names, image: item.Image, state: item.State, status: item.Status, ports: item.Ports, ip: '', managed: false }];
         } catch { return []; }
       });
-      const managedNames = runtime.docker.containers.filter(item => item.managed).map(item => item.name).filter(Boolean);
+      const managedNames = runtime.docker.containers.filter(item => item.name?.startsWith('lightnas-app-')).map(item => item.name).filter(Boolean);
       if (managedNames.length) {
         const [inspected, stats] = await Promise.all([
           command('docker', ['inspect', '--format', '{{json .}}', ...managedNames]),
@@ -1027,9 +1028,11 @@ export async function runtimeInventory() {
               const networks = Object.values(value?.NetworkSettings && value.NetworkSettings.Networks ? value.NetworkSettings.Networks : {});
               const nanoCpus = Number(value?.HostConfig?.NanoCpus || 0);
               const labels = value?.Config?.Labels || {};
+              const identity=appContainerIdentity(value,catalog);
+              if(!identity)return [];
               const ports = value?.NetworkSettings?.Ports || {};
-              const webContainerPort = Number(labels['lightnas.web.containerPort'] || labels['lightnas.web.port'] || 0);
-              const published = webContainerPort > 0 ? (ports[`${webContainerPort}/tcp`] || [])[0] : null;
+              const webContainerPort = Number(labels['lightnas.web.containerPort'] || labels['lightnas.web.port'] || catalog.find(app=>app.id===identity.catalogId)?.containerPort || 0);
+              const published = webContainerPort > 0 ? (ports[`${webContainerPort}/tcp`] || value?.HostConfig?.PortBindings?.[`${webContainerPort}/tcp`] || [])[0] : null;
               return [[name, {
                 ip: String(networks.find(entry => entry?.IPAddress)?.IPAddress || ''),
                 memory: Number(value?.HostConfig?.Memory || 0),
@@ -1037,9 +1040,8 @@ export async function runtimeInventory() {
                 cpuUnlimited: nanoCpus <= 0,
                 restartPolicy: String(value?.HostConfig?.RestartPolicy?.Name || 'no'),
                 createdAt: value?.Created || null,
-                catalogId: String(labels['lightnas.catalog'] || ''),
-                instanceName: String(labels['lightnas.instance'] || ''),
-                webPort: Number(published?.HostPort || labels['lightnas.web.hostPort'] || 0)
+                ...identity, managed:true,
+                webPort: Number(published?.HostPort || 0)
               }]];
             } catch { return []; }
           }));
@@ -1048,7 +1050,7 @@ export async function runtimeInventory() {
             const catalogId = String(detail.catalogId || '');
             const instanceName = String(detail.instanceName || 'default');
             const app = catalog.find(entry => entry.id === catalogId);
-            const settings = catalogId ? await readManagedAppSettings(catalogId, instanceName) : {};
+            const settings = catalogId && !detail.legacy ? await readManagedAppSettings(catalogId, instanceName) : {};
             return {
               ...item,
               ...detail,
@@ -1242,8 +1244,10 @@ async function updateManagedAppCredentials(app, name, instanceName, input) {
 }
 
 async function catalogInstances(id) {
-  const listed = await command('docker', ['ps', '-a', '--filter', `label=lightnas.catalog=${id}`, '--format', '{{.Names}}']);
-  return listed.ok ? listed.output.split('\n').filter(Boolean) : [];
+  const listed = await command('docker', ['ps', '-a', '--format', '{{.Names}}']);
+  if(!listed.ok)throw Object.assign(new Error('Unable to check existing application instances.'),{status:409});
+  const base='lightnas-app-'+id;
+  return listed.output.split('\n').filter(name=>name===base||name.startsWith(base+'-'));
 }
 
 function normalizeInstanceName(value, fallback = 'default') {
@@ -1268,7 +1272,9 @@ export async function installCatalogApp(id, input = {}) {
   if (!app) throw Object.assign(new Error('Unknown catalog app.'), { status: 404 });
 
   const existing = await catalogInstances(id);
-  const instanceName = normalizeInstanceName(input.instanceName, existing.length ? `instance-${existing.length + 1}` : 'default');
+  let next=existing.length+1;
+  while(existing.includes(`lightnas-app-${id}-instance-${next}`))next++;
+  const instanceName = normalizeInstanceName(input.instanceName, existing.length ? `instance-${next}` : 'default');
   const name = instanceName === 'default' ? `lightnas-app-${app.id}` : `lightnas-app-${app.id}-${instanceName}`;
   if (existing.includes(name)) throw Object.assign(new Error(`An instance named ${instanceName} already exists.`), { status: 409 });
 
@@ -1355,7 +1361,7 @@ export async function updateCatalogApp(id, input = {}) {
   if (!app) throw Object.assign(new Error('Unknown catalog app.'), { status: 404 });
   const instanceName = normalizeInstanceName(input.instanceName, 'default');
   const name = instanceName === 'default' ? `lightnas-app-${id}` : `lightnas-app-${id}-${instanceName}`;
-  await assertManagedContainer(name);
+  const identity=await assertManagedContainer(name,{catalogId:id,containerId:input.containerId,action:'update'});
 
   const memoryMiB = Number(input.memoryMiB);
   const cpus = Number(input.cpus);
@@ -1372,33 +1378,35 @@ export async function updateCatalogApp(id, input = {}) {
 
   const args = ['update', '--memory', `${memoryMiB}m`, '--restart', restartPolicy];
   args.push('--cpus', cpus === 0 ? '0' : String(cpus));
-  args.push(name);
+  args.push(identity.containerId);
   await runDocker(args, 60000);
-  const credentials = await updateManagedAppCredentials(app, name, instanceName, input);
+  const credentials = await updateManagedAppCredentials(app, identity.containerId, instanceName, input);
   return { id, instanceName, memoryMiB, cpus, restartPolicy, ...credentials };
 }
 
-export async function manageCatalogApp(id, action, instanceName = 'default') {
+export async function manageCatalogApp(id, action, instanceName = 'default', options = {}) {
   if (!catalog.some(app => app.id === id)) throw Object.assign(new Error('Unknown catalog app.'), { status: 404 });
   if (!['start', 'stop', 'restart', 'remove'].includes(action)) throw Object.assign(new Error('Invalid app action.'), { status: 400 });
   const instance = normalizeInstanceName(instanceName, 'default');
   const name = instance === 'default' ? `lightnas-app-${id}` : `lightnas-app-${id}-${instance}`;
-  await assertManagedContainer(name);
-  await runDocker(action === 'remove' ? ['rm', '-f', name] : [action, name]);
-  return { id, instanceName: instance, action, dataPreserved: action === 'remove' };
+  const identity=await assertManagedContainer(name,{catalogId:id,containerId:options.containerId,confirmation:options.confirmation,action});
+  // An immutable ID prevents a concurrently renamed/replaced container from
+  // becoming the target after authorization. Never remove Docker volumes.
+  await runDocker(action === 'remove' ? ['rm', '-f', identity.containerId] : [action, identity.containerId]);
+  return { id, instanceName: instance, containerName:name, action, dataPreserved: action === 'remove' };
 }
 
-async function assertManagedContainer(name) {
-  if (!/^lightnas-[a-z0-9][a-z0-9-]{0,60}$/.test(name || '')) throw Object.assign(new Error('Invalid LightNAS app container name.'), { status: 400 });
-  const inspected = await runDocker(['inspect', '--format', '{{index .Config.Labels "lightnas.managed"}}|{{index .Config.Labels "lightnas.catalog"}}|{{.State.Running}}', name], 15000);
-  const [managed, catalogId, running] = inspected.split('|');
-  if (managed !== 'true' && !catalogId) throw Object.assign(new Error('Only LightNAS-managed app containers can be controlled here.'), { status: 403 });
-  return { running: running === 'true' };
+async function assertManagedContainer(name, options = {}) {
+  if (!/^lightnas-app-[a-z0-9][a-z0-9-]{0,90}$/.test(name || '')) throw Object.assign(new Error('Invalid LightNAS app container name.'), { status: 400 });
+  const output=await runDocker(['inspect','--type','container','--format','{{json .}}',name],15000);
+  let inspected;
+  try{inspected=JSON.parse(output);}catch{throw Object.assign(new Error('Cannot verify app container identity. Refresh the app inventory.'),{status:409});}
+  return authorizeAppContainer(inspected,catalog,{...options,name});
 }
 
 export async function openContainerShell(name) {
   if (process.env.LIGHTNAS_DOCKER_ENABLED !== '1') throw Object.assign(new Error('The optional Docker app engine is disabled.'), { status: 409 });
-  const state = await assertManagedContainer(name);
+  const state = await assertManagedContainer(name,{action:'terminal'});
   if (!state.running) throw Object.assign(new Error('Start the app container before opening its shell.'), { status: 409 });
 
   // Docker app terminals need an explicitly interactive shell. A plain
@@ -1411,7 +1419,7 @@ export async function openContainerShell(name) {
     'if [ -x /bin/bash ]; then export PS1="root@$(hostname):\\w# "; exec /bin/bash --noprofile --norc -i;',
     'else export PS1="root@$(hostname):# "; exec /bin/sh -i; fi'
   ].join(' ');
-  return spawn('docker', ['exec', '--privileged', '--user', '0:0', '-i', '-e', 'TERM=xterm-256color', name, '/bin/sh', '-c', shell], {
+  return spawn('docker', ['exec', '--privileged', '--user', '0:0', '-i', '-e', 'TERM=xterm-256color', state.containerId, '/bin/sh', '-c', shell], {
     stdio: ['pipe', 'pipe', 'pipe']
   });
 }
