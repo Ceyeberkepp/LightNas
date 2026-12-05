@@ -27,6 +27,8 @@ import { inspectMigrationSource, previewMigrationManifest } from './migration-di
 import { supportedMigrationSources } from './migration-planner.mjs';
 import https from 'node:https';
 import {storageAgentRoute,forwardStorageAgent,classifyStorageMutation,storageAgentJson} from './storage-agent-client.mjs';
+import {reconcileAdvancedInventory,assertRawStorageOperationAllowed} from './storage-inventory-scope.mjs';
+import {detectStorageEnvironment} from './storage-environment.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFile, mkdir, rmdir, writeFile, rm, rename, stat } from 'node:fs/promises';
@@ -1342,6 +1344,7 @@ async function api(req, res, url) {
     if(storageMutation.unsupported)return send(res,409,{error:'This legacy mutation is disabled because it cannot provide a verified operation preview. Use Storage operations for supported pool, filesystem and SMB/NFS changes.',code:'storage_operation_unsupported',workflow:'/#storage'});
     const input=req.method==='DELETE'?{}:await bodyJson(req);
     const operation=classifyStorageMutation(url.pathname,req.method,input);
+    assertRawStorageOperationAllowed(operation.type,await detectStorageEnvironment());
     let preview;
     try{preview=await storageAgentJson('/v1/preview',operation);}catch(error){if(error.code==='ENOENT')throw Object.assign(new Error('Run the updated installer to enable the storage operation agent.'),{status:503});throw error;}
     store.addActivity('storage-operation',`Administrator ${username} previewed ${operation.type}.`);await store.save();
@@ -1353,8 +1356,20 @@ async function api(req, res, url) {
   if(url.pathname.startsWith('/api/storage/agent/')) {
     if(!isAdmin || context.apiToken) return send(res,403,{error:'Storage operations require the appliance administrator session.'});
     if(!storageAgentRoute(url.pathname,req.method)) return send(res,404,{error:'Unknown storage operation endpoint.'});
+    if(req.method==='GET'&&url.pathname==='/api/storage/agent/inventory'){
+      const dashboard=await getStorageInventory();
+      let agent;
+      try{agent=await storageAgentJson('/v1/inventory');}catch(error){if(error.code==='ENOENT')throw Object.assign(new Error('Run the updated installer to enable the storage operation agent.'),{status:503});throw error;}
+      return send(res,200,reconcileAdvancedInventory(agent,dashboard),{'Cache-Control':'no-store'});
+    }
     const input=req.method==='POST'?await bodyJson(req):undefined;
     if(req.method==='POST') {
+      if(url.pathname.endsWith('/preview'))assertRawStorageOperationAllowed(input?.type,await detectStorageEnvironment());
+      const approval=url.pathname.match(/\/jobs\/([0-9a-f-]{36})\/approve$/);
+      if(approval){
+        const job=await storageAgentJson('/v1/jobs/'+approval[1]);
+        assertRawStorageOperationAllowed(job.impact?.type,await detectStorageEnvironment());
+      }
       store.addActivity('storage-operation',`Administrator ${username} requested ${url.pathname.split('/').pop()}.`);
       await store.save();
     }
