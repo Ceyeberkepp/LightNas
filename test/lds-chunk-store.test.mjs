@@ -12,3 +12,5 @@ test('rejects unsafe input',()=>fixture(async(root,s)=>{await assert.rejects(s.g
 test('concurrent identical writes',()=>fixture(async(root,s)=>{const b=Buffer.from('same');const ids=await Promise.all(Array.from({length:8},()=>s.put(b)));assert.equal(new Set(ids).size,1);assert.deepEqual(await s.get(ids[0]),b)}));
 
 test('initializes nested storage roots and reopens persisted chunks',()=>fixture(async(root)=>{const nested=join(root,'new','pool','store');const s=await new LdsChunkStore(nested).init();const b=Buffer.from('nested durable chunk');const id=await s.put(b);assert.deepEqual(await (await new LdsChunkStore(nested).init()).get(id),b)}));
+
+test('recovery refuses malformed staging names without deleting them',()=>fixture(async(root)=>{const name='a'.repeat(36);await writeFile(join(root,'staging',name),'unexpected');await assert.rejects(new LdsChunkStore(root).init(),/Unexpected staging entry/);assert.ok((await readdir(join(root,'staging'))).includes(name))}));
