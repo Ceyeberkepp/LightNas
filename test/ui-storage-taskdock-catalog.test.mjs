@@ -129,7 +129,10 @@ test('network shares provision SMB and SFTP instead of saving plans only', async
   assert.match(index, /Network password/);
   assert.match(app, /Network shares/);
   assert.match(app, /built-in <code>Files<\/code> share/);
-  assert.match(app, /share\.smb/);
+  assert.match(app, /shareConnectionEntries\(share\)/);
+  const workflows = await read('public/guided-workflows.js');
+  assert.match(workflows, /share\.smb/);
+  assert.match(workflows, /share\.sftp/);
   assert.match(server, /provisionNetworkShare/);
   assert.match(server, /removeNetworkShare/);
   assert.match(shares, /localProvisionNetworkShare/);
