@@ -7,12 +7,12 @@ const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 test('VM wizard closes immediately and reports creation through Tasks', async () => {
   const dialogs = await read('public/dialog-controls.js');
 
-  assert.match(dialogs, /\{ taskOnly:true \}/);
-  assert.match(dialogs, /dialog\.close\(\);\s*progress\.update\(10/);
-  assert.match(dialogs, /X-LightNAS-Task-Managed/);
-  assert.match(dialogs, /headers: \{ 'X-LightNAS-Task-Managed': '1' \}/);
-  assert.match(dialogs, /progress\.succeed\(/);
-  assert.match(dialogs, /progress\.fail\(/);
+  assert.match(dialogs, /serverManaged:\{kind,name\}/);
+  assert.match(dialogs, /dialog\.close\(\);\s*try\{\s*await dialogApi\('\/api\/runtime-create\/'\+kind\+'\/'\+id/);
+  assert.match(dialogs, /await monitorRuntimeCreation\(kind,id,name,task\)/);
+  assert.match(dialogs, /task\.success\(/);
+  assert.match(dialogs, /task\.error\(/);
+  assert.match(dialogs, /task\.warning\(/);
   assert.doesNotMatch(dialogs, /error\.textContent = problem\.message;\s*create\.disabled = false;/);
 });
 
