@@ -3,7 +3,7 @@ import {open,mkdir,readdir,rm,link} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join,dirname} from 'node:path';
 const hash=b=>createHash('sha256').update(b).digest('hex');
-async function syncDir(p){const f=await open(p,'r');try{await f.sync()}finally{await f.close()}}
+async function syncDir(p){const f=await open(p,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);try{await f.sync()}finally{await f.close()}}
 // Reject non-regular objects and bound reads even if a corrupt chunk is oversized.
 async function readChunk(p){
  const f=await open(p,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
