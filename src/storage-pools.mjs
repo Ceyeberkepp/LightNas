@@ -209,6 +209,7 @@ export async function listStoragePools() {
     pools,
     availableSources,
     detectedDisks: inventory.disks || [],
+    environment: inventory.environment,
     summary,
     visibleSummary: inventory.usableStorage || summary,
     contentTypes: STORAGE_CONTENT

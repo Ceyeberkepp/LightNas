@@ -78,5 +78,5 @@ test('pool setup step and selection count do not include protected disks',async(
  assert.equal(summary.textContent,'0 of 2 eligible disks selected');
  assert.equal(clear.disabled,true);
  const css=await read('public/enhancements.css');
- assert.match(css,/\.runtime-create-dialog\.pool-create-dialog\s*\{[^}]*height: 100dvh/);
+ assert.match(css,/\.runtime-create-dialog\.pool-create-dialog\s*\{[^}]*max-height: 90dvh/);
 });

@@ -44,6 +44,7 @@ function fieldsForm(title,fields,initial={},options={}){
  };});
 }
 function poolDiskReason(disk,hardware){
+ if(disk.system)return 'Operating system disk is protected';
  if(!disk.serial&&!disk.wwn)return 'No stable serial or WWN';
  if(!/^\/dev\/(sd[a-z]+|vd[a-z]+|nvme\d+n\d+)$/.test(disk.path))return 'Not a supported whole block disk';
  if(disk.readOnly||!Number.isSafeInteger(disk.size)||disk.size<1073741824)return 'Read-only or smaller than 1 GiB';
@@ -62,7 +63,7 @@ function poolCreationInput(input){
 async function createPool(){
  const hardware=await api('/inventory');const choices=(hardware.disks||[]).map(disk=>({value:disk.id,label:(disk.model||disk.path)+' · '+disk.path+' · '+size(disk.size),reason:poolDiskReason(disk,hardware),disabled:!!poolDiskReason(disk,hardware)}));
  const enabled=hardware.initializationEnabled===true,usable=choices.filter(choice=>!choice.disabled).length;
- const description=!enabled?'Disk creation is disabled by this host’s storage policy. Enable disk initialization on the host before creating a pool.':usable<2?'Attach at least two blank block disks to create a Btrfs RAID1 pool. Mounted folders and drives already in use are excluded.':'Select a Btrfs data layout for the selected blank disks. Review the exact devices and type the confirmation before initialization. Mount and register the pool under Storage afterward.';
+ const description=hardware.environment?.rawDiskAccess===false?'Raw disk initialization is disabled inside this guest. Add assigned mounted volumes through Storage inventory.':!enabled?'Disk creation is disabled by this host’s storage policy. Enable disk initialization on the host before creating a pool.':usable<2?'Attach at least two blank block disks to create a Btrfs RAID1 pool. Mounted folders and drives already in use are excluded.':'Select a Btrfs data layout for the selected blank disks. Review the exact devices and type the confirmation before initialization. Mount and register the pool under Storage afterward.';
  const input=await fieldsForm('Create pool',[{name:'label',label:'Pool name',required:true,pattern:'[A-Za-z][A-Za-z0-9_-]{0,15}',maxLength:16},{name:'diskIds',label:'Blank disks',choices},{name:'profile',label:'Data protection',options:[['raid1','RAID 1 · mirrored (recommended)'],['raid10','RAID 10 · striped mirrors, 4+ disks'],['raid0','RAID 0 · striped, no redundancy'],['single','JBOD · no redundancy']],help:'RAID 5/6 are not enabled until a supported backend is qualified. Capacity is estimated in the impact preview.'}],{profile:'raid1'},{description,pool:true,disabled:!enabled||usable<2,submitLabel:'Review pool creation',validate:poolCreationInput});
  if(!input)return;await operation(poolCreationInput(input));q('#content [data-action="refresh-storage"]')?.click();
  const dialog=document.createElement('dialog');dialog.className='lightnas-dialog';const status=document.createElement('p');status.textContent='Pool initialized. Mount it and register it under Storage to make its capacity available to LightNAS.';const close=document.createElement('button');close.className='secondary';close.textContent='Close';close.onclick=()=>{dialog.close();dialog.remove();};dialog.append(status,close);openDialog(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});

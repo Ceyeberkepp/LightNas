@@ -1,3 +1,4 @@
+import {detectStorageEnvironment,isGuestDataMount} from '../storage-environment.mjs';
 import {readFile,realpath,lstat,readdir,mkdir,rmdir,chmod,chown,statfs,open,unlink,access} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {dirname,join,resolve,basename} from 'node:path';
@@ -10,10 +11,13 @@ const defaults=Object.keys(directories);
 export const RESOURCE_TYPES=['pool.definition.create','pool.definition.update','pool.definition.delete','space.create','space.update','space.delete'];
 const decode=s=>s.replace(/\\([0-7]{3})/g,(_,n)=>String.fromCharCode(parseInt(n,8)));
 export function mountedSourceId(device,path){return /^\/mnt\/lightnas\/[A-Za-z][A-Za-z0-9_-]{1,31}$/.test(path)?'lightnas-mount:'+path.split('/').at(-1):Buffer.from(device+':'+path).toString('base64url');}
-export async function mountedSources({mountsFile="/proc/self/mounts",inspect=statfs,directoryInfo=lstat}={}){
+export async function mountedSources({mountsFile="/proc/self/mounts",inspect=statfs,directoryInfo=lstat,detect=detectStorageEnvironment}={}){
+ const environment=await detect();
+ let declared=new Set();
+ try{const manifest=JSON.parse(await readFile(process.env.LIGHTNAS_PROXMOX_STORAGE_MANIFEST||'/etc/lightnas/proxmox-storage.json','utf8'));if(manifest.source==='proxmox-pct-config'&&Array.isArray(manifest.mounts))declared=new Set(manifest.mounts.map(m=>m.mountPoint));}catch{}
  const text=await readFile(mountsFile,'utf8');const seen=new Set(),sources=[];
  for(const line of text.trim().split('\n')){const [rawDevice,rawPath,type,options]=line.split(' ');const path=decode(rawPath||''),device=decode(rawDevice||'');
-  if(!/^\/(storage|mnt|media|srv|data)(\/|$)/.test(path)||/^\/mnt\/wsl(?:g)?(\/|$)/.test(path)||seen.has(path))continue;seen.add(path);
+  if((!/^\/(storage|mnt|media|srv|data)(\/|$)/.test(path)&&!declared.has(path)&&!(!environment.rawDiskAccess&&isGuestDataMount(path)))||(!environment.rawDiskAccess&&!isGuestDataMount(path))||path==='/'||/^\/(boot|etc|usr|bin|sbin|dev|proc|sys|run|var|root)(\/|$)/.test(path)||/^\/mnt\/wsl(?:g)?(\/|$)/.test(path)||seen.has(path))continue;seen.add(path);
   let size=null;try{if(!(await directoryInfo(path)).isDirectory())continue;const st=await inspect(path,{bigint:true});size=Number(st.blocks*st.bsize);}catch{continue;}
   sources.push({id:mountedSourceId(device,path),legacyId:Buffer.from(device+':'+path).toString('base64url'),path,device,type,readOnly:options.split(',').includes('ro'),size,providerHints:Object.fromEntries(options.split(',').filter(option=>/^(name|mds_namespace|fs|fsid)=/.test(option)).map(option=>{const index=option.indexOf('=');return [option.slice(0,index),option.slice(index+1)];}))});
  }return sources;

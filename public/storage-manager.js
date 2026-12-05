@@ -1,3 +1,4 @@
+import {mountStorageOperations} from './storage-operations.js';
 import {STORAGE_PROVIDERS,acceptsSource} from './storage-providers.js';
 import {approveStoragePreview} from './storage-mutation-client.js';
 const storageUi = { data: null };
@@ -131,7 +132,7 @@ function renderStorageManager() {
         : `LightNAS can use the mounted volumes below now. Exact host-provisioned capacity is not available inside this container, so displayed capacity is based on what the guest can currently see.`}</p>
       <div class="storage-volume-chips">${dataSources.map(source=>`<span class="${source.configured?'configured':''}"><b>${sEsc(source.mountPoint)}</b><small>${sEsc(source.device||source.type||'volume')} · ${source.capacitySource==='proxmox-pct-config'?sBytes(source.totalBytes):sBytes(source.availableBytes)+' free'}${source.configured?' · already in use':''}</small></span>`).join('')}</div>
     </section>
-    <a class="secondary" href="/storage-operations.html">Storage operations · preview and approval</a>
+    ${data.environment?.rawDiskAccess===false?'<p class="module-note">Guest storage isolation is active. Only attached mounted volumes are shown; raw host disks are not accessible for initialization.</p>':''}
     <div class="storage-section-heading"><div><span class="eyebrow">CONFIGURED STORAGE</span><h2>Storage pools</h2></div><small>${(data.pools||[]).length} configured</small></div>
     <div class="inventory-grid">${(data.pools||[]).map(storageCard).join('')||'<div class="empty"><p>No storage pools are online.</p></div>'}</div>
     ${unconfigured.length?`<div class="storage-section-heading"><div><span class="eyebrow">AVAILABLE VOLUMES</span><h2>Ready to add</h2></div><small>${unconfigured.length} available</small></div><div class="inventory-grid">${unconfigured.map(source=>`<article class="inventory-card available-volume-card"><div class="volume-title"><h3>${sEsc(source.mountPoint)}</h3><span class="volume-state ${source.mountedReadOnly?'readonly':'writable'}">${source.mountedReadOnly?'READ ONLY':source.writable?'AVAILABLE':'READY TO CLAIM'}</span></div><p>${sEsc(source.device)} · ${sEsc(source.type)}</p><div class="storage-volume-capacity"><strong>${sBytes(source.availableBytes)} free</strong><span>${source.capacitySource==='proxmox-pct-config'?`of ${sBytes(source.totalBytes)}`:'guest-visible capacity'}</span></div>${source.capacitySource==='proxmox-pct-config'?`<p class="muted">Host-provisioned size: <b>${sEsc(source.configuredSize||sBytes(source.totalBytes))}</b></p>`:''}${!source.mountedReadOnly?`<button class="primary" type="button" data-create-storage-source="${sEsc(source.id)}">Use this volume</button>`:'<p class="muted">This mount is genuinely read-only at the host level and must be remounted read/write before LightNAS can use it.</p>'}</article>`).join('')}</div>`:''}
@@ -437,6 +438,8 @@ document.addEventListener('submit',async event=>{
 },true);
 
 function maybeStorageManager(){
+  const details=document.querySelector('#storage-operations-details');
+  if(details&&!details.dataset.bound){details.dataset.bound='1';details.addEventListener('toggle',()=>{if(details.open)mountStorageOperations(details.querySelector('#storage-operations-panel'));});if(details.open)mountStorageOperations(details.querySelector('#storage-operations-panel'));}
   if(!document.querySelector('#storage-manager')) return;
   const slot=document.querySelector('#storage-manager');
   if(slot.dataset.loaded==='1') return;

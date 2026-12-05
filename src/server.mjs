@@ -1339,7 +1339,7 @@ async function api(req, res, url) {
   const storageMutation=classifyStorageMutation(url.pathname,req.method);
   if(storageMutation){
     if(!isAdmin||context.apiToken)return send(res,403,{error:'Storage control mutations require the appliance administrator session.'});
-    if(storageMutation.unsupported)return send(res,409,{error:'This legacy mutation is disabled because it cannot provide a verified operation preview. Use Storage operations for supported pool, filesystem and SMB/NFS changes.',code:'storage_operation_unsupported',workflow:'/storage-operations.html'});
+    if(storageMutation.unsupported)return send(res,409,{error:'This legacy mutation is disabled because it cannot provide a verified operation preview. Use Storage operations for supported pool, filesystem and SMB/NFS changes.',code:'storage_operation_unsupported',workflow:'/#storage'});
     const input=req.method==='DELETE'?{}:await bodyJson(req);
     const operation=classifyStorageMutation(url.pathname,req.method,input);
     let preview;

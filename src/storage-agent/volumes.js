@@ -1,9 +1,10 @@
 import {lstat,realpath} from 'node:fs/promises';
 import {command,digest} from './storage.js';
 export function fingerprint(hardware){
- return digest({disks:hardware.disks.map(d=>({id:d.id,path:d.path,size:d.size,serial:d.serial,wwn:d.wwn,readOnly:d.readOnly,children:d.children,mounts:d.mounts,holders:d.holders,signatures:d.signatures})),filesystems:hardware.filesystems,pools:hardware.pools});
+ return digest({environment:hardware.environment,disks:hardware.disks.map(d=>({id:d.id,path:d.path,size:d.size,serial:d.serial,wwn:d.wwn,readOnly:d.readOnly,system:d.system,children:d.children,mounts:d.mounts,holders:d.holders,signatures:d.signatures})),filesystems:hardware.filesystems,pools:hardware.pools});
 }
 export function planVolume(input,hardware){
+ if(hardware.environment?.rawDiskAccess===false)throw Error('Raw disk initialization is prohibited in containers or unverified environments');
  if(!['filesystem.create','pool.create'].includes(input.type))throw Error('Unsupported mutation');
  if(!['ext4','btrfs'].includes(input.filesystem))throw Error('Only ext4 and Btrfs are supported');
  if(!/^[a-zA-Z][a-zA-Z0-9_-]{0,15}$/.test(input.label))throw Error('Label must be 1–16 safe characters starting with a letter');
@@ -16,6 +17,7 @@ export function planVolume(input,hardware){
  if(profile==='raid10'&&(input.diskIds.length<4||input.diskIds.length%2!==0))throw Error('RAID10 requires an even number of at least four disks');
  const disks=input.diskIds.map(id=>{
   const d=hardware.disks.find(d=>d.id===id);if(!d)throw Error('Disk identity missing: '+id);
+  if(d.system)throw Error('Operating system disk is protected');
   if(!d.serial&&!d.wwn)throw Error('Disk requires a stable serial or WWN');
   if(!/^\/dev\/(sd[a-z]+|vd[a-z]+|nvme\d+n\d+)$/.test(d.path))throw Error('Unsupported physical disk path');
   if(d.readOnly||!Number.isSafeInteger(d.size)||d.size<1024**3)throw Error('Disk is read-only or too small');

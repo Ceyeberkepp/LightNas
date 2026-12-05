@@ -1,3 +1,4 @@
+import {detectStorageEnvironment,isVisibleBlockDevice} from '../storage-environment.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {readFile,readdir,realpath} from 'node:fs/promises';
@@ -23,13 +24,18 @@ export function normalize(blocks){
  const fsMap=new Map();for(const fs of filesystems){const previous=fsMap.get(fs.id);if(previous){previous.devices=[...new Set([...previous.devices,fs.device])];previous.mounts=[...new Set([...previous.mounts,...fs.mounts])];}else fsMap.set(fs.id,{...fs,devices:[fs.device]});}
  return {disks,pools:[...poolMap.values()],filesystems:[...fsMap.values()],shares:[],health:[]};
 }
-export async function inventory(run=command,{includeHealth=true}={}){
+export async function inventory(run=command,{includeHealth=true,detect=detectStorageEnvironment,visible=isVisibleBlockDevice}={}){
+ const environment=await detect();
+ if(!environment.rawDiskAccess)return {...normalize([]),environment,warnings:['Raw block and host pool inventory disabled in containers or unverified environments. Use mounted data volumes.']};
  const result=await run('/usr/bin/lsblk',['--json','--bytes','--paths','--output','NAME,PATH,TYPE,SIZE,MODEL,SERIAL,WWN,TRAN,RO,FSTYPE,LABEL,UUID,MOUNTPOINTS']);
  if(!result.ok)throw Error('Disk inventory unavailable: '+result.stderr);
- const data=normalize(JSON.parse(result.stdout).blockdevices);
+ const blocks=JSON.parse(result.stdout).blockdevices;
+ const visibleBlocks=(await Promise.all(blocks.map(async b=>await visible(b.path)?b:null))).filter(Boolean);
+ const data=normalize(visibleBlocks);data.environment=environment;
  data.warnings=[];
  const ids=new Set();for(const d of data.disks){if(ids.has(d.id))throw Error('Ambiguous duplicate disk identity: '+d.id);ids.add(d.id);}
  for(const d of data.disks){
+  d.system=[...d.mounts,...d.children.flatMap(c=>c.mounts)].some(m=>['/','/boot','/boot/efi'].includes(m));
   try {d.sysfs=await realpath('/sys/class/block/'+d.path.split('/').pop());d.logicalBlockSize=Number(await readFile(d.sysfs+'/queue/logical_block_size','utf8'));d.holders=await readdir(d.sysfs+'/holders');}catch{data.warnings.push('sysfs unavailable for '+d.path);}
   const signatures=await run('/usr/sbin/wipefs',['--json','--no-act',d.path]);
   try{d.signatures=signatures.ok?JSON.parse(signatures.stdout).signatures:null;}catch{d.signatures=null;}

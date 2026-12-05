@@ -22,7 +22,7 @@ export function createServer({token,ops,discover,agent=false,socket,ui}){
    const url=new URL(req.url,'http://localhost');const parts=url.pathname.split('/').filter(Boolean);
    if(req.method==='GET'&&url.pathname==='/v1/remote-storage'){const name=url.searchParams.get('name'),type=url.searchParams.get('type');return reply(200,type?await ops.resources.providers.remoteContent(name,type):await ops.resources.providers.remoteStatus(name));}
    if(req.method==='GET'&&url.pathname==='/v1/creation-options')return reply(200,await ops.resources.creationOptions());
-   if(req.method==='GET'&&url.pathname==='/v1/inventory')return reply(200,{...await discover(),initializationEnabled:ops.allowInitialization===true});
+   if(req.method==='GET'&&url.pathname==='/v1/inventory'){const hardware=await discover();return reply(200,{...hardware,initializationEnabled:ops.allowInitialization===true&&hardware.environment?.rawDiskAccess!==false});}
    if(req.method==='GET'&&url.pathname==='/v1/protection')return reply(200,await ops.features.protectionInventory());
    if(req.method==='GET'&&url.pathname==='/v1/kubernetes')return reply(200,await ops.features.kubernetes.inventory());
    if(req.method==='GET'&&url.pathname==='/v1/features')return reply(200,await ops.features.inventory());
@@ -67,7 +67,7 @@ async function main(){
  if(!token||token.length<32)throw Error('Set a random NAS_AGENT_TOKEN (at least 32 characters) or NAS_AGENT_TOKEN_FILE');
  const dir=process.env.NAS_JOB_DIR||'data/jobs';const features=new FeatureAdapter({dir});if(agent)await features.init();const resources=new ResourceAdapter();const adapter=new ShareAdapter({manifest:dir+'/shares.json',shareRoots:()=>resources.shareRoots()});
  features.shareProvider=()=>adapter.shares();
- const discover=async()=>({...await inventory(),shares:await adapter.shares(),poolDefinitions:(await resources.snapshot('pool.definition.create')).pools,shareRoots:await resources.shareRoots()});
+ const discover=async()=>({...await inventory(),shares:await adapter.shares(),poolDefinitions:(await resources.snapshot('pool.definition.create')).pools,attachedVolumes:(await resources.creationOptions()).sources,shareRoots:await resources.shareRoots()});
  const safetyDiscover=async()=>({...await inventory(undefined,{includeHealth:false}),shares:await adapter.shares()});
  const ops=new Operations({dir,adapter,resources,features,discover:safetyDiscover,allowInitialization:process.env.NAS_ALLOW_STORAGE_INITIALIZATION==='1'});await ops.init();if(agent)features.startScheduler(ops);
  const ui=await readFile(new URL('../../public/storage-operations.html',import.meta.url),'utf8');

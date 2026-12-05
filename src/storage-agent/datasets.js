@@ -1,3 +1,4 @@
+import {detectStorageEnvironment} from '../storage-environment.mjs';
 import {lstat,realpath} from 'node:fs/promises';
 import {command,digest} from './storage.js';
 export const DATASET_TYPES=['dataset.create','dataset.update','dataset.quota','dataset.permissions','zvol.create','snapshot.create'];
@@ -9,9 +10,10 @@ export function dataPath(value){if(typeof value!=='string'||!/^\/(storage|mnt|me
 function quota(value){const n=Number(value);if(!Number.isInteger(n)||n<0||n>1048576)throw Error('Quota must be 0–1048576 GiB');return n?n+'G':'none';}
 const editable={compression:['off','lz4','zstd','gzip'],sync:['standard','always'],atime:['on','off'],dedup:['off','on'],readonly:['on','off']};
 export class DatasetAdapter{
- constructor({run=command}={}){this.run=run;}
+ constructor({run=command,detect=detectStorageEnvironment}={}){this.run=run;this.detect=detect;}
  async checked(args){const result=await this.run('/usr/sbin/zfs',args);if(!result.ok)throw Error('ZFS command failed: '+result.stderr);return result.stdout;}
  async inventory(){
+  if(!(await this.detect()).rawDiskAccess)return {available:false,reason:'Host ZFS management is disabled inside containers and unverified environments. Use assigned mounted volumes.',datasets:[],snapshots:[]};
   const result=await this.run('/usr/sbin/zfs',['list','-H','-p','-t','filesystem,volume','-o',properties.join(',')]);
   if(!result.ok)return {available:false,reason:'ZFS tools or datasets are unavailable on this host.',datasets:[],snapshots:[]};
   const datasets=result.stdout.trim().split('\n').filter(Boolean).map(line=>Object.fromEntries(properties.map((p,i)=>[p,line.split('\t')[i]])));
@@ -59,7 +61,7 @@ export class DatasetAdapter{
   return {type,input,identity,before:identity,after,commands,undo,affectedServices:[],dataErased:false,permissionChanges:type==='dataset.permissions',confirmation,warning:type==='dataset.permissions'?'Changes only this directory, never recursively. ACL masks can be affected by chmod.':type==='zvol.create'?'Allocates a block volume. Sparse volumes can exhaust available pool space.':input.property==='dedup'?'Deduplication can substantially increase memory consumption.':'Changes only the selected ZFS object. Child datasets are not recursively changed.',rollback:undo.length?'Restore the previous property/owner/mode; client activity cannot be rolled back.':'Created objects are not automatically destroyed on failure; inspect any partially created object.'};
  }
  async validate(impact){if(digest(await this.plan(impact.input))!==digest(impact))throw Error('Dataset state changed; request another preview');}
- async apply(impact){try{for(const c of impact.commands){const result=await this.run(c.bin,c.args,120000);if(!result.ok)throw Error('Dataset command failed: '+result.stderr);}
+ async apply(impact){if(!(await this.detect()).rawDiskAccess)throw Error('Host ZFS management is not permitted in this environment');try{for(const c of impact.commands){const result=await this.run(c.bin,c.args,120000);if(!result.ok)throw Error('Dataset command failed: '+result.stderr);}
    const inv=await this.inventory();if(impact.after.snapshot){if(!inv.snapshots.some(s=>s.name===impact.after.snapshot))throw Error('Snapshot result not verified');}
    else if(impact.after.name&&!inv.datasets.some(d=>d.name===impact.after.name))throw Error('Created dataset not verified');
    else if(impact.after.property){const actual=(await this.checked(['get','-H','-o','value',impact.after.property,impact.identity.name])).trim();const equivalent=actual===impact.after.value||/^[1-9][0-9]*G$/.test(impact.after.value)&&Number(actual)===Number(impact.after.value.slice(0,-1))*1073741824;if(!equivalent)throw Error('Dataset property write not verified');}
