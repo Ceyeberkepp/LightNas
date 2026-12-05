@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile,readdir} from 'node:fs/promises';
+import {mkdtemp,rm,writeFile,readdir,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {LdsChunkStore} from '../src/lds-chunk-store.mjs';
@@ -14,3 +14,6 @@ test('concurrent identical writes',()=>fixture(async(root,s)=>{const b=Buffer.fr
 test('initializes nested storage roots and reopens persisted chunks',()=>fixture(async(root)=>{const nested=join(root,'new','pool','store');const s=await new LdsChunkStore(nested).init();const b=Buffer.from('nested durable chunk');const id=await s.put(b);assert.deepEqual(await (await new LdsChunkStore(nested).init()).get(id),b)}));
 
 test('recovery refuses malformed staging names without deleting them',()=>fixture(async(root)=>{const name='a'.repeat(36);await writeFile(join(root,'staging',name),'unexpected');await assert.rejects(new LdsChunkStore(root).init(),/Unexpected staging entry/);assert.ok((await readdir(join(root,'staging'))).includes(name))}));
+
+test('recovery validates all staging entries before deleting any',()=>fixture(async(root)=>{const valid='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',unsafe='zz-invalid';await writeFile(join(root,'staging',valid),'partial');await writeFile(join(root,'staging',unsafe),'unexpected');await assert.rejects(new LdsChunkStore(root).init(),/Unexpected staging entry/);assert.deepEqual((await readdir(join(root,'staging'))).sort(),[valid,unsafe].sort())}));
+test('recovery refuses UUID-shaped symbolic links',()=>fixture(async(root)=>{const name='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';await symlink(join(root,'chunks'),join(root,'staging',name));await assert.rejects(new LdsChunkStore(root).init(),/Unexpected staging entry/);assert.ok((await readdir(join(root,'staging'))).includes(name))}));
