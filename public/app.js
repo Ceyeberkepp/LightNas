@@ -1,4 +1,5 @@
 import {setProfileImageSource} from './profile-image-source.js';
+import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
 function applySettingsTab(tab) {
   const dashboard = document.querySelector('[data-settings-tab-content]');
@@ -605,6 +606,24 @@ function overviewComputeInventory() {
   return `<div class="overview-compute-list">${entries.map(item => `<button class="overview-compute-row" type="button" data-view-link="${item.view}"><span class="overview-compute-type">${escapeHtml(item.type)}</span><div><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.detail)}</small></div><span class="compute-status"><i class="${/running|active|up/i.test(String(item.status)) ? 'online' : 'offline'}"></i>${escapeHtml(item.status)}</span></button>`).join('')}</div>`;
 }
 
+document.addEventListener('lightnas-shares-updated', async () => {
+  try { state.overview = await request('/api/overview'); window.LightNASOverview = state.overview; if (state.view === 'shares') render('shares'); }
+  catch (error) { toast('Share saved. Refresh to update the list: ' + error.message); }
+});
+
+function guidedWorkflowPanel() {
+  const {cards,warnings} = guidedWorkflowModel({
+    overview:state.overview, users:state.users, runtimes:state.runtimes,
+    runtimeError:state.runtimeError, canView
+  });
+  if (!cards.length && !warnings.length) return '';
+  return `<section class="panel ln-guided-workflows" aria-label="Getting things done">
+    <div class="panel-head"><div><h2>Getting things done</h2><p class="muted">Start here or jump directly to any existing workspace.</p></div></div>
+    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><button type="button" class="secondary" data-view-link="storage">Review storage</button></div>` : ''}
+    <div class="ln-guided-grid">${cards.map(card => `<article class="ln-guided-card"><div><h3>${escapeHtml(card.title)}</h3><small>${escapeHtml(card.status)}</small></div><p>${escapeHtml(card.description)}</p><button class="secondary" type="button" data-view-link="${card.view}">${escapeHtml(card.action)} <span aria-hidden="true">→</span></button></article>`).join('')}</div>
+  </section>`;
+}
+
 function homeView() {
   const { system, filesystems, storage, activity, appliance } = state.overview;
   const visibleStorage = storage.usableStorage || storage.virtualStorage || storage.local || { totalBytes: 0, usedBytes: 0, availableBytes: 0, usedPercent: 0, count: 0 };
@@ -624,10 +643,10 @@ function homeView() {
       <div class="ln-home-intro-actions"><span class="ln-live-state"><i aria-hidden="true"></i> Live monitoring</span><button class="secondary refresh-icon-button" data-action="refresh" aria-label="Refresh system status" title="Refresh system status"><span aria-hidden="true">↻</span></button></div>
     </section>
     <section class="ln-home-kpis" aria-label="Live system summary">
-      <article class="ln-kpi ln-kpi-health"><span class="ln-kpi-symbol" aria-hidden="true">✓</span><div><small>System status</small><strong>Healthy</strong><span>${escapeHtml(appliance.deviceName || 'LightNAS')} · Online</span></div></article>
+      <article class="ln-kpi ln-kpi-health"><span class="ln-kpi-symbol" aria-hidden="true">✓</span><div><small>System status</small><strong>Online</strong><span>${escapeHtml(appliance.deviceName || 'LightNAS')} · Online</span></div></article>
       <article class="ln-kpi"><span class="ln-kpi-symbol" aria-hidden="true">♟</span><div><small>Users</small><strong>${Array.isArray(state.users) ? state.users.length : '—'}</strong><span>Local accounts</span></div></article>
       <article class="ln-kpi"><span class="ln-kpi-symbol" aria-hidden="true">⬡</span><div><small>Apps</small><strong>${state.runtimes?.docker?.containers ? state.runtimes.docker.containers.filter(item => item.managed && String(item.name || '').startsWith('lightnas-app-')).length : '—'}</strong><span>Installed apps</span></div></article>
-      <article class="ln-kpi"><span class="ln-kpi-symbol" aria-hidden="true">↶</span><div><small>Backups</small><strong>${Array.isArray(state.backupJobs) ? state.backupJobs.length : '—'}</strong><span>Configured jobs</span></div></article>
+      <article class="ln-kpi"><span class="ln-kpi-symbol" aria-hidden="true">↶</span><div><small>Backups</small><strong>${Array.isArray(state.backupJobs) ? state.backupJobs.length : '—'}</strong><span>Saved legacy plans</span></div></article>
     </section>
     <section class="node-overview-grid">
       <article class="panel node-summary-card"><div class="panel-head"><div><span class="eyebrow">${escapeHtml(appliance.deviceName)}</span><h2>System status</h2></div><span class="volume-state writable">ONLINE</span></div>
@@ -638,6 +657,7 @@ function homeView() {
       </article>
       <section class="overview-graph-panel"><nav class="overview-graph-tabs" aria-label="Performance graph">${graphButtons}</nav>${graph}</section>
     </section>
+    ${guidedWorkflowPanel()}
     <section class="dashboard-grid overview-bottom-grid">
       <article class="panel overview-compute-panel"><div class="panel-head"><div><h2>Installed compute</h2><p class="muted">Virtual machines, native containers, and App Store applications.</p></div><button class="panel-link" data-view-link="containers">Open compute</button></div>${overviewComputeInventory()}</article>
       <article class="panel"><div class="panel-head"><h2>Recent activity</h2></div><div class="activity-list">${activity.length ? activity.slice(0, 5).map(item => `<div class="activity"><span class="activity-icon">${item.type === 'setup' ? '✓' : '↗'}</span><div><b>${escapeHtml(item.message)}</b><time>${relativeTime(item.timestamp)}</time></div></div>`).join('') : '<p class="muted">No recent activity.</p>'}</div></article>
@@ -976,6 +996,7 @@ function storageView() {
   return `<section class="ln-page-hero ln-storage-hero"><div class="ln-page-identity"><span class="eyebrow">STORAGE WORKSPACE</span><h1>Storage</h1><p>Manage pools, capacity, and content libraries from one place.</p></div>${actions}</section>
     <nav class="ln-context-links" aria-label="Storage shortcuts"><button type="button" data-view-link="pools">Pools & datasets <span aria-hidden="true">↗</span></button><button type="button" data-view-link="shares">Shared folders <span aria-hidden="true">↗</span></button><button type="button" data-view-link="backups">Backups <span aria-hidden="true">↗</span></button><button type="button" data-view-link="files">Browse files <span aria-hidden="true">↗</span></button></nav>
     <section class="ln-page-section" aria-label="Storage inventory"><div class="ln-section-title"><div><span class="eyebrow">INVENTORY</span><h2>Storage manager</h2></div><span class="ln-section-caption">Pools and attached devices</span></div><div id="storage-manager"><div class="empty"><p>Loading LightNAS Storage Manager…</p></div></div></section>
+    ${state.overview.appliance.role==='administrator'?'<details class="ln-page-section storage-operations-details" id="storage-operations-details"><summary>Advanced storage operations · preview and approval</summary><div id="storage-operations-panel"></div></details>':''}
     ${spaces.length ? `<section class="ln-page-section storage-spaces-section"><div class="ln-section-title"><div><span class="eyebrow">FILE STORAGE</span><h2>Storage spaces</h2></div><span class="ln-section-caption">${spaces.length} available</span></div><div class="storage-list">${spaces.map(space => `<article class="storage-row"><div><h3>${escapeHtml(space.label)}</h3><p>Spaces/${escapeHtml(space.name)}</p></div><button class="secondary" data-open-space="${escapeHtml(space.name)}">Open</button></article>`).join('')}</div></section>` : ''}`;
 }
 
@@ -1516,9 +1537,9 @@ function vmsView() {
 }
 function sharesView() {
   const { shares } = state.overview;
-  return `${pageHead('Network shares', 'Configure approved SMB/NFS shares and view existing legacy connections.', '<a class="primary" href="/storage-operations.html">Configure SMB/NFS shares</a>')}
+  return `${pageHead('Network shares', 'Configure approved SMB/NFS shares and view existing legacy connections.', state.overview.appliance.role === 'administrator' ? '<div class="head-actions"><button type="button" class="primary" data-nf-action="share-add">+ Share a folder</button><a class="secondary" href="/#storage">Advanced configuration</a></div>' : '')}
     <section class="module-note share-help"><b>Quick connect:</b> Windows File Explorer uses <code>\\\\LIGHTNAS-IP\\share</code>. The built-in <code>Files</code> share is the same Documents, Photos, Videos, and Audio library shown in Files & media and requires the LightNAS administrator credentials.</section>
-    <div class="share-list">${shares.map(share => `<article class="share-row network-share-row"><div><div class="volume-title"><h3>${escapeHtml(share.name)}</h3><span class="volume-state writable">${share.system ? 'SYSTEM' : 'CONFIGURED'}</span></div><p>${escapeHtml(share.protocol)} · user ${escapeHtml(share.username || '—')} · ${escapeHtml(share.description || 'No description')}</p><div class="share-addresses">${share.smb ? `<code>${escapeHtml(share.smb)}</code>` : ''}${share.smbUrl ? `<code>${escapeHtml(share.smbUrl)}</code>` : ''}${share.sftp ? `<code>${escapeHtml(share.sftp)}</code>` : ''}${share.nfs ? `<code>${escapeHtml(share.nfs)}</code>` : ''}</div></div>${share.system ? '<span class="muted share-managed-label">Managed by LightNAS</span>' : share.agentManaged ? '<a class="secondary" href="/storage-operations.html">Review / manage</a>' : '<span class="muted">Legacy definition · typed removal unavailable</span>'}</article>`).join('') || '<div class="empty"><p>No network shares configured yet.</p></div>'}</div>`;
+    <div class="share-list">${shares.map(share => `<article class="share-row network-share-row"><div><div class="volume-title"><h3>${escapeHtml(share.name)}</h3><span class="volume-state writable">${share.system ? 'SYSTEM' : 'CONFIGURED'}</span></div><p>${escapeHtml(share.protocol)} · user ${escapeHtml(share.username || '—')} · ${escapeHtml(share.description || 'No description')}</p><div class="share-addresses">${shareConnectionEntries(share).map(([label,address]) => `<div class="ln-share-connect"><span>${escapeHtml(label)}</span><code>${escapeHtml(address)}</code><button type="button" class="secondary" data-copy-share-address aria-label="Copy ${escapeHtml(label)} address">Copy</button></div>`).join('')}</div></div>${share.system ? '<span class="muted share-managed-label">Managed by LightNAS</span>' : share.agentManaged ? '<a class="secondary" href="/#storage">Review / manage</a>' : '<span class="muted">Legacy definition · typed removal unavailable</span>'}</article>`).join('') || '<div class="empty"><p>No network shares configured yet.</p></div>'}</div>`;
 }
 
 const librarySections = [
@@ -3755,6 +3776,22 @@ function bindViewActions() {
     state.appVisibleLimit = (Number(state.appVisibleLimit) || 72) + 72;
     render('apps');
   });
+  $$('[data-copy-share-address]', $('#content')).forEach(button => button.addEventListener('click', async () => {
+    const code = button.parentElement.querySelector('code');
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      toast('Connection address copied.');
+    } catch {
+      const selection = window.getSelection();
+      if (!selection) { toast('Could not copy. Select the displayed address manually.'); return; }
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      toast('Address selected. Use Copy or Ctrl+C to copy it.');
+    }
+  }));
   $$('[data-action="new-share"]', $('#content')).forEach(button => button.addEventListener('click', () => $('#share-dialog').showModal()));
   $$('[data-view-link]', $('#content')).forEach(button => button.addEventListener('click', event => {
     event.preventDefault();

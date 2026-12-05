@@ -6,3 +6,5 @@ upload/
 *.log
 *.zip
 .DS_Store
+
+native/**/target/

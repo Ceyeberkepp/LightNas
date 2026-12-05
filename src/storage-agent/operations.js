@@ -49,10 +49,15 @@ export class Operations extends EventEmitter {
   if(this.jobs.size>=1000)throw Error('Job retention limit reached; archive old jobs before continuing');
   if(FEATURE_TYPES.includes(input.type))return this.previewFeature(input);
   if(RESOURCE_TYPES.includes(input.type))return this.previewResource(input);
-  if(input.type!=='shares.replace'){if(!['filesystem.create','pool.create'].includes(input.type))throw Error('Unsupported mutation');return this.previewVolume(input);}
-  const shares=validateShares(input.shares);await this.adapter.validatePaths(shares);
-  const before=await this.adapter.snapshot();const after={...renderShares(shares),manifest:JSON.stringify(shares)+'\n'};await this.adapter.validate?.(after);const hardware=await this.discover();const activationRequired=this.adapter.verifyCurrent?!(await this.adapter.verifyCurrent()):false;
-  const impact={type:input.type,shares,before,after,disks:hardware.disks.map(d=>({id:d.id,path:d.path,size:d.size,serial:d.serial})),filesystems:hardware.filesystems,hardwareHash:fingerprint(hardware),configurationContext:await this.adapter.context?.()||null,affectedServices:[...(before.smb!==after.smb||(activationRequired&&after.smb.trim())?['smbd']:[]),...(before.nfs.trim()!==after.nfs.trim()||(activationRequired&&after.nfs.trim())?['nfs-kernel-server']:[])],dataErased:false,permissionChanges:false,warning:'Replaces all LightNAS-managed shares. Existing client connections may be interrupted.',rollback:'Restore saved managed configuration and reload services; client sessions cannot be restored.'};
+  if(!['shares.replace','shares.add'].includes(input.type)){if(!['filesystem.create','pool.create'].includes(input.type))throw Error('Unsupported mutation');return this.previewVolume(input);}
+  // Use the exact snapshot that becomes the approval baseline. An additive
+  // request cannot silently overwrite a concurrent edit or remove another share.
+  const before=await this.adapter.snapshot();
+  const additive=input.type==='shares.add';
+  const shares=validateShares(additive?[...validateShares(JSON.parse(before.manifest)),input.share]:input.shares);
+  await this.adapter.validatePaths(shares);
+  const after={...renderShares(shares),manifest:JSON.stringify(shares)+'\n'};await this.adapter.validate?.(after);const hardware=await this.discover();const activationRequired=this.adapter.verifyCurrent?!(await this.adapter.verifyCurrent()):false;
+  const impact={type:'shares.replace',...(additive?{addedShare:shares.find(share=>share.name===input.share.name)}:{}),shares,before,after,disks:hardware.disks.map(d=>({id:d.id,path:d.path,size:d.size,serial:d.serial})),filesystems:hardware.filesystems,hardwareHash:fingerprint(hardware),configurationContext:await this.adapter.context?.()||null,affectedServices:[...(before.smb!==after.smb||(activationRequired&&after.smb.trim())?['smbd']:[]),...(before.nfs.trim()!==after.nfs.trim()||(activationRequired&&after.nfs.trim())?['nfs-kernel-server']:[])],dataErased:false,permissionChanges:false,warning:additive?'Adds a share and preserves all existing managed share definitions. Existing client connections may be interrupted.':'Replaces all LightNAS-managed shares. Existing client connections may be interrupted.',rollback:'Restore saved managed configuration and reload services; client sessions cannot be restored.'};
   const j={id:randomUUID(),status:'preview',createdAt:new Date().toISOString(),expiresAt:Date.now()+300000,impact,approvalHash:digest(impact),progress:0,logs:[],events:[],cancelRequested:false,rollback:{available:false}};
   this.jobs.set(j.id,j);await this.save();return j;
  }

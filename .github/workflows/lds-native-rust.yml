@@ -1,0 +1,44 @@
+name: LDS native Rust parity
+on:
+  pull_request:
+    paths:
+      - 'native/lds-parity/**'
+      - 'src/lds-native-parity.mjs'
+      - 'src/lds-erasure-stripe.mjs'
+      - 'src/lds-erasure-chunk-store.mjs'
+      - 'test/lds-erasure-chunk-store.test.mjs'
+      - 'test/lds-erasure-stripe.test.mjs'
+      - 'scripts/bench-lds-parity.mjs'
+      - 'test/lds-native-parity.test.mjs'
+      - '.github/workflows/lds-native-rust.yml'
+  push:
+    paths:
+      - 'native/lds-parity/**'
+      - 'src/lds-native-parity.mjs'
+      - 'src/lds-erasure-stripe.mjs'
+      - 'src/lds-erasure-chunk-store.mjs'
+      - 'test/lds-erasure-chunk-store.test.mjs'
+      - 'test/lds-erasure-stripe.test.mjs'
+      - 'scripts/bench-lds-parity.mjs'
+      - 'test/lds-native-parity.test.mjs'
+      - '.github/workflows/lds-native-rust.yml'
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify Rust toolchain
+        run: rustc --version && cargo --version
+      - name: Native correctness tests
+        run: cargo test --locked --manifest-path native/lds-parity/Cargo.toml
+      - name: Build native release binary
+        run: cargo build --release --locked --manifest-path native/lds-parity/Cargo.toml
+      - name: Verify Node integration with real native binary
+        run: LDS_PARITY_BINARY="$PWD/native/lds-parity/target/release/lds-parity" node --test test/lds-native-parity.test.mjs test/lds-erasure-stripe.test.mjs test/lds-erasure-chunk-store.test.mjs
+      - name: Measure native and reference encoding cost
+        run: LDS_PARITY_BINARY="$PWD/native/lds-parity/target/release/lds-parity" node scripts/bench-lds-parity.mjs

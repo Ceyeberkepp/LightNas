@@ -13,10 +13,30 @@ function formField(field,initial){
  const control=field.options?`<select name="${e(field.name)}" ${field.required?'required':''}>${field.options.map(option=>{const [id,label]=Array.isArray(option)?option:[option,option];return `<option value="${e(id)}" ${String(value)===String(id)?'selected':''}>${e(label)}</option>`;}).join('')}</select>`:field.area?`<textarea name="${e(field.name)}" rows="5" ${field.required?'required':''}>${e(value)}</textarea>`:`<input name="${e(field.name)}" type="${field.type||'text'}" value="${e(value)}" ${field.required?'required':''} ${field.min!==undefined?'min="'+field.min+'"':''} ${field.max!==undefined?'max="'+field.max+'"':''} ${field.pattern?'pattern="'+e(field.pattern)+'"':''} ${field.maxLength?'maxlength="'+field.maxLength+'"':''} autocomplete="${field.type==='password'?'new-password':'off'}">`;
  return `<label>${e(field.label)}${control}${field.help?`<small>${e(field.help)}</small>`:''}</label>`;
 }
+function poolWizardHeader(title){
+ return `<header class="pool-wizard-header"><div><span class="eyebrow">LIGHTNAS / STORAGE</span><h2 id="pool-wizard-title">${e(title)}</h2></div><ol class="pool-wizard-steps" aria-label="Pool setup progress"><li aria-current="step">1. Configure</li><li>2. Review &amp; confirm</li></ol></header>`;
+}
+function syncPoolSelection(dialog){
+ const disks=[...dialog.querySelectorAll('input[name="diskIds"]:not(:disabled)')];
+ const chosen=disks.filter(d=>d.checked).length;
+ const summary=q('[data-disk-summary]',dialog);
+ if(summary)summary.textContent=chosen+' of '+disks.length+' eligible disks selected';
+ const clear=q('[data-clear-disks]',dialog);
+ if(clear)clear.disabled=!chosen;
+}
 function fieldsForm(title,fields,initial={},options={}){
  const dialog=document.createElement('dialog');dialog.className='lightnas-dialog'+(options.pool?' pool-create-dialog':'');
- dialog.innerHTML=`<h2>${e(title)}</h2>${options.description?`<p class="muted">${e(options.description)}</p>`:''}<form class="creation-form">${fields.map(field=>formField(field,initial)).join('')}<div class="form-error" role="alert"></div><div class="head-actions"><button class="primary" type="submit" ${options.disabled?'disabled':''}>${e(options.submitLabel||'Review impact')}</button><button class="secondary" type="button" data-cancel>Cancel</button></div></form>`;
+ if(options.pool)dialog.setAttribute('aria-labelledby','pool-wizard-title');
+ dialog.innerHTML=`${options.pool?poolWizardHeader(title):'<h2>'+e(title)+'</h2>'}${options.description?`<p class="muted">${e(options.description)}</p>`:''}<form class="creation-form">${options.pool?'<div class="pool-wizard-selection"><output aria-live="polite" data-disk-summary></output><button type="button" class="secondary" data-clear-disks>Clear selection</button></div>':''}${fields.map(field=>formField(field,initial)).join('')}<div class="form-error" role="alert"></div><div class="head-actions"><button class="primary" type="submit" ${options.disabled?'disabled':''}>${e(options.submitLabel||'Review impact')}</button><button class="secondary" type="button" data-cancel>Cancel</button></div></form>`;
  openDialog(dialog);
+ if(options.pool){
+  syncPoolSelection(dialog);
+  dialog.addEventListener('change',()=>syncPoolSelection(dialog));
+  q('[data-clear-disks]',dialog).onclick=()=>{
+   for(const input of dialog.querySelectorAll('input[name="diskIds"]:not(:disabled)'))input.checked=false;
+   syncPoolSelection(dialog);
+  };
+ }
  return new Promise(resolve=>{const done=value=>{dialog.close();dialog.remove();resolve(value);};q('[data-cancel]',dialog).onclick=()=>done(null);dialog.addEventListener('cancel',event=>{event.preventDefault();done(null);});q('form',dialog).onsubmit=event=>{
   event.preventDefault();if(options.disabled)return;const values=new FormData(event.currentTarget),input=Object.fromEntries(values);
   for(const field of fields)if(field.choices)input[field.name]=values.getAll(field.name);
@@ -24,23 +44,27 @@ function fieldsForm(title,fields,initial={},options={}){
  };});
 }
 function poolDiskReason(disk,hardware){
+ if(disk.system)return 'Operating system disk is protected';
  if(!disk.serial&&!disk.wwn)return 'No stable serial or WWN';
  if(!/^\/dev\/(sd[a-z]+|vd[a-z]+|nvme\d+n\d+)$/.test(disk.path))return 'Not a supported whole block disk';
  if(disk.readOnly||!Number.isSafeInteger(disk.size)||disk.size<1073741824)return 'Read-only or smaller than 1 GiB';
  if(['signatures','holders','children','mounts'].some(key=>!Array.isArray(disk[key])))return 'Disk safety inventory is incomplete';
- if(['signatures','holders','children','mounts'].some(key=>disk[key].length)||(hardware.filesystems||[]).some(fs=>fs.device===disk.path||fs.parent===disk.path))return 'Contains data, partitions, mounts or active dependents';
+ if(['signatures','holders','children','mounts'].some(key=>disk[key].length)||(hardware.filesystems||[]).some(fs=>fs.device===disk.path||fs.parent===disk.path||fs.devices?.includes(disk.path)))return 'Contains data, partitions, mounts or active dependents';
  return '';
 }
 function poolCreationInput(input){
  if(!/^[A-Za-z][A-Za-z0-9_-]{0,15}$/.test(input.label||''))throw Error('Pool name must start with a letter and contain 1–16 letters, numbers, dashes or underscores.');
- if(!Array.isArray(input.diskIds)||new Set(input.diskIds).size!==input.diskIds.length||input.diskIds.length<2||input.diskIds.length>16)throw Error('Select 2–16 different blank disks for a Btrfs RAID1 pool.');
- return {type:'pool.create',filesystem:'btrfs',profile:'raid1',label:input.label,diskIds:input.diskIds};
+ const profile=input.profile||'raid1';
+ if(!['single','raid0','raid1','raid10'].includes(profile))throw Error('Unsupported RAID profile.');
+ if(!Array.isArray(input.diskIds)||new Set(input.diskIds).size!==input.diskIds.length||input.diskIds.length<2||input.diskIds.length>16)throw Error('Select 2–16 different blank disks for a Btrfs pool.');
+ if(profile==='raid10'&&(input.diskIds.length<4||input.diskIds.length%2!==0))throw Error('RAID10 requires an even number of at least four disks.');
+ return {type:'pool.create',filesystem:'btrfs',profile,label:input.label,diskIds:input.diskIds};
 }
 async function createPool(){
  const hardware=await api('/inventory');const choices=(hardware.disks||[]).map(disk=>({value:disk.id,label:(disk.model||disk.path)+' · '+disk.path+' · '+size(disk.size),reason:poolDiskReason(disk,hardware),disabled:!!poolDiskReason(disk,hardware)}));
  const enabled=hardware.initializationEnabled===true,usable=choices.filter(choice=>!choice.disabled).length;
- const description=!enabled?'Disk creation is disabled by this host’s storage policy. Enable disk initialization on the host before creating a pool.':usable<2?'Attach at least two blank block disks to create a Btrfs RAID1 pool. Mounted folders and drives already in use are excluded.':'Create a Btrfs RAID1 pool on the selected blank disks. Review the exact devices and type the confirmation before initialization. Mount and register the pool under Storage afterward.';
- const input=await fieldsForm('Create pool',[{name:'label',label:'Pool name',required:true,pattern:'[A-Za-z][A-Za-z0-9_-]{0,15}',maxLength:16},{name:'diskIds',label:'Disks · Btrfs RAID1',choices}],{},{description,pool:true,disabled:!enabled||usable<2,submitLabel:'Review pool creation',validate:poolCreationInput});
+ const description=hardware.environment?.rawDiskAccess===false?'Raw disk initialization is disabled inside this guest. Add assigned mounted volumes through Storage inventory.':!enabled?'Disk creation is disabled by this host’s storage policy. Enable disk initialization on the host before creating a pool.':usable<2?'Attach at least two blank block disks to create a Btrfs RAID1 pool. Mounted folders and drives already in use are excluded.':'Select a Btrfs data layout for the selected blank disks. Review the exact devices and type the confirmation before initialization. Mount and register the pool under Storage afterward.';
+ const input=await fieldsForm('Create pool',[{name:'label',label:'Pool name',required:true,pattern:'[A-Za-z][A-Za-z0-9_-]{0,15}',maxLength:16},{name:'diskIds',label:'Blank disks',choices},{name:'profile',label:'Data protection',options:[['raid1','RAID 1 · mirrored (recommended)'],['raid10','RAID 10 · striped mirrors, 4+ disks'],['raid0','RAID 0 · striped, no redundancy'],['single','JBOD · no redundancy']],help:'RAID 5/6 are not enabled until a supported backend is qualified. Capacity is estimated in the impact preview.'}],{profile:'raid1'},{description,pool:true,disabled:!enabled||usable<2,submitLabel:'Review pool creation',validate:poolCreationInput});
  if(!input)return;await operation(poolCreationInput(input));q('#content [data-action="refresh-storage"]')?.click();
  const dialog=document.createElement('dialog');dialog.className='lightnas-dialog';const status=document.createElement('p');status.textContent='Pool initialized. Mount it and register it under Storage to make its capacity available to LightNAS.';const close=document.createElement('button');close.className='secondary';close.textContent='Close';close.onclick=()=>{dialog.close();dialog.remove();};dialog.append(status,close);openDialog(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});
 }
@@ -64,8 +88,30 @@ async function enhance(){
 }
 const text=(name,label,required=true,help='')=>({name,label,required,help});
 const number=(name,label,value=0)=>({name,label,type:'number',min:0,value});
+async function addShare(){
+ const hardware=await api('/inventory');
+ const roots=Array.isArray(hardware.shareRoots)?hardware.shareRoots:[];
+ if(!roots.length)throw Error('No approved share locations are available. Review storage first.');
+ const selected=await fieldsForm('Share a folder',[{name:'protocol',label:'How will you connect?',options:[['smb','Windows / macOS / Linux (SMB)'],['nfs','Linux / virtualization (NFS)']] }],{}, {description:'Publish an existing data folder with explicit access permissions. This does not create users or change folder permissions.',submitLabel:'Continue'});
+ if(!selected)return;
+ const smb=selected.protocol==='smb';
+ const fields=[
+  {name:'name',label:'Share name',required:true,pattern:'[-a-zA-Z0-9_]{1,64}',maxLength:64},
+  {name:'path',label:'Existing folder (absolute path)',required:true,help:'Approved locations: '+roots.join(', ')},
+  {name:'readOnly',label:'Access level',options:[['true','Read only'],['false','Read and write']]},
+  {name:'access',label:smb?'Allowed SMB usernames (comma-separated)':'Allowed client IPv4 networks (comma-separated CIDR)',required:true,help:smb?'Users must already have Unix and Samba credentials plus access to this directory.':'For example 192.168.1.0/24. Restrict access to trusted client networks.'}
+ ];
+ const input=await fieldsForm('Configure '+selected.protocol.toUpperCase()+' access',fields,{readOnly:'true'},{description:'Existing managed shares remain in place. Review the exact impact before applying.',submitLabel:'Review sharing'});
+ if(!input)return;
+ const access=input.access.split(',').map(value=>value.trim()).filter(Boolean);
+ if(!access.length)throw Error('Specify at least one allowed user or client network.');
+ const share={name:input.name,path:input.path,protocol:selected.protocol,readOnly:input.readOnly==='true',...(smb?{users:access}:{clients:access})};
+ await operation({type:'shares.add',share});
+ document.dispatchEvent(new Event('lightnas-shares-updated'));
+}
 async function action(kind,name){
  if(kind==='pool-create')return createPool();
+ if(kind==='share-add')return addShare();
  const data=await load();const parents=data.zfs.datasets.filter(d=>d.type==='filesystem').map(d=>[d.name,d.name]);let input;
  if(kind==='dataset-create'||kind==='zvol-create'){
   if(!data.zfs.available)throw Error(data.zfs.reason||'A functioning ZFS runtime is required to create datasets.');

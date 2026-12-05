@@ -1,3 +1,4 @@
+import {detectStorageEnvironment,isVisibleBlockDevice,isGuestDataMount} from './storage-environment.mjs';
 import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { access, constants, readFile, readdir, lstat, statfs, writeFile, rm } from 'node:fs/promises';
@@ -33,6 +34,7 @@ export function reconcileProxmoxMounts(filesystems, proxmoxStorage) {
   return (proxmoxStorage?.mounts || []).map(declared => {
     const mountPoint = normalizeMount(declared.mountPoint);
     const item = filesystemByMount.get(mountPoint) || null;
+    if (!item || !isGuestDataMount(mountPoint) || isSystemMount(mountPoint)) return null;
     const totalBytes = Number(declared.sizeBytes) || 0;
     const filesystemUsed = item ? Math.max(0, Number(item.usedBytes) || 0) : 0;
     const usedBytes = Math.min(totalBytes, filesystemUsed);
@@ -44,26 +46,27 @@ export function reconcileProxmoxMounts(filesystems, proxmoxStorage) {
       readOnly: item?.readOnly ?? false,
       writable: item?.writable ?? true,
       totalBytes,
-      availableBytes: Math.max(0, totalBytes - usedBytes),
+      availableBytes: Math.min(Math.max(0, totalBytes - usedBytes), Number(item.availableBytes ?? totalBytes) || 0),
       usedBytes,
       usedPercent: totalBytes ? Math.round((usedBytes / totalBytes) * 100) : 0,
       capacitySource: 'proxmox-pct-config',
       configuredSize: declared.size || null,
       reportedFilesystemBytes: item?.totalBytes || null
     };
-  }).filter(item => item.totalBytes > 0);
+  }).filter(item => item && item.totalBytes > 0);
 }
 
 export async function getStorageInventory() {
-  const [blockDevices, pools, datasets, containerType, filesystems, proxmoxManifestText] = await Promise.all([
-    command('lsblk', ['-J', '-b', '-o', 'NAME,PATH,TYPE,SIZE,FSTYPE,MOUNTPOINT,MODEL,TRAN']),
-    command('zpool', ['list', '-H', '-p', '-o', 'name,size,alloc,free,health']),
-    command('zfs', ['list', '-H', '-p', '-o', 'name,used,available,mountpoint,compression']),
-    command('systemd-detect-virt', ['--container']),
+  const environment=await detectStorageEnvironment();
+  const raw=environment.rawDiskAccess;
+  const [blockDevices, pools, datasets, filesystems, proxmoxManifestText] = await Promise.all([
+    raw ? command('lsblk', ['-J', '-b', '-o', 'NAME,PATH,TYPE,SIZE,FSTYPE,MOUNTPOINT,MODEL,TRAN']) : null,
+    raw ? command('zpool', ['list', '-H', '-p', '-o', 'name,size,alloc,free,health']) : null,
+    raw ? command('zfs', ['list', '-H', '-p', '-o', 'name,used,available,mountpoint,compression']) : null,
     getFilesystems(),
     readText(process.env.LIGHTNAS_PROXMOX_STORAGE_MANIFEST || '/etc/lightnas/proxmox-storage.json')
   ]);
-  const inContainer = Boolean(containerType && containerType !== 'none');
+  const inContainer = environment.container;
   let disks = [];
   try {
     disks = (JSON.parse(blockDevices).blockdevices || [])
@@ -81,7 +84,7 @@ export async function getStorageInventory() {
   // columns. Retry a minimal JSON shape, then enumerate /sys/block read-only.
   // Never interpret this fallback as authorization to initialize a device.
   let diskDiscoverySource = 'lsblk';
-  if (!inContainer && disks.length === 0) {
+  if (raw && disks.length === 0) {
     const minimal = await command('lsblk', ['-J', '-b', '-o', 'NAME,TYPE,SIZE']);
     try {
       const nodes = JSON.parse(minimal || '{}').blockdevices || [];
@@ -97,7 +100,7 @@ export async function getStorageInventory() {
       if (disks.length) diskDiscoverySource = 'lsblk-minimal';
     } catch {}
   }
-  if (!inContainer && disks.length === 0) {
+  if (raw && disks.length === 0) {
     const names = await readdir('/sys/block').catch(() => []);
     const physicalNames = names.filter(name => /^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\\d+n\\d+|mmcblk\\d+)$/.test(name));
     disks = (await Promise.all(physicalNames.map(async name => {
@@ -109,7 +112,7 @@ export async function getStorageInventory() {
     }))).filter(Boolean);
     if (disks.length) diskDiscoverySource = 'sysfs-readonly';
   }
-  if (inContainer) disks = [];
+  disks=raw?(await Promise.all(disks.map(async disk=>await isVisibleBlockDevice(disk.path)?disk:null))).filter(Boolean):[];
 
   const dataRoot = dirname(resolve(process.env.NAS_DATA_FILE || 'data/state.json'));
   const localStoragePath = resolve(process.env.LIGHTNAS_LOCAL_STORAGE_ROOT || join(dataRoot, 'storage', 'local'));
@@ -144,10 +147,12 @@ export async function getStorageInventory() {
   let attachedVolumes = [];
   if (inContainer && proxmoxStorage) {
     attachedVolumes = reconcileProxmoxMounts(filesystems, proxmoxStorage);
-  } else {
+  }
+  {
     const volumeCandidates = filesystems
-      .filter(item => !isSystemMount(item.mountPoint) && item.totalBytes > 0)
-      .filter(item => item.device !== rootDevice)
+      .filter(item => !isSystemMount(item.mountPoint) && item.totalBytes > 0 && (raw || isGuestDataMount(item.mountPoint)))
+      .filter(item => item.device !== rootDevice || (!raw && isGuestDataMount(item.mountPoint)))
+      .filter(item => !attachedVolumes.some(volume=>volume.mountPoint===item.mountPoint))
       .filter(item => item.mountPoint !== localStoragePath)
       // WSL maps Windows host drives as 9p/drvfs under /mnt/<letter>.
       // They are not NAS block devices and must never be offered as claimable pools.
@@ -156,12 +161,12 @@ export async function getStorageInventory() {
 
     const uniqueVolumes = new Map();
     for (const item of volumeCandidates) {
-      const key = `${item.device}:${item.type}:${item.totalBytes}`;
+      const key = raw ? `${item.device}:${item.type}:${item.totalBytes}` : item.mountPoint;
       const existing = uniqueVolumes.get(key);
       if (!existing || item.mountPoint.length < existing.mountPoint.length) uniqueVolumes.set(key, item);
     }
 
-    attachedVolumes = [...uniqueVolumes.values()].map(item => ({
+    attachedVolumes.push(...[...uniqueVolumes.values()].map(item => ({
       id: item.id,
       device: item.device,
       mountPoint: item.mountPoint,
@@ -172,10 +177,10 @@ export async function getStorageInventory() {
       availableBytes: item.availableBytes,
       usedBytes: item.usedBytes,
       usedPercent: item.usedPercent,
-      capacitySource: inContainer ? 'guest-filesystem-unverified' : 'filesystem',
+      capacitySource: !raw ? 'guest-filesystem-unverified' : 'filesystem',
       configuredSize: null,
       reportedFilesystemBytes: item.totalBytes
-    }));
+    })));
   }
 
   const virtualStorage = attachedVolumes.reduce((summary, item) => {
@@ -207,20 +212,15 @@ export async function getStorageInventory() {
   // In container installs, the headline represents attached NAS data volumes.
   // The OS/root-backed local target remains usable for metadata/ISOs but is not
   // added to the data-capacity total when attached volumes exist.
-  const capacityVerified = !inContainer || Boolean(proxmoxStorage);
-  const includeLocalInUsable = Boolean(
-    local && (
-      (!inContainer && (local.dedicated || virtualStorage.count === 0)) ||
-      (inContainer && virtualStorage.count === 0)
-    )
-  );
+  const capacityVerified = raw || (Boolean(proxmoxStorage) && attachedVolumes.every(v=>v.capacitySource==='proxmox-pct-config'));
+  const includeLocalInUsable = Boolean(local && raw && (local.dedicated || virtualStorage.count === 0));
   const usableStorage = {
     totalBytes: capacityVerified ? (includeLocalInUsable ? local?.totalBytes || 0 : 0) + virtualStorage.totalBytes : 0,
     availableBytes: capacityVerified ? (includeLocalInUsable ? local?.availableBytes || 0 : 0) + virtualStorage.availableBytes : 0,
     usedBytes: capacityVerified ? (includeLocalInUsable ? local?.usedBytes || 0 : 0) + virtualStorage.usedBytes : 0,
     count: capacityVerified ? (includeLocalInUsable ? 1 : 0) + virtualStorage.count : 0,
     verified: capacityVerified,
-    source: proxmoxStorage ? 'proxmox-pct-config' : (inContainer ? 'unverified-container' : 'local-filesystem'),
+    source: capacityVerified && proxmoxStorage ? 'proxmox-pct-config' : (!raw ? 'unverified-guest' : 'local-filesystem'),
     includesSharedOsLocal: includeLocalInUsable && !local?.dedicated,
     localExcludedBecauseSharedOs: Boolean(local && !local.dedicated && virtualStorage.count > 0)
   };
@@ -230,20 +230,20 @@ export async function getStorageInventory() {
 
   return {
     disks,
-    diskDiscovery: { source: inContainer ? 'container-isolated' : diskDiscoverySource,
-      incomplete: !inContainer && (disks.length === 0 || diskDiscoverySource === 'sysfs-readonly'),
-      message: !inContainer && disks.length === 0
+    diskDiscovery: { source: !raw ? 'guest-isolated' : diskDiscoverySource,
+      incomplete: raw && (disks.length === 0 || diskDiscoverySource === 'sysfs-readonly'),
+      message: raw && disks.length === 0
         ? 'No block disks detected. Check device passthrough and lsblk availability.'
         : null },
     local,
     attachedVolumes,
     // Preserve exact managed mount paths even when capacity accounting groups
     // several mounts of the same filesystem into a single attached volume.
-    mountedDataSources: filesystems.filter(item => /^\/(storage|mnt|media|srv|data)(\/|$)/.test(item.mountPoint) && !isSystemMount(item.mountPoint)),
+    mountedDataSources: filesystems.filter(item => (/^\/(storage|mnt|media|srv|data)(\/|$)/.test(item.mountPoint) || proxmoxMounts.has(item.mountPoint) || (!raw && isGuestDataMount(item.mountPoint))) && !isSystemMount(item.mountPoint)),
     virtualStorage,
     usableStorage,
     proxmoxStorage,
-    environment: { container: inContainer, containerType: inContainer ? containerType : null },
+    environment,
     zfs: {
       available: pools !== null && datasets !== null,
       canManageDatasets: pools !== null && datasets !== null && process.env.LIGHTNAS_ZFS_ENABLED === '1',

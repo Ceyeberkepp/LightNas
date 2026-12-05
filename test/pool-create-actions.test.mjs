@@ -46,3 +46,37 @@ test('a post-operation inventory refresh failure cannot hide the approved operat
  const ctx=await context();ctx.document.querySelectorAll=()=>[];ctx.approveStoragePreview=async()=>({filesystemIds:['created']});vm.runInContext("api=async()=>({id:'preview'});load=async()=>{throw Error('Inventory refresh unavailable');};enhance=async()=>{};",ctx);
  assert.deepEqual(plain(await vm.runInContext("operation({type:'pool.create'})",ctx)),{filesystemIds:['created']});ctx.approveStoragePreview=async()=>{throw Error('Approval cancelled');};await assert.rejects(vm.runInContext("operation({type:'pool.create'})",ctx),/Approval cancelled/);
 });
+
+test('pool form supports RAID0, RAID1, RAID10 and JBOD but rejects unqualified parity profiles',async()=>{
+ const ctx=await context();
+ for(const profile of ['raid0','raid1','raid10','single']){
+  ctx.input={label:'data',diskIds:['A','B','C','D'],profile};
+  assert.equal(vm.runInContext('poolCreationInput(input)',ctx).profile,profile);
+ }
+ ctx.input={label:'data',diskIds:['A','B'],profile:'raid10'};
+ assert.throws(()=>vm.runInContext('poolCreationInput(input)',ctx),/at least four/);
+ ctx.input.profile='raid6';
+ assert.throws(()=>vm.runInContext('poolCreationInput(input)',ctx),/Unsupported RAID profile/);
+});
+
+test('pool setup step and selection count do not include protected disks',async()=>{
+ const ctx=await context();
+ const header=vm.runInContext("poolWizardHeader('<unsafe>')",ctx);
+ assert.match(header,/aria-current="step">1. Configure/);
+ assert.match(header,/2. Review &amp; confirm/);
+ assert.doesNotMatch(header,/<unsafe>/);
+ const selected={checked:true},unselected={checked:false},summary={},clear={};
+ ctx.dialog={
+  querySelectorAll(selector){assert.equal(selector,'input[name="diskIds"]:not(:disabled)');return [selected,unselected];},
+  querySelector(selector){return selector==='[data-disk-summary]'?summary:clear;}
+ };
+ vm.runInContext('syncPoolSelection(dialog)',ctx);
+ assert.equal(summary.textContent,'1 of 2 eligible disks selected');
+ assert.equal(clear.disabled,false);
+ selected.checked=false;
+ vm.runInContext('syncPoolSelection(dialog)',ctx);
+ assert.equal(summary.textContent,'0 of 2 eligible disks selected');
+ assert.equal(clear.disabled,true);
+ const css=await read('public/enhancements.css');
+ assert.match(css,/\.runtime-create-dialog\.pool-create-dialog\s*\{[^}]*max-height: 90dvh/);
+});

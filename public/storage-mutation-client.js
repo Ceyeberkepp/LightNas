@@ -9,7 +9,19 @@ export async function approveStoragePreview(preview){
  const phrase=document.createElement('input');phrase.placeholder=preview.impact.confirmation||'';phrase.hidden=!preview.impact.confirmation;phrase.setAttribute('aria-label','Exact disk confirmation');
  const approve=document.createElement('button');approve.type='button';approve.textContent='Approve operation';
  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';
- dialog.append(title,details,phrase,progress,status,approve,cancel);document.body.append(dialog);dialog.showModal();
+ if(preview.impact.addedShare){
+  const share=preview.impact.addedShare;
+  title.textContent='Review new network share';
+  const summary=document.createElement('p');
+  summary.textContent=share.name+' · '+share.protocol.toUpperCase()+' · '+share.path+' · '+(share.readOnly?'Read only':'Read and write')+' · Allowed: '+(share.users||share.clients).join(', ');
+  const warning=document.createElement('p');
+  warning.textContent=preview.impact.warning+' No files are erased or permissions changed.';
+  const advanced=document.createElement('details');
+  const caption=document.createElement('summary');caption.textContent='Exact configuration and rollback details';
+  advanced.append(caption,details);
+  dialog.append(title,summary,warning,advanced,phrase,progress,status,approve,cancel);
+ }else dialog.append(title,details,phrase,progress,status,approve,cancel);
+ document.body.append(dialog);dialog.showModal();
  return new Promise((resolve,reject)=>{
   let running=false,approvalPending=false,closed=false,job;
   const close=()=>{closed=true;dialog.close();dialog.remove();};
