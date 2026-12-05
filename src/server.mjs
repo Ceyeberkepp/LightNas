@@ -1,3 +1,4 @@
+import {RuntimeCreateJobs} from './runtime-create-jobs.mjs';
 import {executeVerifiedWorkloadRestore} from './migration-restore-pipeline.mjs';
 import {preserveVerifiedApplication} from './migration-app-preserve.mjs';
 import {verifyWorkloadTransferBundle} from './migration-workload-bundle.mjs';
@@ -98,6 +99,14 @@ if (store.state.config && !store.state.config.instanceId) {
   store.state.config.instanceId = randomUUID();
   await store.save();
 }
+const runtimeCreateJobs=new RuntimeCreateJobs({
+  create:(kind,input)=>kind==='container'?createContainer(input):createVm(input),
+  onComplete:async(kind,result)=>{
+    if(kind==='container'&&result.status==='running')void automaticContainerApplication(result.id,{attempts:2}).catch(()=>null);
+    store.addActivity(kind,`${kind==='container'?'Container':'Virtual machine'} ${result.name} ${result.warning?'created with a warning':'was created'}.`,result.warning?'warning':'success');
+    await store.save();
+  }
+});
 const containerPublisher = new ContainerPublisher(store);
 await containerPublisher.restore();
 queueMicrotask(warmOverviewStorage);
@@ -2319,6 +2328,13 @@ async function api(req, res, url) {
     await store.save();
     return send(res, 200, result);
   }
+  const runtimeJobRoute=url.pathname.match(/^\/api\/runtime-create\/(container|vm)\/([a-f0-9]{32})$/i);
+  if(runtimeJobRoute&&['GET','POST'].includes(req.method)){
+    const [,kind,id]=runtimeJobRoute;
+    if(!requirePermission(res,permissions,kind==='container'?'containers.manage':'vms.manage'))return;
+    if(req.method==='GET')return send(res,200,runtimeCreateJobs.get(id,username,kind));
+    return send(res,202,runtimeCreateJobs.start(id,username,kind,await bodyJson(req)));
+  }
   if (req.method === 'POST' && url.pathname === '/api/containers') {
     if (!requirePermission(res, permissions, 'containers.manage')) return;
     const input = await bodyJson(req);
@@ -2387,11 +2403,11 @@ async function api(req, res, url) {
       }
     }
     let application = null;
-    if (!input.action || input.action === 'start' || input.action === 'reboot') {
+    if ((!input.action && result.status==='running') || input.action === 'start' || input.action === 'reboot') {
       const attempts = !input.action && String(input.image || '').startsWith('template:') ? 12 : 2;
       application = await automaticContainerApplication(id, { attempts }).catch(() => null);
     }
-    store.addActivity('container', input.action ? `Container ${result.name || id}: ${input.action}.` : `Container ${result.name || id} was created.`);
+    store.addActivity('container', input.action ? `Container ${result.name || id}: ${input.action}.` : `Container ${result.name || id} was created${result.warning?' with a warning':''}.`,result.warning?'warning':'success');
     await store.save();
     return send(res, input.action ? 200 : 201, application ? { ...result, application: application.publication } : result);
   }

@@ -1586,6 +1586,23 @@ def restore_nested_routed_lan_routes() -> None:
 
 
 
+def start_created_container(name: str) -> str | None:
+    last_error = ""
+    for attempt in range(2):
+        try:
+            run(["lxc-start", "-n", name, "-d"], timeout=60)
+        except Exception as exc:
+            last_error = str(getattr(exc, "stderr", "") or exc)[:900]
+        # lxc-start can report an error during an otherwise successful boot.
+        state = lxc_state(name)
+        if state == "running":
+            return None
+        if state != "stopped" or attempt == 1:
+            break
+        time.sleep(2)
+    return f"Container {name} was created and verified but did not start ({state}). Use Start to retry. {last_error}".strip()
+
+
 def create_container(data: dict) -> dict:
     ok, reason, _diagnostics = container_capability()
     if not ok:
@@ -1681,6 +1698,12 @@ def create_container(data: dict) -> dict:
     host_cpus = max(1, os.cpu_count() or 1)
     if not (256 <= memory <= 65536 and 1 <= cpus <= min(32, host_cpus) and 2 <= disk_gib <= 2048):
         raise ValueError("container CPU, memory, or disk values are outside host limits")
+    requested_mac = str(data.get("macAddress") or "").strip()
+    if requested_mac and not re.fullmatch(r"(?:[A-Fa-f0-9]{2}:){5}[A-Fa-f0-9]{2}", requested_mac):
+        raise ValueError("invalid container MAC address")
+    if data.get("vlanTag") is not None:
+        if nested_direct or not str(data["vlanTag"]).isdigit() or not 1 <= int(data["vlanTag"]) <= 4094:
+            raise ValueError("invalid VLAN tag for this network")
     managed_container_storage_root(storage_root_value)
 
     container_path = Path("/var/lib/lxc") / name
@@ -1761,103 +1784,91 @@ def create_container(data: dict) -> dict:
             str(data.get("gateway") or ""),
         )
 
-    try:
-        run(["lxc-start", "-n", name, "-d"], timeout=60)
-    except Exception as start_error:
-        # Keep a completely built rootfs for troubleshooting rather than
-        # deleting user data after an image was successfully created. Capture
-        # the real LXC boot blocker so the web UI does not only show ABORTING.
-        log_path = Path("/run/lightnas") / f"lxc-{name}-start.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            subprocess.run(
-                ["lxc-start", "-n", name, "-F", "-l", "DEBUG", "-o", str(log_path)],
-                text=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=20,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            subprocess.run(["lxc-stop", "-n", name, "-k"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        detail = ""
-        try:
-            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            useful = [
-                line.strip() for line in lines
-                if re.search(r"(ERROR|Failed|Permission denied|Operation not permitted|No such file|exec|mount|apparmor|cgroup|hook)", line, re.IGNORECASE)
-            ]
-            detail = " | ".join(useful[-5:])[:1200]
-        except OSError:
-            pass
-        message = f"container {name} was built but could not start"
-        if detail:
-            message += f": {detail}"
-        else:
-            message += f": {start_error}"
-        raise RuntimeError(message) from start_error
+    # A successful image build remains a created container even when its
+    # first boot fails. Retry a stopped guest once, never launch a foreground
+    # debug boot that can stop a successfully started guest on timeout.
+    start_warning = start_created_container(name)
+    if start_warning:
+        return {"id": name, "name": name, "status": lxc_state(name),
+                "provider": "local-lxc", "created": True, "verified": True,
+                "installedImage": Path(template_path).name if template_path else image.get("label"),
+                "guestOs": installed_guest, "warning": start_warning}
 
-    managed_pool_direct = direct_lan and bool(network_state.get("LIGHTNAS_CONTAINER_POOL_START")) and bool(network_state.get("LIGHTNAS_CONTAINER_POOL_END"))
-    if str(data.get("ipv4Mode") or "dhcp") == "dhcp" and not managed_pool_direct:
-        kick_container_dhcp(name)
-
+    warning = None
     ipv4 = ""
     default_route = ""
     automatic_fallback = False
     managed_pool_assignment = False
-    if managed_pool_direct:
-        ipv4 = apply_managed_automatic_address(name, config)
-        managed_pool_assignment = True
-    # DHCP is always attempted first. Nested hypervisors can occasionally pass
-    # veth traffic while dropping DHCP broadcasts; LightNAS then guarantees an
-    # automatic address from its own managed pool without changing the user's
-    # IPv4 mode to Static.
-    dhcp_mode = str(data.get("ipv4Mode") or "dhcp") == "dhcp"
-    for _attempt in range(20 if dhcp_mode else 30):
-        addresses = [address for address in container_addresses(name) if ":" not in address]
-        discovered = next((address for address in addresses if not direct_lan or not address.startswith("10.77.0.")), "")
-        if discovered:
-            ipv4 = discovered
-        if ipv4:
-            try:
-                default_route = run(
-                    ["lxc-attach", "-n", name, "--", "ip", "-4", "route", "show", "default"],
-                    timeout=5,
-                    check=False,
-                ).strip()
-            except Exception:
-                default_route = ""
-            if default_route:
-                break
-        time.sleep(1)
+    try:
+        managed_pool_direct = direct_lan and bool(network_state.get("LIGHTNAS_CONTAINER_POOL_START")) and bool(network_state.get("LIGHTNAS_CONTAINER_POOL_END"))
+        if str(data.get("ipv4Mode") or "dhcp") == "dhcp" and not managed_pool_direct:
+            kick_container_dhcp(name)
 
-    if not ipv4 and dhcp_mode and network_state.get("LIGHTNAS_NETWORK_MODE") == "lxc-nat":
-        ipv4 = apply_managed_automatic_address(name, config)
-        automatic_fallback = True
-        for _attempt in range(10):
+        ipv4 = ""
+        default_route = ""
+        automatic_fallback = False
+        managed_pool_assignment = False
+        if managed_pool_direct:
+            ipv4 = apply_managed_automatic_address(name, config)
+            managed_pool_assignment = True
+        # DHCP is always attempted first. Nested hypervisors can occasionally pass
+        # veth traffic while dropping DHCP broadcasts; LightNAS then guarantees an
+        # automatic address from its own managed pool without changing the user's
+        # IPv4 mode to Static.
+        dhcp_mode = str(data.get("ipv4Mode") or "dhcp") == "dhcp"
+        for _attempt in range(20 if dhcp_mode else 30):
             addresses = [address for address in container_addresses(name) if ":" not in address]
-            ipv4 = next((address for address in addresses if address.startswith("10.77.0.")), ipv4)
-            try:
-                default_route = run(
-                    ["lxc-attach", "-n", name, "--", "ip", "-4", "route", "show", "default"],
-                    timeout=5,
-                    check=False,
-                ).strip()
-            except Exception:
-                default_route = ""
-            if ipv4 and default_route:
-                break
+            discovered = next((address for address in addresses if not direct_lan or not address.startswith("10.77.0.")), "")
+            if discovered:
+                ipv4 = discovered
+            if ipv4:
+                try:
+                    default_route = run(
+                        ["lxc-attach", "-n", name, "--", "ip", "-4", "route", "show", "default"],
+                        timeout=5,
+                        check=False,
+                    ).strip()
+                except Exception:
+                    default_route = ""
+                if default_route:
+                    break
             time.sleep(1)
 
-    if not ipv4:
-        raise RuntimeError(f"container {name} started but automatic IPv4 configuration failed")
-    if not default_route:
-        raise RuntimeError(f"container {name} received {ipv4} but automatic default-route configuration failed")
+        if not ipv4 and dhcp_mode and network_state.get("LIGHTNAS_NETWORK_MODE") == "lxc-nat":
+            ipv4 = apply_managed_automatic_address(name, config)
+            automatic_fallback = True
+            for _attempt in range(10):
+                addresses = [address for address in container_addresses(name) if ":" not in address]
+                ipv4 = next((address for address in addresses if address.startswith("10.77.0.")), ipv4)
+                try:
+                    default_route = run(
+                        ["lxc-attach", "-n", name, "--", "ip", "-4", "route", "show", "default"],
+                        timeout=5,
+                        check=False,
+                    ).strip()
+                except Exception:
+                    default_route = ""
+                if ipv4 and default_route:
+                    break
+                time.sleep(1)
+
+        if not ipv4:
+            warning = f"Container {name} was created, but IPv4 configuration is not ready."
+        elif not default_route:
+            warning = f"Container {name} was created with {ipv4}, but its default route is not ready."
+
+    except Exception as network_error:
+        warning = f"Container {name} was created, but network setup needs attention: {network_error}"[:1200]
+    state = lxc_state(name)
+    if state != "running" and not warning:
+        warning = f"Container {name} was created but is {state}; use Start to retry."
 
     return {
         "id": name,
         "name": name,
-        "status": "running",
+        "status": state,
+        "created": True,
+        "warning": warning,
         "provider": "local-lxc",
         "image": image_id,
         "installedImage": Path(template_path).name if template_path else image.get("label"),

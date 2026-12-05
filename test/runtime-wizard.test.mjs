@@ -126,7 +126,7 @@ test('files and media share one selectable library with sequential previews', as
 
 test('runtime wizard loading never leaves a stuck task or blocking overlay', async () => {
   const dialogs = await readFile(new URL('../public/dialog-controls.js', import.meta.url), 'utf8');
-  const beforeSubmit=dialogs.slice(dialogs.indexOf('async function showRuntimeWizard'),dialogs.indexOf("const progress = openProgressDialog(\n      isContainer"));
+  const beforeSubmit=dialogs.slice(dialogs.indexOf('async function showRuntimeWizard'),dialogs.indexOf("const task=lightnasTasks.create(isContainer"));
   assert.match(beforeSubmit, /Unable to open/);
   assert.match(beforeSubmit, /\/api\/vms\/create-options/);
   assert.doesNotMatch(beforeSubmit, /openProgressDialog\(/);
