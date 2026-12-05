@@ -10,3 +10,5 @@ test('cleans interrupted staging',()=>fixture(async(root,s)=>{await writeFile(jo
 test('detects corruption',()=>fixture(async(root,s)=>{const b=Buffer.from('original'),id=await s.put(b);await writeFile(join(root,'chunks',id),'corrupt');await assert.rejects(s.get(id),/checksum/);await assert.rejects(s.put(b),/corrupted/)}));
 test('rejects unsafe input',()=>fixture(async(root,s)=>{await assert.rejects(s.get('../etc/passwd'),/invalid/);await assert.rejects(s.put(Buffer.alloc(0)),/invalid/);await assert.rejects(s.put(Buffer.alloc(8388609)),/invalid/)}));
 test('concurrent identical writes',()=>fixture(async(root,s)=>{const b=Buffer.from('same');const ids=await Promise.all(Array.from({length:8},()=>s.put(b)));assert.equal(new Set(ids).size,1);assert.deepEqual(await s.get(ids[0]),b)}));
+
+test('initializes nested storage roots and reopens persisted chunks',()=>fixture(async(root)=>{const nested=join(root,'new','pool','store');const s=await new LdsChunkStore(nested).init();const b=Buffer.from('nested durable chunk');const id=await s.put(b);assert.deepEqual(await (await new LdsChunkStore(nested).init()).get(id),b)}));
