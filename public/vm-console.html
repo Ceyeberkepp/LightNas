@@ -25,10 +25,13 @@
     #console-splash img { width:min(280px,65vw); padding:12px; background:#fff; border-radius:12px; }
     #console-splash span { color:#9fb4bf; font-size:14px; }
     :fullscreen #console-splash { inset:0; }
-    #win11-dialog { color:#e9f4f7; background:#0c1821; border:1px solid #2b4655; border-radius:12px; max-width:min(650px,90vw); padding:20px; }
-    #win11-dialog::backdrop { background:#000a; }
-    #win11-dialog textarea { width:100%; min-height:130px; resize:vertical; background:#071019; color:#e9f4f7; padding:10px; border:1px solid #2b4655; }
-    #win11-dialog p { line-height:1.5; }
+    #win11-dialog, #paste-dialog { color:#e9f4f7; background:#0c1821; border:1px solid #2b4655; border-radius:12px; max-width:min(650px,90vw); padding:20px; }
+    #win11-dialog::backdrop, #paste-dialog::backdrop { background:#000a; }
+    #win11-dialog textarea, #paste-dialog textarea { width:100%; min-height:130px; resize:vertical; background:#071019; color:#e9f4f7; padding:10px; border:1px solid #2b4655; }
+    #win11-dialog p, #paste-dialog p { line-height:1.5; }
+    #paste-dialog label { display:block; margin:12px 0; }
+    #paste-dialog button { margin:3px 0; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
     .error { color:#ff9a9a !important; }
   </style>
 </head>
@@ -37,6 +40,7 @@
     <strong id="title">VM console</strong>
     <span id="status">Connecting…</span>
     <button id="win11-help" type="button">Windows 11 setup</button>
+    <button id="paste-open" type="button" disabled>Paste text</button>
     <button id="cad" type="button">Ctrl+Alt+Del</button>
     <button id="fullscreen" type="button">Fullscreen</button>
   </header>
@@ -51,8 +55,20 @@
     <textarea id="win11-commands" readonly aria-label="Windows PE setup commands"></textarea>
     <p>Microsoft does not guarantee support or updates for unsupported hardware. This workaround may not work on every installer or CPU.</p>
     <button id="win11-copy" type="button">Copy commands</button>
+    <button id="win11-use-paste" type="button">Use Paste Text</button>
     <button id="win11-close" type="button">Close</button>
     <span id="win11-copy-status" role="status"></span>
+  </dialog>
+  <dialog id="paste-dialog" aria-labelledby="paste-title">
+    <h2 id="paste-title">Paste text into VM</h2>
+    <p>Click the destination inside the guest first. Paste into this box with Ctrl+V. For Windows Setup or firmware, use Type into VM (US-English keyboard layout). For an OS with working VNC clipboard support, send to its clipboard and then press Ctrl+V inside the guest.</p>
+    <textarea id="paste-input" maxlength="8192" aria-label="Text to send to the virtual machine" spellcheck="false" autocomplete="off"></textarea>
+    <label><input id="paste-enter" type="checkbox"> Send Enter for line breaks (may execute commands)</label>
+    <button id="paste-read" type="button">Read clipboard</button>
+    <button id="paste-type" type="button">Type into VM</button>
+    <button id="paste-clipboard" type="button">Send to guest clipboard</button>
+    <button id="paste-close" type="button">Close</button>
+    <p id="paste-status" role="status"></p>
   </dialog>
   <script type="module" src="/windows11-console-help.js"></script>
   <script type="module" src="/vm-console.js"></script>
