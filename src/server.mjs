@@ -2694,8 +2694,10 @@ async function api(req, res, url) {
     const type = url.searchParams.get('type') || '';
     const name = url.searchParams.get('name') || '';
     const result = await uploadStorageContent(id, type, name, req);
-    store.addActivity('storage', `${type} file ${result.name} was uploaded to ${id}.`);
-    await store.save();
+    if(result.complete){
+      store.addActivity('storage', `${type} file ${result.name} was uploaded to ${id}.`);
+      await store.save();
+    }
     return send(res, 201, result);
   }
   if (req.method === 'POST' && /^\/api\/storage\/pools\/[A-Za-z][A-Za-z0-9_-]{1,31}\/import$/.test(url.pathname)) {
