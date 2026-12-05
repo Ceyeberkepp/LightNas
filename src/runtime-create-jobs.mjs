@@ -28,14 +28,22 @@ export class RuntimeCreateJobs {
     if(this.#jobs.size>=this.limit){const completed=[...this.#jobs.values()].filter(j=>j.finishedAt).sort((a,b)=>a.finishedAt-b.finishedAt)[0];if(completed)this.#jobs.delete(completed.id);}
     if(this.#jobs.size>=this.limit||[...this.#jobs.values()].filter(j=>!j.finishedAt).length>=4)
       throw Object.assign(Error('Creation task capacity reached. Wait for active tasks to finish.'),{status:429});
-    const job={id,owner,kind,name:input.name,status:'running',startedAt:Date.now()};
+    const job={id,owner,kind,name:input.name,status:'running',progress:null,stage:'Waiting for host validation',startedAt:Date.now()};
     this.#jobs.set(id,job);
     // Never serialize input or credentials into job state.
     setImmediate(async()=>{
       try{
-        const result=await this.create(kind,input);
+        const result=await this.create(kind,input,(percent,stage)=>{
+          if(job.status!=='running'||!Number.isInteger(percent)||percent<0||percent>99||percent<(job.progress??0))return;
+          job.progress=percent;
+          // Only host stage labels, never request fields or credentials.
+          let detail=String(stage||'Working');
+          if(input.password)detail=detail.split(String(input.password)).join('[redacted]');
+          job.stage=detail.slice(0,200);
+        });
         job.result={id:result.id||result.name||input.name,name:result.name||input.name,status:result.status,verified:result.verified,installedImage:result.installedImage,ipv4:result.ipv4,networkMode:result.networkMode,warning:result.warning};
         job.status=result.warning?'warning':'success';
+        if(!result.warning)job.progress=100;
         try{await this.onComplete(kind,job.result);}catch{}
       }catch(error){
         let message=String(error?.message||'Creation could not be verified.');

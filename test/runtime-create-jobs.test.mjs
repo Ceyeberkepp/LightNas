@@ -40,3 +40,25 @@ test('wizard submits once and reconnects to the same server task after reload',a
  assert.match(source,/await dialogApi\('\/api\/runtime-create\/'\+kind\+'\/'\+id/);
  assert.match(source,/Waiting to reconnect to the host task; this is not a creation failure/);
 });
+
+test('host milestones survive polling, reject regressions and preserve last progress on failure',async()=>{
+ let report, fail;
+ const jobs=new RuntimeCreateJobs({create:async(_kind,_input,progress)=>{
+   report=progress;return new Promise((_,reject)=>{fail=reject;});
+ }});
+ const job=jobs.start(id,'gus','container',{name:'test',password:'secret'});
+ assert.equal(job.progress,null);
+ await tick();
+ report(15,'Extracting');report(55,'Checking image');report(10,'old');report(100,'premature');report(65,'Setting password secret');
+ assert.equal(jobs.get(id,'gus','container').progress,65);
+ assert.equal(jobs.get(id,'gus','container').stage,'Setting password [redacted]');
+ fail(Error('Wrong architecture'));await tick();
+ const failed=jobs.get(id,'gus','container');
+ assert.equal(failed.status,'failed');assert.equal(failed.progress,65);
+});
+
+test('success reaches 100 only after host resolves',async()=>{
+ const jobs=new RuntimeCreateJobs({create:async(_kind,_input,report)=>{report(92,'Readiness');return {name:'test',verified:true,status:'running'};}});
+ jobs.start(id,'gus','container',{name:'test'});await tick();
+ assert.equal(jobs.get(id,'gus','container').progress,100);
+});

@@ -227,7 +227,7 @@ const lightnasTasks = (() => {
     : item.status === 'warning' ? 'Attention'
     : item.status === 'error' ? 'Error'
     : item.status === 'canceled' ? 'Canceled'
-    : item.serverManaged ? 'Creating' : Number.isFinite(item.percent) ? item.percent + '%' : 'Running';
+    : Number.isFinite(item.percent) ? item.percent + '%' : item.serverManaged ? 'Creating' : 'Running';
   const render = () => {
     const dock = document.getElementById('task-dock');
     const list = document.getElementById('task-dock-list');
@@ -247,9 +247,9 @@ const lightnasTasks = (() => {
     list.innerHTML = items.length ? [...items].reverse().map(item => `
       <article class="task-row" data-task-id="${dialogEsc(item.id)}">
         <time>${dialogEsc(item.time || '')}</time>
-        <div><b>${dialogEsc(item.title)}</b><small>${dialogEsc(item.detail || '')}</small>${item.status === 'running' && !item.serverManaged ? `<div class="task-mini-progress"><span style="width:${safeTaskPercent(item.percent)}%"></span></div>` : ''}</div>
+        <div><b>${dialogEsc(item.title)}</b><small>${dialogEsc(item.detail || '')}</small>${item.status === 'running' || (item.serverManaged && Number.isFinite(item.percent) && item.status !== 'success') ? `<progress class="task-stage-progress" aria-label="${item.serverManaged ? 'Creation stage progress' : 'Task progress'}" max="100"${Number.isFinite(item.percent) ? ` value="${safeTaskPercent(item.percent)}"` : ''}></progress>` : ''}</div>
         <span class="task-status ${safeTaskStatus(item.status)}">${statusLabel(item)}</span>
-        <div class="task-row-actions">${item.status === 'running' && !item.serverManaged ? `<button class="secondary" type="button" data-task-cancel="${dialogEsc(item.id)}">Cancel</button>` : ''}<button class="secondary" type="button" data-task-clear="${dialogEsc(item.id)}">Clear</button></div>
+        <div class="task-row-actions">${item.status === 'running' && !item.serverManaged ? `<button class="secondary" type="button" data-task-cancel="${dialogEsc(item.id)}">Cancel</button>` : ''}<button class="secondary" type="button" data-task-clear="${dialogEsc(item.id)}" ${item.serverManaged&&item.status==='running'?'disabled':''}>Clear</button></div>
       </article>`).join('') : '<div class="task-empty">Uploads, installs, VM/container jobs, and transfers will appear here.</div>';
   };
   const cancel = id => {
@@ -277,7 +277,7 @@ const lightnasTasks = (() => {
   };
   const handle = task => ({
       id: task.id,
-      update(percent,message){if(task.status!=='running')return;task.percent=percent;if(message)task.detail=message;save();render();},
+      update(percent,message){if(task.status!=='running')return;if(Number.isFinite(percent))task.percent=percent;if(message)task.detail=message;save();render();},
       success(message){if(task.status!=='running')return;task.status='success';task.percent=100;task.detail=message;save();render();},
       warning(message){if(task.status!=='running')return;task.status='warning';task.detail=message;save();render();},
       error(message){if(task.status!=='running')return;task.status='error';task.detail=message;save();render();}
@@ -333,8 +333,9 @@ async function monitorRuntimeCreation(kind,id,name,task){
   try{
    const job=await dialogApi(path);
    misses=0;
-   if(job.status==='running'){task.update(10,`${name}: host is creating the guest. You can safely reload this page.`);}
+   if(job.status==='running'){task.update(job.progress,`${name}: ${job.stage || 'Host is creating the guest'}. You can safely reload this page.`);}
    else{
+    task.update(job.progress);
     const result=job.result||{};
     if(job.status==='success'){
      const lanStatus=kind==='container'&&result.ipv4?` LAN IP: ${result.ipv4}.${result.networkMode==='direct-lan'?' Direct LAN networking is ready.':''}`:'';
@@ -347,7 +348,7 @@ async function monitorRuntimeCreation(kind,id,name,task){
   }catch(error){
    if(error.status===401||error.status===403){task.warning('Sign in again and check inventory; the host task may still be running.');return;}
    if(error.status===404&&++misses>=3){task.warning('Creation task status is unavailable. Refresh inventory before retrying; the guest may already exist.');refreshRuntime();return;}
-   task.update(10,'Waiting to reconnect to the host task; this is not a creation failure.');
+   task.update(undefined,'Waiting to reconnect to the host task; this is not a creation failure.');
   }
   await runtimeDelay(3000);
  }

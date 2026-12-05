@@ -1416,7 +1416,7 @@ export async function openContainerShell(name) {
   });
 }
 
-export async function createContainer(input) {
+export async function createContainer(input, onProgress) {
   const inventory = await localContainerInventory();
   if (!inventory?.available || !inventory.enabled) throw Object.assign(new Error(inventory?.reason || 'Native LXC is unavailable on this LightNAS host.'), { status: 409 });
   if (input?.action) {
@@ -1460,6 +1460,9 @@ export async function createContainer(input) {
   if (String(input.image || '').startsWith('template:') && !importedTemplate) {
     throw Object.assign(new Error('The selected container template is no longer available on storage.'), { status: 409 });
   }
+  if (importedTemplate?.architecture && importedTemplate.architecture !== importedTemplate.hostArchitecture) {
+    throw Object.assign(new Error(`Select a ${importedTemplate.hostArchitecture} container template; this image is ${importedTemplate.architecture}.`), {status:409});
+  }
   return await localCreateContainer({
     name: input.name,
     image: input.image,
@@ -1478,7 +1481,7 @@ export async function createContainer(input) {
     dns: String(input.dns || ''),
     vlanTag: input.vlanTag ? Number(input.vlanTag) : null,
     macAddress: String(input.macAddress || '')
-  });
+  }, onProgress);
 }
 
 export async function createVm(input) {

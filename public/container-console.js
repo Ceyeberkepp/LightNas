@@ -40,7 +40,12 @@ const fit = () => {
   try { fitAddon.fit(); } catch {}
 };
 requestAnimationFrame(() => { fit(); terminal.focus(); });
-new ResizeObserver(fit).observe(terminalElement);
+let fitFrame = 0;
+const observer = new ResizeObserver(() => {
+  if (fitFrame) return;
+  fitFrame = requestAnimationFrame(() => { fitFrame = 0; fit(); });
+});
+observer.observe(terminalElement);
 terminalElement.addEventListener('pointerdown', () => terminal.focus());
 
 const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -48,6 +53,7 @@ let socket = null;
 let reconnectTimer = null;
 let closing = false;
 let attempts = 0;
+const maxAttempts = 5;
 
 function sendTerminalInput(data) {
   if (!data || socket?.readyState !== WebSocket.OPEN) return;
@@ -63,7 +69,13 @@ terminal.onBinary(data => {
 
 function scheduleReconnect() {
   if (closing || reconnectTimer) return;
-  const delay = Math.min(5000, 750 + attempts * 500);
+  if (attempts >= maxAttempts) {
+    status.textContent = 'Disconnected · reopen the terminal to retry';
+    status.classList.add('error');
+    terminal.writeln('\r\n[Connection unavailable. Close and reopen the terminal to retry.]');
+    return;
+  }
+  const delay = Math.min(10000, 750 * 2 ** attempts);
   status.textContent = `Reconnecting in ${Math.ceil(delay / 1000)}s…`;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
@@ -72,35 +84,52 @@ function scheduleReconnect() {
 }
 
 function connect() {
-  if (closing) return;
+  if (closing || socket) return;
   attempts += 1;
   status.classList.remove('error');
   status.textContent = attempts === 1 ? 'Connecting…' : 'Reconnecting…';
-  socket = new WebSocket(`${protocol}//${location.host}/api/console/${type}/${encodeURIComponent(id)}`);
-  socket.binaryType = 'arraybuffer';
+  fit();
+  const current = new WebSocket(`${protocol}//${location.host}/api/console/${type}/${encodeURIComponent(id)}?cols=${terminal.cols}&rows=${terminal.rows}`);
+  socket = current;
+  let openedAt = 0;
+  current.binaryType = 'arraybuffer';
 
-  socket.addEventListener('open', () => {
-    attempts = 0;
+  current.addEventListener('open', () => {
+    if (closing || socket !== current) return;
+    openedAt = Date.now();
     status.textContent = 'Connected · interactive terminal';
     terminal.focus();
   });
-  socket.addEventListener('message', event => {
+  current.addEventListener('message', event => {
+    if (closing || socket !== current) return;
     if (event.data instanceof ArrayBuffer) terminal.write(new Uint8Array(event.data));
     else terminal.write(String(event.data ?? ''));
   });
-  socket.addEventListener('close', () => {
+  current.addEventListener('close', event => {
+    if (socket !== current) return;
     socket = null;
+    if (closing) return;
+    if (event.code === 1000 || event.code === 1008) {
+      status.textContent = 'Terminal closed';
+      terminal.writeln('\r\n[Terminal closed. Reopen it to start another session.]');
+      return;
+    }
+    if (openedAt && Date.now() - openedAt >= 30000) attempts = 0;
     scheduleReconnect();
   });
-  socket.addEventListener('error', () => {
+  current.addEventListener('error', () => {
+    if (closing || socket !== current) return;
     status.textContent = 'Connection interrupted · reconnecting';
     status.classList.add('error');
   });
 }
 
-window.addEventListener('beforeunload', () => {
+window.addEventListener('pagehide', () => {
   closing = true;
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  observer.disconnect();
+  if (fitFrame) cancelAnimationFrame(fitFrame);
   socket?.close();
+  terminal.dispose();
 });
 connect();

@@ -100,8 +100,9 @@ if (store.state.config && !store.state.config.instanceId) {
   await store.save();
 }
 const runtimeCreateJobs=new RuntimeCreateJobs({
-  create:(kind,input)=>kind==='container'?createContainer(input):createVm(input),
+  create:(kind,input,progress)=>kind==='container'?createContainer(input,progress):createVm(input),
   onComplete:async(kind,result)=>{
+    invalidateRuntimeInventory();
     if(kind==='container'&&result.status==='running')void automaticContainerApplication(result.id,{attempts:2}).catch(()=>null);
     store.addActivity(kind,`${kind==='container'?'Container':'Virtual machine'} ${result.name} ${result.warning?'created with a warning':'was created'}.`,result.warning?'warning':'success');
     await store.save();
@@ -3200,7 +3201,7 @@ export function createServer(options = {}) {
         ? await localNodeConsoleSocket()
         : vm
           ? (useExternalProxmox && /^[0-9]+$/.test(vm[1]) ? await proxmoxConsoleSocket(Number(vm[1])) : await localVmConsoleSocket(vm[1]))
-          : await localContainerConsoleSocket(container[1]);
+          : await localContainerConsoleSocket(container[1], {cols:Number(url.searchParams.get('cols')),rows:Number(url.searchParams.get('rows'))});
       wss.handleUpgrade(req, socket, head, ws => bridgeWebSocketToSocket(ws, backend));
     } catch (error) {
       if (!socket.destroyed) rejectUpgrade(socket, error.status === 401 ? 401 : 403, error.message || 'Console unavailable.');
