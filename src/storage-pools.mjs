@@ -386,7 +386,9 @@ export async function uploadStorageContent(poolId, type, filename, request) {
   const totalLength = range?.total || length;
   if (expectedLength && length && expectedLength !== length) throw Object.assign(new Error('Upload chunk length does not match Content-Range.'), { status: 400 });
   if (MAX_UPLOAD_BYTES > 0 && totalLength && totalLength > MAX_UPLOAD_BYTES) throw Object.assign(new Error('Upload exceeds the configured maximum size.'), { status: 413 });
-  if (totalLength && pool.availableBytes > 0 && totalLength + SPACE_RESERVE_BYTES > pool.availableBytes) {
+  // Earlier chunks already occupy disk space; only the remaining bytes need allocation.
+  const remainingLength = range ? range.total - range.start : totalLength;
+  if (remainingLength && pool.availableBytes >= 0 && remainingLength + SPACE_RESERVE_BYTES > pool.availableBytes) {
     throw Object.assign(new Error('The selected storage does not have enough free space for this upload and the safety reserve.'), { status: 507 });
   }
   const directory = contentDirectory(pool.root, type);
