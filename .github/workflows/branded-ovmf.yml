@@ -1,0 +1,36 @@
+name: LightNAS branded UEFI firmware
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/firmware/**'
+      - 'public/assets/lightnas-logo.png'
+      - '.github/workflows/branded-ovmf.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/firmware/**'
+      - 'public/assets/lightnas-logo.png'
+      - '.github/workflows/branded-ovmf.yml'
+permissions:
+  contents: read
+jobs:
+  build-and-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Firmware toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential uuid-dev nasm iasl python3-pil python3-venv qemu-system-x86 git
+      - name: Build pinned firmware and verify actual boot logo
+        run: |
+          bash scripts/firmware/build-ovmf.sh "$RUNNER_TEMP/lightnas-ovmf"
+          python3 scripts/firmware/check-boot-logo.py "$RUNNER_TEMP/lightnas-ovmf"
+      - name: Upload boot-tested firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: lightnas-ovmf-x64-202608
+          path: ${{ runner.temp }}/lightnas-ovmf
+          if-no-files-found: error

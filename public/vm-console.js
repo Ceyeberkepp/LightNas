@@ -6,12 +6,15 @@ const name = params.get('name') || id;
 const title = document.querySelector('#title');
 const status = document.querySelector('#status');
 const screen = document.querySelector('#screen');
+const splash=document.querySelector('#console-splash');
+const splashStatus=document.querySelector('#splash-status');
 const cad = document.querySelector('#cad');
 const fullscreen = document.querySelector('#fullscreen');
 title.textContent = `${name} · console`;
 
 if (!/^(?:[A-Za-z][A-Za-z0-9-]{1,39}|[1-9][0-9]{1,5})$/.test(id)) {
   status.textContent = 'Invalid VM identifier';
+  splashStatus.textContent='Invalid VM identifier';
   status.classList.add('error');
   throw new Error('Invalid VM identifier');
 }
@@ -39,6 +42,8 @@ const redraw = fitConsole;
 function scheduleReconnect() {
   if (closing || reconnectTimer) return;
   status.textContent = 'VM console reconnecting…';
+  splash.hidden=false;
+  splashStatus.textContent='Reconnecting to virtual machine…';
   status.classList.remove('error');
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
@@ -66,6 +71,7 @@ function connectConsole() {
   rfb.addEventListener('connect', () => {
     reconnectDelay = 200;
     status.textContent = 'Connected';
+    splash.hidden=true;
     status.classList.remove('error');
     fitConsole();
     setTimeout(fitConsole, 250);
@@ -83,6 +89,7 @@ function connectConsole() {
 
   rfb.addEventListener('credentialsrequired', () => {
     status.textContent = 'Console authentication failed';
+    splashStatus.textContent='Console authentication failed';
     status.classList.add('error');
   });
 }

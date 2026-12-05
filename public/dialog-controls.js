@@ -540,7 +540,7 @@ async function showRuntimeWizard(kind) {
             <label>VLAN tag (optional)<input name="vlanTag" type="number" min="1" max="4094"></label>
             <label>MAC address (optional)<input name="macAddress" placeholder="02:00:00:00:00:10" pattern="[A-Fa-f0-9]{2}(:[A-Fa-f0-9]{2}){5}"></label>
           ` : `
-            <label>Firmware<select name="firmware"><option value="bios">BIOS / legacy</option><option value="uefi">UEFI</option></select></label>
+            <label>Firmware<select name="firmware"><option value="bios">BIOS / legacy</option><option value="uefi">UEFI</option>${runtime.brandedUefiAvailable?'<option value="uefi-lightnas">UEFI · LightNAS logo (no Secure Boot)</option>':''}</select></label>
             <label>Disk controller<select name="diskBus"><option value="scsi">VirtIO SCSI · Linux/performance</option><option value="virtio">VirtIO block · Linux/performance</option><option value="sata">SATA · Windows/Linux installer compatible</option></select></label>
             <label>Network adapter<select name="networkModel"><option value="virtio">VirtIO · Linux/performance</option><option value="e1000">Intel E1000 · Windows compatible</option><option value="rtl8139">Realtek RTL8139</option></select></label>
             <p class="module-note" data-vm-guest-profile>LightNAS automatically selects Windows-compatible hardware when a Windows installer ISO is selected.</p>
@@ -648,6 +648,8 @@ async function showRuntimeWizard(kind) {
       const selected = images.find(item => item.value === form.elements.iso.value);
       const windows = looksLikeWindowsMedia(selected?.label || form.elements.iso.value);
       form.elements.firmware.value = windows ? 'uefi' : 'bios';
+      const brandedOption=form.elements.firmware.querySelector('[value="uefi-lightnas"]');
+      if(brandedOption)brandedOption.disabled=windows;
       form.elements.diskBus.value = windows ? 'sata' : 'scsi';
       form.elements.networkModel.value = windows ? 'e1000' : 'virtio';
       const note = form.querySelector('[data-vm-guest-profile]');

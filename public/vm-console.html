@@ -20,6 +20,11 @@
     :fullscreen header { display:none !important; }
     :fullscreen body { width:100vw; height:100vh; }
     :fullscreen #screen { width:100vw; height:100vh; flex:1 1 100vh; }
+    #console-splash { position:fixed; inset:54px 0 0; display:flex; flex-direction:column; gap:18px; align-items:center; justify-content:center; background:#000; z-index:2; pointer-events:none; }
+    #console-splash[hidden] { display:none; }
+    #console-splash img { width:min(280px,65vw); padding:12px; background:#fff; border-radius:12px; }
+    #console-splash span { color:#9fb4bf; font-size:14px; }
+    :fullscreen #console-splash { inset:0; }
     .error { color:#ff9a9a !important; }
   </style>
 </head>
@@ -31,6 +36,10 @@
     <button id="fullscreen" type="button">Fullscreen</button>
   </header>
   <div id="screen" aria-label="VM console display"></div>
+  <div id="console-splash" role="status">
+    <img src="/assets/lightnas-logo.png" alt="LightNAS">
+    <span id="splash-status">Connecting to virtual machine…</span>
+  </div>
   <script type="module" src="/vm-console.js"></script>
 </body>
 </html>

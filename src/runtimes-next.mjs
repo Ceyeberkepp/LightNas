@@ -10,6 +10,7 @@ import { localContainerInventory, localCreateContainer, localManageContainer, lo
 import { listContainerTemplates, resolveContainerTemplate } from './templates.mjs';
 import { listStoragePools, listContentAcrossPools, resolveStoragePool } from './storage-pools.mjs';
 import { ensureWindowsVirtioDrivers, vmGuestToolsInventory } from './guest-tools.mjs';
+import {brandedUefi, brandedBootArgument} from './branded-uefi.mjs';
 import { nativeDockerPlatform } from './native-docker-platform.mjs';
 
 const execute = promisify(execFile);
@@ -807,6 +808,7 @@ export async function vmCreateInventory() {
       reason: vmInfo.ok && installer.ok ? null : (installer.ok
         ? 'The libvirt VM service is not responding on this LightNAS host.'
         : 'QEMU/libvirt VM tooling is unavailable on this host.'),
+      brandedUefiAvailable:Boolean(await brandedUefi()),
       storageDetails,
       pools: storageDetails.map(pool => pool.id),
       networkDetails,
@@ -1521,10 +1523,14 @@ export async function createVm(input) {
     ? (virtualization.networkDetails?.find(item => item.type === 'qemu-user') || { name:'qemu-user', type:'qemu-user' })
     : requestedNetworkDetail;
   const windowsInstaller = isWindowsInstaller(isoEntry);
+  const useBrandedUefi=input.firmware==='uefi-lightnas';
+  const brandedPair=useBrandedUefi ? await brandedUefi() : null;
+  if(useBrandedUefi&&!brandedPair)throw Object.assign(new Error('LightNAS-branded UEFI is not installed on this host.'),{status:409});
+  if(useBrandedUefi&&windowsInstaller)throw Object.assign(new Error('Use standard UEFI for Windows installer media; the branded profile does not provide Secure Boot.'),{status:400});
   const requestedFirmware = windowsInstaller
     ? 'uefi'
-    : (['bios', 'uefi'].includes(input.firmware) ? input.firmware : 'bios');
-  const uefiFirmwarePath = requestedFirmware === 'uefi' ? await findUefiFirmware() : null;
+    : (useBrandedUefi ? 'uefi' : (['bios', 'uefi'].includes(input.firmware) ? input.firmware : 'bios'));
+  const uefiFirmwarePath = requestedFirmware === 'uefi' ? (brandedPair?.code || await findUefiFirmware()) : null;
   const firmware = requestedFirmware === 'uefi' && !uefiFirmwarePath ? 'bios' : requestedFirmware;
   const firmwareFallback = requestedFirmware === 'uefi' && firmware === 'bios';
   const requestedDiskBus = ['scsi', 'virtio', 'sata'].includes(input.diskBus) ? input.diskBus : 'scsi';
@@ -1575,7 +1581,7 @@ export async function createVm(input) {
   if (isoEntry) args.push('--cdrom', isoEntry.path, '--osinfo', 'detect=on,require=off');
   else args.push('--import', '--osinfo', 'generic');
   if (guestDrivers?.path) args.push('--disk', `path=${guestDrivers.path},device=cdrom,readonly=on,bus=sata`);
-  args.push('--boot', firmware === 'uefi' ? (isoEntry ? 'uefi,cdrom,hd,menu=on' : 'uefi,hd,menu=on') : (isoEntry ? 'cdrom,hd,menu=on' : 'hd,menu=on'));
+  args.push('--boot', brandedPair ? brandedBootArgument(brandedPair,Boolean(isoEntry)) : firmware === 'uefi' ? (isoEntry ? 'uefi,cdrom,hd,menu=on' : 'uefi,hd,menu=on') : (isoEntry ? 'cdrom,hd,menu=on' : 'hd,menu=on'));
   let response = await exclusive(() => command('virt-install', args, 180000));
   const nestedOwnershipFailure = /Failed to chown device \/dev\/urandom|trusted\.libvirt\.security\.dac|Operation not permitted/i.test(response.error || '');
   if (!response.ok && nestedOwnershipFailure) {
