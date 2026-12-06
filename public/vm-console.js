@@ -27,7 +27,7 @@ let reconnectTimer = null;
 let reconnectDelay = 200;
 let closing = false;
 let connected = false;
-const paste = installVmPaste({getRfb: () => connected ? rfb : null});
+const paste = installVmPaste({getRfb: () => connected ? rfb : null, screen, report: message => { status.textContent = message; }});
 
 function fitConsole() {
   if (!rfb) return;
@@ -37,7 +37,7 @@ function fitConsole() {
   // matches the actual browser viewport instead of leaving a small centered
   // framebuffer surrounded by black space.
   rfb.resizeSession = false;
-  if (!paste.open && !document.querySelector('#win11-dialog').open) rfb.focus();
+  if (!paste.open) rfb.focus();
 }
 
 const redraw = fitConsole;
@@ -77,6 +77,7 @@ function connectConsole() {
   rfb.addEventListener('connect', () => {
     if (rfb !== session || closing) return;
     connected = true;
+    paste.attach(session);
     paste.update();
     reconnectDelay = 200;
     status.textContent = 'Connected';
