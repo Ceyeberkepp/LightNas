@@ -1,3 +1,4 @@
+import {renderLdsWorkspace, bindLdsWorkspace} from './lds-workspace.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
@@ -288,7 +289,7 @@ function featureEnabled(view, appliance = state.overview?.appliance) {
 function canView(view, appliance = state.overview?.appliance) {
   if (!appliance || !featureEnabled(view, appliance)) return false;
   if (appliance.role === 'administrator') return true;
-  if(view==='kubernetes')return false;
+  if(view==='kubernetes'||view==='lds')return false;
   const allowed = new Set(appliance.permissions || []);
   if (allowed.has(`nav.${view}`)) return true;
   const required = {
@@ -523,7 +524,7 @@ function workspaceNavigation() {
 
 function pageHead(title, description, action = '') {
   const groups = {
-    storage:'Storage',pools:'Storage',files:'Storage',shares:'Storage',backups:'Storage',
+    storage:'Storage',lds:'Distributed Storage',pools:'Storage',files:'Storage',shares:'Storage',backups:'Storage',
     apps:'Apps & compute',ai:'Apps & compute',containers:'Apps & compute',vms:'Apps & compute',kubernetes:'Apps & compute',
     network:'Connectivity',firewall:'Connectivity',integrations:'Connectivity',
     admin:'Administration',users:'Administration',permissions:'Administration',settings:'Administration',smtp:'Administration',
@@ -2994,16 +2995,17 @@ async function loadLogs() {
 function render(view) {
   if (view === 'media') view = 'files';
   if (view === 'monitoring') view = 'home';
-  state.view = ['home', 'hypervisor', 'storage', 'pools', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes'].includes(view) ? view : 'home';
+  state.view = ['home', 'hypervisor', 'storage', 'lds', 'pools', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes'].includes(view) ? view : 'home';
   if (!canView(state.view)) state.view = canView('home') ? 'home' : 'files';
   const content = $('#content');
-  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'pools' ? poolsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
+  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'lds' ? renderLdsWorkspace({pageHead,escapeHtml,canView}) : state.view === 'pools' ? poolsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
   if (window.LIGHTNAS_PRODUCT_MODE === 'hypervisor' && !['home','hypervisor'].includes(state.view)) {
     rendered = hypervisorSubViewShell(rendered, state.view);
   }
   content.dataset.currentView = state.view;
   content.classList.toggle('ln-view-home', state.view === 'home');
   content.innerHTML = rendered;
+  if (state.view === 'lds') bindLdsWorkspace(content);
   $$('[data-view]').forEach(link => {
     const library = link.dataset.fileLibrary;
     const filesChild = link.dataset.view === 'files' && library && !link.classList.contains('nav-files-parent');
