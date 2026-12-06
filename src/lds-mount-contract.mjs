@@ -2,8 +2,10 @@
 // No kernel mount or production storage claim. The transport must enforce peer access.
 const MAX_READ = 1024 * 1024;
 const fail = (code,message) => Object.assign(new Error(message),{code});
+// Reject lone UTF-16 surrogates: UTF-8 encoding would alias them to U+FFFD.
+const validUnicode = value => Buffer.from(value, 'utf8').toString('utf8') === value;
 const pathOf = value => {
-  if (typeof value !== 'string' || Buffer.byteLength(value)>4096 ||
+  if (typeof value !== 'string' || !validUnicode(value) || Buffer.byteLength(value)>4096 ||
       !value.startsWith('/') || value.includes('\0') ||
       (value !== '/' && value.slice(1).split('/').some(p=>!p || p==='.' || p==='..' || Buffer.byteLength(p)>255)))
     throw fail('EINVAL','Invalid LDS path');
@@ -42,7 +44,7 @@ export function createLdsMountContract(namespace,{snapshot=null}={}) {
         for (const entry of entries) {
           if (!entry || typeof entry.name !== 'string' || !entry.name ||
               entry.name==='.' || entry.name==='..' || entry.name.includes('/') ||
-              entry.name.includes('\0') || Buffer.byteLength(entry.name)>255 ||
+              entry.name.includes('\0') || !validUnicode(entry.name) || Buffer.byteLength(entry.name)>255 ||
               !['file','directory'].includes(entry.type) || names.has(entry.name))
             throw fail('EIO','Invalid LDS directory entry');
           names.add(entry.name);
