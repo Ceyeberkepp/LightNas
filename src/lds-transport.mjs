@@ -25,10 +25,10 @@ export function createReplicaServer({store,tls,allowedFingerprints,timeoutMs=100
  res.writeHead(201).end(id);
  }else if(req.method==='GET'){
  const b=await store.get(id);
- if(b.length>MAX||digest(b)!==id)throw Error('store checksum mismatch');
+ if(b.length>MAX||digest(b)!==id)throw Object.assign(Error('store checksum mismatch'),{code:'LDS_CHECKSUM_MISMATCH'});
  res.writeHead(200,{'content-type':'application/octet-stream','content-length':b.length}).end(b);
  }else res.writeHead(405).end();
- }catch(e){if(!res.headersSent&&!res.destroyed)res.writeHead(e.code==='ENOENT'?404:500).end();else res.destroy()}finally{clearTimeout(timer)}
+ }catch(e){if(!res.headersSent&&!res.destroyed)res.writeHead(e.code==='ENOENT'?404:e.code==='LDS_CHECKSUM_MISMATCH'?422:500).end();else res.destroy()}finally{clearTimeout(timer)}
  });
  server.setTimeout(ms,s=>s.destroy());
  return server;
@@ -44,12 +44,12 @@ export class LdsRemoteStore{
  if(!valid(id))throw new TypeError('invalid chunk ID');
  return new Promise((resolve,reject)=>{
  const req=https.request(new URL('/chunks/'+id,this.url),{...this.tls,method,agent:false,checkServerIdentity:(host,cert)=>tlsModule.checkServerIdentity(host,cert)||(cert.fingerprint256!==this.fingerprint?Error('replica peer pin mismatch'):undefined),headers:body?{'content-length':body.length}:{}},async res=>{
- try{if(res.statusCode!==(method==='PUT'?201:200)){res.destroy();throw Error('replica HTTP '+res.statusCode)}resolve(await collect(res,method==='PUT'?64:MAX))}catch(e){res.destroy();reject(e)}
+ try{if(res.statusCode!==(method==='PUT'?201:200)){res.destroy();const error=Error('replica HTTP '+res.statusCode);if(method==='GET'&&res.statusCode===404)error.code='ENOENT';if(method==='GET'&&res.statusCode===422)error.code='LDS_CHECKSUM_MISMATCH';throw error}resolve(await collect(res,method==='PUT'?64:MAX))}catch(e){res.destroy();reject(e)}
  });
  const timer=setTimeout(()=>req.destroy(Error('replica deadline exceeded')),this.timeoutMs);
  req.on('error',reject);req.on('close',()=>clearTimeout(timer));req.end(body);
  });
  }
  async put(data){if(!(data instanceof Uint8Array)||!data.length||data.length>MAX)throw new TypeError('invalid chunk size');const b=Buffer.from(data),id=digest(b);if((await this.request('PUT',id,b)).toString()!==id)throw Error('replica acknowledgement mismatch');return id}
- async get(id){const b=await this.request('GET',id);if(digest(b)!==id)throw Error('replica checksum mismatch');return b}
+ async get(id){const b=await this.request('GET',id);if(digest(b)!==id)throw Object.assign(Error('replica checksum mismatch'),{code:'LDS_CHECKSUM_MISMATCH'});return b}
 }
