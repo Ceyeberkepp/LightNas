@@ -17,10 +17,12 @@ import os
 import platform
 import pty
 import re
+import select
 import shutil
 import socket
 import socketserver
 import subprocess
+import struct
 import sys
 import termios
 import threading
@@ -1047,6 +1049,58 @@ def bootstrap_archive_container(name: str, archive_value: str, storage_root_valu
     return config
 
 
+# Interpret absolute symlinks inside the guest, never relative to the appliance.
+def guest_path(rootfs: Path, guest: str) -> Path:
+    pending = list(Path(guest).parts)
+    resolved = []
+    links = 0
+    while pending:
+        part = pending.pop(0)
+        if part in {"/", ".", ""}:
+            continue
+        if part == "..":
+            if not resolved:
+                raise RuntimeError("container image path escapes the guest root")
+            resolved.pop()
+            continue
+        candidate = rootfs.joinpath(*resolved, part)
+        if candidate.is_symlink():
+            links += 1
+            if links > 40:
+                raise RuntimeError("container image contains a symlink loop")
+            target = Path(os.readlink(candidate))
+            if target.is_absolute():
+                resolved.clear()
+            pending = list(target.parts) + pending
+        else:
+            resolved.append(part)
+    return rootfs.joinpath(*resolved)
+
+
+def verify_guest_architecture(rootfs: Path) -> None:
+    native = native_debian_arch()
+    architectures = {(2, 1, 62): "amd64", (1, 1, 3): "i386",
+                     (2, 1, 183): "arm64", (1, 1, 40): "armhf",
+                     (2, 1, 243): "riscv64"}
+    for program, choices in (("shell", ("/bin/sh",)),
+                             ("password tool", ("/usr/sbin/chpasswd", "/sbin/chpasswd", "/usr/bin/chpasswd", "/bin/chpasswd"))):
+        path = next((candidate for guest in choices if (candidate := guest_path(rootfs, guest)).is_file()), None)
+        if path is None:
+            raise RuntimeError(f"container image is incomplete: missing {program}")
+        with path.open("rb") as binary:
+            header = binary.read(20)
+        if len(header) != 20 or header[:4] != b"\x7fELF" or header[5] not in (1, 2):
+            raise RuntimeError(f"container image {program} is not a supported native executable; select a complete {native} Linux root filesystem")
+        detected = architectures.get((header[4], header[5], int.from_bytes(header[18:20], "little" if header[5] == 1 else "big")), "unsupported architecture")
+        if detected != native:
+            raise RuntimeError(f"container image {program} is {detected}, but LightNAS is {native}; select a {native} container template")
+    # ELF headers alone cannot detect a damaged binary or missing loader.
+    probe = subprocess.run(["chroot", str(rootfs), "/bin/sh", "-c", "exit 0"],
+                           capture_output=True, text=True, timeout=30)
+    if probe.returncode:
+        raise RuntimeError(f"container image cannot execute on {native}; select a complete compatible template: {probe.stderr.strip()[:250]}")
+
+
 def configure_container_guest(config: Path, data: dict) -> None:
     rootfs = rootfs_from_config(config)
     if not rootfs or not rootfs.is_dir():
@@ -1603,7 +1657,9 @@ def start_created_container(name: str) -> str | None:
     return f"Container {name} was created and verified but did not start ({state}). Use Start to retry. {last_error}".strip()
 
 
-def create_container(data: dict) -> dict:
+def create_container(data: dict, progress=None) -> dict:
+    report = progress or (lambda percent, stage: None)
+    report(5, "Checking host, network and storage")
     ok, reason, _diagnostics = container_capability()
     if not ok:
         raise RuntimeError(reason)
@@ -1719,6 +1775,7 @@ def create_container(data: dict) -> dict:
         else:
             raise ValueError("a container with this name already exists")
 
+    report(15, "Preparing and extracting the selected root filesystem")
     if template_path:
         config = bootstrap_archive_container(name, template_path, storage_root_value)
     elif image.get("builder") == "debootstrap":
@@ -1727,13 +1784,20 @@ def create_container(data: dict) -> dict:
         config = bootstrap_template_container(name, image, storage_root_value)
 
     try:
-        configure_container_guest(config, data)
+        report(55, "Checking image architecture and installed operating system")
+        rootfs = rootfs_from_config(config)
+        if not rootfs:
+            raise RuntimeError("container root filesystem is unavailable")
+        verify_guest_architecture(rootfs)
         installed_guest = verify_container_installation(config, image, template_path)
+        report(65, "Setting the root password and guest settings")
+        configure_container_guest(config, data)
     except Exception:
         rootfs = rootfs_from_config(config)
         if rootfs:
             cleanup_failed_container(name, rootfs)
         raise
+    report(75, "Applying CPU, memory and network configuration")
     append_unique(config, f"lxc.start.auto = {1 if data.get('startOnBoot', True) else 0}")
     append_unique(config, f"lxc.cgroup2.memory.max = {memory * 1024 * 1024}")
     append_unique(config, f"lxc.cgroup2.cpu.max = {cpus * 100000} 100000")
@@ -1787,6 +1851,7 @@ def create_container(data: dict) -> dict:
     # A successful image build remains a created container even when its
     # first boot fails. Retry a stopped guest once, never launch a foreground
     # debug boot that can stop a successfully started guest on timeout.
+    report(85, "Starting the container")
     start_warning = start_created_container(name)
     if start_warning:
         return {"id": name, "name": name, "status": lxc_state(name),
@@ -1794,6 +1859,7 @@ def create_container(data: dict) -> dict:
                 "installedImage": Path(template_path).name if template_path else image.get("label"),
                 "guestOs": installed_guest, "warning": start_warning}
 
+    report(92, "Checking container network and readiness")
     warning = None
     ipv4 = ""
     default_route = ""
@@ -3273,6 +3339,12 @@ def stream_container(connection, data: dict) -> None:
     if lxc_state(name) != "running":
         raise ValueError("start the container before opening its terminal")
     master, slave = pty.openpty()
+    try:
+        cols = max(20, min(500, int(data.get("cols") or 80)))
+        rows = max(5, min(300, int(data.get("rows") or 24)))
+    except (ValueError, TypeError):
+        cols, rows = 80, 24
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
     env = os.environ.copy()
     env["TERM"] = "xterm-256color"
     # Give the attached shell a real session and controlling terminal. Without
@@ -3300,34 +3372,34 @@ def stream_container(connection, data: dict) -> None:
     )
     os.close(slave)
 
-    def input_loop():
-        try:
-            while process.poll() is None:
+    try:
+        while True:
+            readable, _, _ = select.select([connection, master], [], [], 1)
+            if connection in readable:
                 chunk = connection.recv(65536)
                 if not chunk:
                     break
-                os.write(master, chunk)
-        except OSError:
-            pass
-
-    feeder = threading.Thread(target=input_loop, daemon=True)
-    feeder.start()
-    try:
-        while process.poll() is None:
-            chunk = os.read(master, 65536)
-            if not chunk:
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(master, view):]
+            if master in readable:
+                chunk = os.read(master, 65536)
+                if not chunk:
+                    break
+                connection.sendall(chunk)
+            elif process.poll() is not None:
                 break
-            connection.sendall(chunk)
     except OSError:
         pass
     finally:
-        try:
-            os.close(master)
-        except OSError:
-            pass
+        os.close(master)
         if process.poll() is None:
             process.terminate()
-        feeder.join(timeout=1)
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 
@@ -4072,7 +4144,7 @@ def software_update(data: dict | None = None) -> dict:
     )
 
 
-def dispatch(request: dict) -> dict:
+def dispatch(request: dict, progress=None) -> dict:
     action = str(request.get("action") or "")
     data = request.get("data") or {}
     if not isinstance(data, dict):
@@ -4084,7 +4156,7 @@ def dispatch(request: dict) -> dict:
     if action == "runtime-diagnostics":
         return nested_runtime_diagnostics()
     if action == "container-create":
-        return create_container(data)
+        return create_container(data, progress)
     if action == "container-action":
         return container_action(data)
     if action == "container-update":
@@ -4145,6 +4217,9 @@ class Handler(socketserver.StreamRequestHandler):
                 stream_node_shell(self.connection)
                 return
             if request.get("action") == "container-console":
+                console_name = str((request.get("data") or {}).get("id") or (request.get("data") or {}).get("name") or "")
+                if not NAME_RE.fullmatch(console_name) or lxc_state(console_name) != "running":
+                    raise ValueError("start the container before opening its terminal")
                 self.wfile.write(b'{"ok":true,"data":{"mode":"pty"}}\n')
                 self.wfile.flush()
                 stream_container(self.connection, request.get("data") or {})
@@ -4158,7 +4233,14 @@ class Handler(socketserver.StreamRequestHandler):
                 self.wfile.flush()
                 stream_vm_console(self.connection, backend)
                 return
-            data = dispatch(request)
+            def report_progress(percent, stage):
+                try:
+                    self.wfile.write((json.dumps({"progress": {"percent": percent, "stage": stage}}) + "\n").encode())
+                    self.wfile.flush()
+                except OSError:
+                    # Losing the observer must never interrupt provisioning.
+                    pass
+            data = dispatch(request, report_progress if request.get("progress") is True else None)
             self.wfile.write((json.dumps({"ok": True, "data": data}, separators=(",", ":")) + "\n").encode())
         except PermissionError as exc:
             self.wfile.write((json.dumps({"ok": False, "code": "forbidden", "error": str(exc)}) + "\n").encode())
