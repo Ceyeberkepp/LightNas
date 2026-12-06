@@ -88,3 +88,12 @@ test('mount rejects malformed directory entries and strips unexpected metadata',
  entries=[{name:'valid',type:'directory',internalPath:'/private'}];
  assert.deepEqual(await dispatch({op:'readdir',path:'/'}),{entries:[{name:'valid',type:'directory'}],next:null});
 });
+
+test('mount rejects duplicate names spanning directory pages',async()=>{
+ const entries=[{name:'a',type:'file'},{name:'b',type:'file'},{name:'a',type:'directory'}];
+ const dispatch=createLdsMountContract({stat:async()=>({}),readdir:async()=>entries});
+ await assert.rejects(dispatch({op:'readdir',path:'/',offset:0,limit:1}),{code:'EIO'});
+ await assert.rejects(dispatch({op:'readdir',path:'/',offset:2,limit:1}),{code:'EIO'});
+ entries.pop();
+ assert.deepEqual(await dispatch({op:'readdir',path:'/',limit:1}),{entries:[{name:'a',type:'file'}],next:1});
+});
