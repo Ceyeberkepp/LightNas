@@ -73,3 +73,18 @@ test('mount rejects malformed inode metadata and releases request guard',async()
  entry={id:'root',type:'directory'};
  assert.equal((await dispatch({op:'getattr',path:'/'})).type,'directory');
 });
+
+test('mount rejects malformed directory entries and strips unexpected metadata',async()=>{
+ let entries;
+ const dispatch=createLdsMountContract({stat:async()=>({}),readdir:async()=>entries});
+ for (const invalid of [null,{name:'..',type:'file'},{name:'a/b',type:'file'},
+   {name:'a\0b',type:'file'},{name:'x'.repeat(256),type:'file'},
+   {name:'x',type:'symlink'},{name:'',type:'directory'}]) {
+  entries=[invalid];
+  await assert.rejects(dispatch({op:'readdir',path:'/'}),{code:'EIO'});
+ }
+ entries=[{name:'a',type:'file'},{name:'a',type:'directory'}];
+ await assert.rejects(dispatch({op:'readdir',path:'/'}),{code:'EIO'});
+ entries=[{name:'valid',type:'directory',internalPath:'/private'}];
+ assert.deepEqual(await dispatch({op:'readdir',path:'/'}),{entries:[{name:'valid',type:'directory'}],next:null});
+});
