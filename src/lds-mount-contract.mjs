@@ -24,6 +24,10 @@ export function createLdsMountContract(namespace,{snapshot=null}={}) {
       const path=pathOf(request.path);
       if (request.op==='getattr') {
         const entry=await stat(path);
+        if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id ||
+            (entry.type !== undefined && entry.type !== 'directory' && entry.type !== 'file') ||
+            (entry.type !== 'directory' && (!Number.isSafeInteger(entry.size) || entry.size < 0)))
+          throw fail('EIO','Invalid LDS inode response');
         const directory=entry.type==='directory';
         return {type:directory?'directory':'file',id:entry.id,size:directory?0:entry.size,mode:directory?0o40500:0o100400};
       }
