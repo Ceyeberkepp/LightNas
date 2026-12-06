@@ -97,3 +97,16 @@ test('mount rejects duplicate names spanning directory pages',async()=>{
  entries.pop();
  assert.deepEqual(await dispatch({op:'readdir',path:'/',limit:1}),{entries:[{name:'a',type:'file'}],next:1});
 });
+
+test('mount rejects lossy UTF-8 aliases without rejecting valid Unicode',async()=>{
+ let calls=0;
+ let entries=[{name:'\uD800',type:'file'}];
+ const dispatch=createLdsMountContract({stat:async()=>{calls++;return {id:'x',size:0};},readdir:async()=>entries});
+ for(const path of ['/\uD800','/\uDC00']) await assert.rejects(dispatch({op:'getattr',path}),{code:'EINVAL'});
+ assert.equal(calls,0);
+ await assert.rejects(dispatch({op:'readdir',path:'/'}),{code:'EIO'});
+ entries=[{name:'\uFFFD',type:'file'},{name:'\uD83D\uDE00',type:'file'}];
+ assert.deepEqual(await dispatch({op:'readdir',path:'/'}),{entries,next:null});
+ assert.equal((await dispatch({op:'getattr',path:'/\uD83D\uDE00'})).id,'x');
+ assert.equal(calls,1);
+});
