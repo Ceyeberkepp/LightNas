@@ -39,7 +39,7 @@ export function createLdsMountContract(namespace,{snapshot=null}={}) {
         if (!Array.isArray(entries)) throw fail('EIO','Invalid LDS directory response');
         const page=entries.slice(offset,offset+limit);
         const names=new Set();
-        for (const entry of page) {
+        for (const entry of entries) {
           if (!entry || typeof entry.name !== 'string' || !entry.name ||
               entry.name==='.' || entry.name==='..' || entry.name.includes('/') ||
               entry.name.includes('\0') || Buffer.byteLength(entry.name)>255 ||
