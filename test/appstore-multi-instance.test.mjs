@@ -13,7 +13,7 @@ test('catalog apps support multiple named instances with isolated storage and po
   assert.match(runtime, /0\.0\.0\.0::\$\{app\.containerPort\}/);
   assert.match(runtime, /containerPublishedPort\(name, app\.containerPort\)/);
   assert.match(runtime, /join\(dataRoot, 'apps', id, instanceName, folder\)/);
-  assert.match(runtime, /manageCatalogApp\(id, action, instanceName = 'default'\)/);
+  assert.match(runtime, /manageCatalogApp\(id, action, instanceName = 'default', options = \{\}\)/);
 });
 
 test('App Store keeps install available and lists every installed instance', async () => {
@@ -34,9 +34,9 @@ test('instance-specific edit and actions are sent to backend', async () => {
     read('src/server.mjs')
   ]);
 
-  assert.match(app, /JSON\.stringify\(\{ instanceName, hostPort:/);
+  assert.match(app, /JSON\.stringify\(\{ instanceName, containerId:/);
   assert.match(dialogs, /instanceName = appEdit\.dataset\.appInstance/);
   assert.match(dialogs, /restartPolicy: values\.restartPolicy,[\s\S]*instanceName/);
-  assert.match(server, /manageCatalogApp\(id, action, input\.instanceName \|\| 'default'\)/);
+  assert.match(server, /manageCatalogApp\(id, action, input\.instanceName \|\| 'default', \{containerId:input\.containerId,confirmation:input\.confirmation\}\)/);
   assert.match(server, /installed\.instanceName/);
 });

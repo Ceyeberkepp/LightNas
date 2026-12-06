@@ -1181,7 +1181,7 @@ document.addEventListener('click', async event => {
             { value:'on-failure', label:'On failure' },
             { value:'no', label:'Never' }
           ]},
-          { name:'publishedPort', label:'Published app port', value:String(item.webPort || (instanceName === 'default' ? app.port : '') || ''), readonly:true }
+          { name:'publishedPort', label:'Published app port', value:String(item.webPort || ''), readonly:true }
         ],
         submitLabel: 'Save application',
         onSubmit: async values => {
@@ -1205,6 +1205,7 @@ document.addEventListener('click', async event => {
               cpus: cpuValue,
               restartPolicy: values.restartPolicy,
               instanceName,
+              containerId:item.containerId,
               ...(values.appUsername !== undefined ? { appUsername: String(values.appUsername || '').trim() } : {}),
               ...(values.appPassword ? { appPassword: values.appPassword } : {}),
               ...(values.rootPassword ? { rootPassword: values.rootPassword } : {})

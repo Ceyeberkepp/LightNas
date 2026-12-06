@@ -2320,11 +2320,10 @@ async function api(req, res, url) {
     if (!requirePermission(res, permissions, 'apps.manage')) return;
     const [, , , id, action] = url.pathname.split('/');
     const input = await bodyJson(req);
-    const result = await manageCatalogApp(id, action, input.instanceName || 'default');
+    const result = await manageCatalogApp(id, action, input.instanceName || 'default', {containerId:input.containerId,confirmation:input.confirmation});
     invalidateRuntimeInventory();
-    if (action === 'remove' && Number(input.hostPort) > 0) {
-      await localNetworkAction({ action: 'firewall-remove-port', protocol: 'tcp', port: Number(input.hostPort) }).catch(() => null);
-    }
+    // A client-supplied port is not proof of firewall-rule ownership.
+    // Retain rules until the administrator explicitly removes them.
     store.addActivity('app', `App ${id} instance ${result.instanceName}: ${action}.`);
     await store.save();
     return send(res, 200, result);
