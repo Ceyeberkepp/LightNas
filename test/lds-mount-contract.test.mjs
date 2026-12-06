@@ -59,3 +59,17 @@ test('mount directory pagination validates before listing and rejects malformed 
  assert.deepEqual(await dispatch({op:'readdir',path:'/',limit:1}),{entries:[{name:'a',type:'file'}],next:1});
  await assert.rejects(dispatch({op:'readdir',path:'/'}),{code:'EIO'});
 });
+
+test('mount rejects malformed inode metadata and releases request guard',async()=>{
+ const invalid=[null,{}, {id:'x',type:'symlink',size:1},{id:'x',size:-1},{id:'x',size:Number.MAX_SAFE_INTEGER+1},{id:'',size:0}];
+ let entry;
+ const dispatch=createLdsMountContract({stat:async()=>entry});
+ for (const value of invalid) {
+  entry=value;
+  await assert.rejects(dispatch({op:'getattr',path:'/file'}),{code:'EIO'});
+ }
+ entry={id:'legacy-file',size:0};
+ assert.deepEqual(await dispatch({op:'getattr',path:'/file'}),{type:'file',id:'legacy-file',size:0,mode:0o100400});
+ entry={id:'root',type:'directory'};
+ assert.equal((await dispatch({op:'getattr',path:'/'})).type,'directory');
+});
