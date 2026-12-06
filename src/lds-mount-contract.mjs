@@ -35,7 +35,7 @@ export function createLdsMountContract(namespace,{snapshot=null}={}) {
         return {entries:entries.slice(offset,offset+limit),next:offset+limit<entries.length?offset+limit:null};
       }
       const {offset,length}=request;
-      if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(length)||length<0||length>MAX_READ)
+      if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(length)||length<0||length>MAX_READ||offset>Number.MAX_SAFE_INTEGER-length)
         throw fail('EINVAL','Invalid read range');
       const bytes=await read(path,offset,length);
       if (!(bytes instanceof Uint8Array)||bytes.length>length) throw fail('EIO','Invalid LDS read response');
