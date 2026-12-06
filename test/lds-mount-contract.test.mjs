@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openNamespace} from '../src/lds-namespace.mjs';
+import {LdsChunkStore} from '../src/lds-chunk-store.mjs';
+import {createLdsMountContract} from '../src/lds-mount-contract.mjs';
+
+test('mount contract reads real durable LDS chunks, directories and snapshots',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'lds-mount-'));
+ let ns;
+ try {
+  const chunks=await new LdsChunkStore(join(root,'store')).init();
+  ns=await openNamespace(join(root,'metadata.wal'),chunks);
+  await ns.mkdir('/data');
+  await ns.write('/data/file',Buffer.from('original'));
+  await ns.createSnapshot('before');
+  await ns.write('/data/file',Buffer.from('updated'));
+  const live=createLdsMountContract(ns);
+  const snap=createLdsMountContract(ns,{snapshot:'before'});
+  assert.equal((await live({op:'getattr',path:'/'})).type,'directory');
+  assert.equal((await live({op:'getattr',path:'/data/file'})).size,7);
+  assert.deepEqual(await live({op:'readdir',path:'/data'}),{entries:[{name:'file',type:'file'}],next:null});
+  assert.equal(Buffer.from((await live({op:'read',path:'/data/file',offset:2,length:3})).data,'base64').toString(),'dat');
+  assert.equal(Buffer.from((await snap({op:'read',path:'/data/file',offset:0,length:20})).data,'base64').toString(),'original');
+  assert.equal((await live({op:'read',path:'/data/file',offset:99,length:8})).length,0);
+  await assert.rejects(live({op:'write',path:'/data/file'}),{code:'EROFS'});
+  await assert.rejects(live({op:'getattr',path:'/../file'}),{code:'EINVAL'});
+  await assert.rejects(live({op:'read',path:'/data/file',offset:0,length:1048577}),{code:'EINVAL'});
+  await ns.close();ns=await openNamespace(join(root,'metadata.wal'),chunks);
+  assert.equal((await createLdsMountContract(ns)({op:'getattr',path:'/data/file'})).size,7);
+ } finally {try{await ns?.close();}finally{await rm(root,{recursive:true,force:true});}}
+});
+test('mount contract rejects overlapping requests and releases guard after failure',async()=>{
+ let release;const gate=new Promise(resolve=>{release=resolve});
+ const dispatch=createLdsMountContract({stat:async()=>{await gate;throw Object.assign(Error('missing'),{code:'ENOENT'});}});
+ const first=dispatch({op:'getattr',path:'/missing'});
+ await assert.rejects(dispatch({op:'getattr',path:'/other'}),{code:'EBUSY'});
+ release();await assert.rejects(first,{code:'ENOENT'});
+ await assert.rejects(dispatch({op:'getattr',path:'/other'}),{code:'ENOENT'});
+});
