@@ -3124,7 +3124,7 @@ function bridgeWebSocketToSocket(ws, backend) {
 
 function bridgeWebSocketToProcess(ws, process) {
   keepWebSocketAlive(ws);
-  const output = chunk => { if (ws.readyState === 1) ws.send(chunk.toString('utf8')); };
+  const output = chunk => { if (ws.readyState === 1) ws.send(Buffer.from(chunk), { binary: true }); };
   process.stdout?.on('data', output);
   process.stderr?.on('data', output);
   process.on('error', error => { if (ws.readyState === 1) ws.send(`\r\n[terminal error: ${error.message}]\r\n`); });
