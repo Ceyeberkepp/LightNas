@@ -49,3 +49,13 @@ test('mount contract rejects unsafe end offsets before backend reads',async()=>{
  assert.equal((await dispatch({op:'read',path:'/file',offset:Number.MAX_SAFE_INTEGER,length:0})).length,0);
  assert.equal(reads,1);
 });
+
+test('mount directory pagination validates before listing and rejects malformed responses',async()=>{
+ let calls=0;
+ const dispatch=createLdsMountContract({stat:async()=>({}),readdir:async()=>{calls++;return calls===1?[{name:'a',type:'file'},{name:'b',type:'file'}]:null;}});
+ await assert.rejects(dispatch({op:'readdir',path:'/',offset:Number.MAX_SAFE_INTEGER,limit:1}),{code:'EINVAL'});
+ await assert.rejects(dispatch({op:'readdir',path:'/',limit:0}),{code:'EINVAL'});
+ assert.equal(calls,0);
+ assert.deepEqual(await dispatch({op:'readdir',path:'/',limit:1}),{entries:[{name:'a',type:'file'}],next:1});
+ await assert.rejects(dispatch({op:'readdir',path:'/'}),{code:'EIO'});
+});
