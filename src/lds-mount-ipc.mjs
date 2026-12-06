@@ -41,7 +41,7 @@ export async function openLdsMountIpc(namespace, {snapshot=null, parent=tmpdir()
   let closing = false, closePromise;
   const server = createServer({allowHalfOpen:true}, socket => {
     socket.on('error', () => socket.destroy());
-    if (closing || clients.size >= MAX_CLIENTS) {
+    if (closing || clients.size >= MAX_CLIENTS || pending.size >= MAX_CLIENTS) {
       socket.destroy();
       return;
     }
@@ -65,6 +65,9 @@ export async function openLdsMountIpc(namespace, {snapshot=null, parent=tmpdir()
     };
     socket.once('end', () => {
       if (closing || socket.destroyed) return;
+      // Disconnected clients can leave namespace operations running. Bound
+      // those independently of the live socket count.
+      if (pending.size >= MAX_CLIENTS) {respond({ok:false,error:'EBUSY'});return;}
       const work = handleLdsMountRequest(dispatch,Buffer.concat(parts,total)).then(respond);
       pending.add(work);
       // Both successful and failed transports release the operation reference.
