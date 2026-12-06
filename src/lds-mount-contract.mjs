@@ -28,10 +28,11 @@ export function createLdsMountContract(namespace,{snapshot=null}={}) {
         return {type:directory?'directory':'file',id:entry.id,size:directory?0:entry.size,mode:directory?0o40500:0o100400};
       }
       if (request.op==='readdir') {
-        const entries=await list(path);
         const offset=request.offset??0,limit=request.limit??256;
-        if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>256)
+        if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>256||offset>Number.MAX_SAFE_INTEGER-limit)
           throw fail('EINVAL','Invalid directory page');
+        const entries=await list(path);
+        if (!Array.isArray(entries)) throw fail('EIO','Invalid LDS directory response');
         return {entries:entries.slice(offset,offset+limit),next:offset+limit<entries.length?offset+limit:null};
       }
       const {offset,length}=request;
