@@ -91,3 +91,39 @@ test('request decoding bounds inputs and exposes only public error codes',async(
   assert.deepEqual(await call('x'.repeat(16385)),{ok:false,error:'EINVAL'});
   assert.deepEqual(await handleLdsMountRequest(dispatch,Buffer.from([0xff])),{ok:false,error:'EINVAL'});
 });
+
+test('disconnected clients cannot exhaust unbounded namespace operations', {timeout:15000}, async()=>{
+  let release, entered;
+  const gate=new Promise(resolve=>release=resolve);
+  const started=new Promise(resolve=>entered=resolve);
+  let calls=0;
+  const ipc=await openLdsMountIpc({stat:async()=>{
+    calls++; entered(); await gate;
+    return {type:'file',id:'a',size:1};
+  }});
+  const sockets=[];
+  try {
+    for(let i=0;i<8;i++){
+      const socket=createConnection(ipc.path);
+      sockets.push(socket);
+      socket.on('error',()=>{});
+      await new Promise((resolve,reject)=>{
+        socket.once('error',reject);
+        socket.once('connect',()=>socket.end(JSON.stringify({op:'getattr',path:'/file'}),resolve));
+      });
+    }
+    await started;
+    // Allow the server to consume FINs before destroying the client ends.
+    await new Promise(resolve=>setTimeout(resolve,100));
+    for(const socket of sockets) socket.destroy();
+    await new Promise(resolve=>setTimeout(resolve,100));
+    await assert.rejects(rpc(ipc.path,JSON.stringify({op:'getattr',path:'/file'})));
+    release();
+    await ipc.close();
+    assert.equal(calls,8);
+  } finally {
+    release();
+    for(const socket of sockets) socket.destroy();
+    await ipc.close();
+  }
+});
