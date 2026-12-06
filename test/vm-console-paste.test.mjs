@@ -110,11 +110,42 @@ test('disconnect does not send remaining text to a replacement console', async (
   assert.match(e['paste-status'].textContent,/Typing stopped/);
   assert.equal(e['paste-input'].value,'');
 });
-test('console and Windows setup helper connect the paste UI and guard focus during modal entry', async () => {
+test('console removes Windows-specific help and guards focus during modal entry', async () => {
   const [html,vm,help]=await Promise.all(['vm-console.html','vm-console.js','windows11-console-help.js'].map(name=>readFile(new URL('../public/'+name,import.meta.url),'utf8')));
-  for (const id of ['paste-open','paste-dialog','paste-input','paste-enter','paste-type','paste-clipboard','win11-use-paste']) assert.ok(html.includes('id="'+id+'"'));
+  for (const id of ['paste-open','paste-dialog','paste-input','paste-enter','paste-type','paste-clipboard']) assert.ok(html.includes('id="'+id+'"'));
   assert.match(vm,/installVmPaste/);
   assert.match(vm,/!paste.open/);
   assert.match(vm,/paste.cancel\(\)/);
-  assert.match(help,/lightnas-vm-paste/);
+  assert.doesNotMatch(html,/id="win11-help"|id="win11-dialog"/);
+  assert.match(vm,/paste.attach\(session\)/);
+});
+
+test('Ctrl+V uses direct keyboard input for a guest without clipboard support', async () => {
+  const {doc,elements:e}=fakeUi();
+  const target={}; doc.activeElement=target; doc.hasFocus=()=>true;
+  const calls=[]; const session=new EventTarget();
+  session.sendKey=(...args)=>calls.push(args); session.focus=()=>{};
+  const controller=installVmPaste({document:doc,getRfb:()=>session,
+    screen:{contains:x=>x===target},clipboard:()=>({readText:async()=> 'ab'})});
+  controller.attach(session);
+  const key=new Event('keydown',{cancelable:true});
+  Object.defineProperties(key,{target:{value:target},key:{value:'v'},ctrlKey:{value:true}});
+  doc.dispatchEvent(key);
+  await new Promise(resolve=>setTimeout(resolve,80));
+  assert.equal(key.defaultPrevented,true);
+  assert.deepEqual(calls.filter(x=>x[2]===true),[[97,'KeyA',true],[98,'KeyB',true]]);
+  assert.equal(e['paste-dialog'].open,false);
+});
+test('shortcut multiline text requires explicit approval and does not type Enter', async () => {
+  const {doc,elements:e}=fakeUi();
+  const target={}; doc.activeElement=target; doc.hasFocus=()=>true;
+  const calls=[]; const session=new EventTarget(); session.sendKey=(...args)=>calls.push(args);
+  installVmPaste({document:doc,getRfb:()=>session,screen:{contains:x=>x===target},
+    clipboard:()=>({readText:async()=> 'a\nb'})});
+  const key=new Event('keydown',{cancelable:true});
+  Object.defineProperties(key,{target:{value:target},key:{value:'v'},ctrlKey:{value:true}});
+  doc.dispatchEvent(key);
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(e['paste-dialog'].open,true);
+  assert.equal(calls.some(x=>x[2]===true),false);
 });
