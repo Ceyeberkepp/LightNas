@@ -512,6 +512,7 @@ async function showRuntimeWizard(kind) {
         <div class="wizard-grid">
           <label>${isContainer ? 'Container' : 'VM'} name<input name="name" value="${defaultName}" pattern="[A-Za-z][A-Za-z0-9-]{1,39}" required></label>
           <label>${imageLabel}<select name="${isContainer ? 'image' : 'iso'}" ${isContainer ? 'required' : ''}>${images.map(item => wizardOption(item.value, item.label)).join('')}</select></label>
+          ${!isContainer?'<label>Installation profile<select name="windowsInstallProfile"><option value="auto">Automatic (recommended)</option><option value="windows11">Windows 11 · TPM 2.0 / Secure Boot</option><option value="lab">Windows 11 · bypass setup checks (unsupported lab)</option><option value="generic">Other operating system / standard hardware</option></select></label><p class="module-note" data-windows11-note></p>':''}
           ${isContainer ? '<label>Root password<input name="password" type="password" minlength="4" maxlength="128" autocomplete="new-password" required placeholder="At least 4 characters"></label><label>Confirm root password<input name="passwordConfirm" type="password" minlength="4" maxlength="128" autocomplete="new-password" required></label>' : ''}
         </div>
         <p class="module-note">${isContainer ? 'The root password is sent only to the local privileged host agent and is not stored by the LightNAS web service.' : 'Upload or download ISO images from Storage → Pools & datasets → ISO images.'}</p>
@@ -540,7 +541,7 @@ async function showRuntimeWizard(kind) {
             <label>VLAN tag (optional)<input name="vlanTag" type="number" min="1" max="4094"></label>
             <label>MAC address (optional)<input name="macAddress" placeholder="02:00:00:00:00:10" pattern="[A-Fa-f0-9]{2}(:[A-Fa-f0-9]{2}){5}"></label>
           ` : `
-            <label>Firmware<select name="firmware"><option value="bios">BIOS / legacy</option><option value="uefi">UEFI</option></select></label>
+            <label>Firmware<select name="firmware"><option value="bios">BIOS / legacy</option><option value="uefi">UEFI</option>${runtime.brandedUefiAvailable?'<option value="uefi-lightnas">UEFI · LightNAS logo (no Secure Boot)</option>':''}</select></label>
             <label>Disk controller<select name="diskBus"><option value="scsi">VirtIO SCSI · Linux/performance</option><option value="virtio">VirtIO block · Linux/performance</option><option value="sata">SATA · Windows/Linux installer compatible</option></select></label>
             <label>Network adapter<select name="networkModel"><option value="virtio">VirtIO · Linux/performance</option><option value="e1000">Intel E1000 · Windows compatible</option><option value="rtl8139">Realtek RTL8139</option></select></label>
             <p class="module-note" data-vm-guest-profile>LightNAS automatically selects Windows-compatible hardware when a Windows installer ISO is selected.</p>
@@ -588,7 +589,7 @@ async function showRuntimeWizard(kind) {
         ['Name', values.name], [imageLabel, values.image || values.iso || 'No installation media'],
         ['Storage', values.pool], ['Disk', `${values.diskGiB} GiB`],
         ['RAM', `${values.memoryMiB} MiB`], ...(!isContainer ? [['Minimum RAM', `${values.minMemoryMiB} MiB`]] : []), ['CPU', `${values.cpus}`],
-        ['Network', values.network], ['Start on boot', form.elements.startOnBoot.checked ? 'Yes' : 'No']
+        ...(!isContainer?[['Installation profile',values.windowsInstallProfile==='lab'?'Windows 11 unsupported lab bypass':values.windowsInstallProfile==='windows11'?'Windows 11 secure hardware':values.windowsInstallProfile]]:[]), ['Network', values.network], ['Start on boot', form.elements.startOnBoot.checked ? 'Yes' : 'No']
       ];
       form.querySelector('[data-wizard-review]').innerHTML = labels.map(([label, value]) => `<div><span>${dialogEsc(label)}</span><b>${dialogEsc(value)}</b></div>`).join('');
     }
@@ -608,6 +609,9 @@ async function showRuntimeWizard(kind) {
   const validatePage = () => {
     for (const field of pages[step].querySelectorAll('input,select')) {
       if (!field.checkValidity()) { field.reportValidity(); return false; }
+    }
+    if(!isContainer&&step===0&&['windows11','lab'].includes(form.elements.windowsInstallProfile.value)&&!form.elements.iso.value){
+      error.textContent='Select a Windows 11 installer ISO first.';return false;
     }
     if (!isContainer && step === 1 && Number(form.elements.minMemoryMiB.value) > Number(form.elements.memoryMiB.value)) {
       error.textContent = 'Minimum RAM cannot exceed RAM.';
@@ -646,8 +650,25 @@ async function showRuntimeWizard(kind) {
   if (!isContainer && form.elements.iso) {
     const applyVmGuestProfile = () => {
       const selected = images.find(item => item.value === form.elements.iso.value);
-      const windows = looksLikeWindowsMedia(selected?.label || form.elements.iso.value);
+      const media=selected?.label || form.elements.iso.value;
+      const profile=form.elements.windowsInstallProfile.value;
+      const win11=profile==='windows11'||profile==='lab'||(profile==='auto'&&/(?:windows|win)[-_. ]?11(?:[^0-9]|$)/i.test(media));
+      const windows = looksLikeWindowsMedia(media)||win11;
+      if(win11){
+        for(const [field,min] of [['memoryMiB',4096],['minMemoryMiB',4096],['cpus',2],['diskGiB',64]]){
+          const control=form.elements[field];
+          if(Number(control.value)<min)control.value=String(min);
+        }
+        form.elements.minMemoryMiB.max=form.elements.memoryMiB.value;
+      }
+      const win11Note=form.querySelector('[data-windows11-note]');
+      win11Note.textContent=profile==='lab'
+        ? 'Unsupported test installations only: attaches a WinPE answer file that attempts TPM, Secure Boot and RAM check bypasses. No guarantee of updates or CPU compatibility.'
+        : win11?'Windows 11 uses virtual TPM 2.0, Secure Boot-capable UEFI, and at least 4 GiB RAM, 2 vCPUs and 64 GiB disk.':'';
+
       form.elements.firmware.value = windows ? 'uefi' : 'bios';
+      const brandedOption=form.elements.firmware.querySelector('[value="uefi-lightnas"]');
+      if(brandedOption)brandedOption.disabled=windows;
       form.elements.diskBus.value = windows ? 'sata' : 'scsi';
       form.elements.networkModel.value = windows ? 'e1000' : 'virtio';
       const note = form.querySelector('[data-vm-guest-profile]');
@@ -656,6 +677,7 @@ async function showRuntimeWizard(kind) {
         : 'Linux/generic installer profile: LightNAS uses VirtIO hardware for better performance. Modern Linux kernels include the required VirtIO drivers, so a separate driver ISO is not normally needed.';
     };
     form.elements.iso.addEventListener('change', applyVmGuestProfile);
+    form.elements.windowsInstallProfile.addEventListener('change', applyVmGuestProfile);
     applyVmGuestProfile();
   }
 

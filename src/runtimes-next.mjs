@@ -10,6 +10,8 @@ import { localContainerInventory, localCreateContainer, localManageContainer, lo
 import { listContainerTemplates, resolveContainerTemplate } from './templates.mjs';
 import { listStoragePools, listContentAcrossPools, resolveStoragePool } from './storage-pools.mjs';
 import { ensureWindowsVirtioDrivers, vmGuestToolsInventory } from './guest-tools.mjs';
+import {brandedUefi, brandedBootArgument} from './branded-uefi.mjs';
+import {windows11Mode,validateWindows11Resources,secureWindowsFirmware,windows11HardwareArgs,prepareWindows11LabIso} from './windows11-profile.mjs';
 import { nativeDockerPlatform } from './native-docker-platform.mjs';
 
 const execute = promisify(execFile);
@@ -530,7 +532,9 @@ async function localManageVm(id, action) {
     if (state.ok && /running|paused|idle/i.test(state.output || '')) {
       await command('virsh', ['-c', 'qemu:///system', 'destroy', name], 30000);
     }
-    const result = await command('virsh', ['-c', 'qemu:///system', 'undefine', name, '--remove-all-storage', '--nvram'], 120000);
+    const help=await command('virsh',['help','undefine'],3000);
+    const tpmFlags=help.ok&&/(?:^|\s)--tpm(?:\s|$)/m.test(help.output)?['--tpm']:[];
+    const result = await command('virsh', ['-c', 'qemu:///system', 'undefine', name, '--remove-all-storage', '--nvram', ...tpmFlags], 120000);
     if (!result.ok) throw Object.assign(new Error(`VM delete failed: ${result.error}`), { status: 409 });
     return { id: name, action, status: 'deleted' };
   }
@@ -807,6 +811,7 @@ export async function vmCreateInventory() {
       reason: vmInfo.ok && installer.ok ? null : (installer.ok
         ? 'The libvirt VM service is not responding on this LightNAS host.'
         : 'QEMU/libvirt VM tooling is unavailable on this host.'),
+      brandedUefiAvailable:Boolean(await brandedUefi()),
       storageDetails,
       pools: storageDetails.map(pool => pool.id),
       networkDetails,
@@ -1505,7 +1510,18 @@ export async function createVm(input) {
   const iso = String(input.iso || '').trim();
   if (!/^[a-zA-Z0-9_-]{1,48}$/.test(input.pool || '') || !/^[a-zA-Z0-9._:-]{1,48}$/.test(input.network || '') || !virtualization.pools.includes(input.pool) || !virtualization.networks.includes(input.network) || (iso && !virtualization.images.includes(iso))) throw Object.assign(new Error('Select an accessible LightNAS VM storage/network and, optionally, an available installer ISO.'), { status: 409 });
 
-  if (virtualization.provider?.startsWith('proxmox')) return proxmoxCreateVm(input, virtualization);
+  const installMode=windows11Mode(input.windowsInstallProfile,iso);
+  if (virtualization.provider?.startsWith('proxmox')) {
+    if(installMode==='lab'||input.windowsInstallProfile==='windows11')throw Object.assign(Error('The Windows 11 profiles are currently available only for local LightNAS VMs.'),{status:409});
+    return proxmoxCreateVm(input, virtualization);
+  }
+  if(installMode!=='generic'&&process.arch!=='x64')throw Object.assign(Error('The Windows 11 profiles currently require an x86-64 LightNAS host.'),{status:409});
+  validateWindows11Resources(installMode,{memory,minimum:minMemory,cpus,disk});
+  const securePair=installMode==='windows11'?await secureWindowsFirmware():null;
+  if(installMode==='windows11'&&(!securePair||!(await command('swtpm',['socket','--version'],3000)).ok))
+    throw Object.assign(Error('Windows 11 needs Secure Boot OVMF firmware and swtpm. Update LightNAS or install ovmf, swtpm and swtpm-tools. For unsupported testing select lab mode explicitly.'),{status:409});
+  if(installMode==='lab'&&!(await command('xorriso',['-version'],3000)).ok)
+    throw Object.assign(Error('Windows 11 lab media requires xorriso. Update LightNAS or install xorriso.'),{status:409});
   if (virtualization.machineDetails.some(item => item.name === input.name)) throw Object.assign(new Error('A VM with this name already exists.'), { status: 409 });
 
   const vmStorage = await resolveStoragePool(input.pool, 'images', true);
@@ -1520,11 +1536,16 @@ export async function createVm(input) {
   const networkDetail = forceUserNat
     ? (virtualization.networkDetails?.find(item => item.type === 'qemu-user') || { name:'qemu-user', type:'qemu-user' })
     : requestedNetworkDetail;
-  const windowsInstaller = isWindowsInstaller(isoEntry);
+  const windowsInstaller = isWindowsInstaller(isoEntry) || installMode!=='generic';
+  const useBrandedUefi=input.firmware==='uefi-lightnas';
+  const brandedPair=useBrandedUefi ? await brandedUefi() : null;
+  if(useBrandedUefi&&!brandedPair)throw Object.assign(new Error('LightNAS-branded UEFI is not installed on this host.'),{status:409});
+  if(useBrandedUefi&&windowsInstaller)throw Object.assign(new Error('Use standard UEFI for Windows installer media; the branded profile does not provide Secure Boot.'),{status:400});
   const requestedFirmware = windowsInstaller
     ? 'uefi'
-    : (['bios', 'uefi'].includes(input.firmware) ? input.firmware : 'bios');
-  const uefiFirmwarePath = requestedFirmware === 'uefi' ? await findUefiFirmware() : null;
+    : (useBrandedUefi ? 'uefi' : (['bios', 'uefi'].includes(input.firmware) ? input.firmware : 'bios'));
+  const uefiFirmwarePath = requestedFirmware === 'uefi' ? (securePair?.code || brandedPair?.code || await findUefiFirmware()) : null;
+  if(installMode==='lab'&&!uefiFirmwarePath)throw Object.assign(Error('Windows 11 lab mode requires UEFI firmware. Install ovmf first.'),{status:409});
   const firmware = requestedFirmware === 'uefi' && !uefiFirmwarePath ? 'bios' : requestedFirmware;
   const firmwareFallback = requestedFirmware === 'uefi' && firmware === 'bios';
   const requestedDiskBus = ['scsi', 'virtio', 'sata'].includes(input.diskBus) ? input.diskBus : 'scsi';
@@ -1550,6 +1571,7 @@ export async function createVm(input) {
       guestDriversWarning = error.message || 'Windows VirtIO driver media could not be prepared.';
     }
   }
+  const labIso=installMode==='lab'?await prepareWindows11LabIso(diskDirectory):null;
   await localPrepareVmStorageAccess({
     isoPath: isoEntry?.path || '',
     diskDirectory,
@@ -1558,6 +1580,7 @@ export async function createVm(input) {
   if (guestDrivers?.path) {
     await localPrepareVmStorageAccess({ isoPath: guestDrivers.path, diskDirectory, diskPath });
   }
+  if(labIso)await localPrepareVmStorageAccess({isoPath:labIso,diskDirectory,diskPath});
 
   // Nested LightNAS LXC installs cannot chown host-provided device nodes.
   // Apply the small compatibility fix before launching virt-install instead
@@ -1575,7 +1598,9 @@ export async function createVm(input) {
   if (isoEntry) args.push('--cdrom', isoEntry.path, '--osinfo', 'detect=on,require=off');
   else args.push('--import', '--osinfo', 'generic');
   if (guestDrivers?.path) args.push('--disk', `path=${guestDrivers.path},device=cdrom,readonly=on,bus=sata`);
-  args.push('--boot', firmware === 'uefi' ? (isoEntry ? 'uefi,cdrom,hd,menu=on' : 'uefi,hd,menu=on') : (isoEntry ? 'cdrom,hd,menu=on' : 'hd,menu=on'));
+  if(labIso)args.push('--disk',`path=${labIso},device=cdrom,readonly=on,bus=sata`);
+  if(securePair)args.push(...windows11HardwareArgs(securePair,Boolean(isoEntry)));
+  else args.push('--boot', brandedPair ? brandedBootArgument(brandedPair,Boolean(isoEntry)) : firmware === 'uefi' ? (isoEntry ? 'uefi,cdrom,hd,menu=on' : 'uefi,hd,menu=on') : (isoEntry ? 'cdrom,hd,menu=on' : 'hd,menu=on'));
   let response = await exclusive(() => command('virt-install', args, 180000));
   const nestedOwnershipFailure = /Failed to chown device \/dev\/urandom|trusted\.libvirt\.security\.dac|Operation not permitted/i.test(response.error || '');
   if (!response.ok && nestedOwnershipFailure) {
@@ -1587,6 +1612,7 @@ export async function createVm(input) {
     await rm(diskDirectory, { recursive: true, force: true }).catch(() => {});
     await localRepairNestedLibvirt().catch(() => null);
     await mkdir(diskDirectory, { recursive: true });
+    if(labIso){await prepareWindows11LabIso(diskDirectory);await localPrepareVmStorageAccess({isoPath:labIso,diskDirectory,diskPath});}
     await localPrepareVmStorageAccess({
       isoPath: isoEntry?.path || '',
       diskDirectory,
@@ -1624,7 +1650,8 @@ export async function createVm(input) {
     diskBus,
     networkModel,
     network: networkDetail?.name || input.network,
-    guestProfile: windowsInstaller ? 'windows' : 'generic',
+    guestProfile: installMode==='generic'?(windowsInstaller?'windows':'generic'):installMode,
+    windows11LabMode:installMode==='lab',
     guestDrivers: guestDrivers ? { attached:true, name:guestDrivers.name, storageName:guestDrivers.storageName || '' } : { attached:false, warning:guestDriversWarning || '' },
     details: firmwareFallback
       ? 'VM created with legacy BIOS because UEFI/OVMF firmware is not installed on this host. Install the ovmf package for UEFI guests.'

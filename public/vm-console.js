@@ -1,4 +1,5 @@
 import RFB from '/novnc/core/rfb.js';
+import {installVmPaste} from './vm-console-paste.js';
 
 const params = new URLSearchParams(location.search);
 const id = params.get('id') || '';
@@ -6,12 +7,15 @@ const name = params.get('name') || id;
 const title = document.querySelector('#title');
 const status = document.querySelector('#status');
 const screen = document.querySelector('#screen');
+const splash=document.querySelector('#console-splash');
+const splashStatus=document.querySelector('#splash-status');
 const cad = document.querySelector('#cad');
 const fullscreen = document.querySelector('#fullscreen');
 title.textContent = `${name} · console`;
 
 if (!/^(?:[A-Za-z][A-Za-z0-9-]{1,39}|[1-9][0-9]{1,5})$/.test(id)) {
   status.textContent = 'Invalid VM identifier';
+  splashStatus.textContent='Invalid VM identifier';
   status.classList.add('error');
   throw new Error('Invalid VM identifier');
 }
@@ -22,6 +26,8 @@ let rfb = null;
 let reconnectTimer = null;
 let reconnectDelay = 200;
 let closing = false;
+let connected = false;
+const paste = installVmPaste({getRfb: () => connected ? rfb : null});
 
 function fitConsole() {
   if (!rfb) return;
@@ -31,7 +37,7 @@ function fitConsole() {
   // matches the actual browser viewport instead of leaving a small centered
   // framebuffer surrounded by black space.
   rfb.resizeSession = false;
-  rfb.focus();
+  if (!paste.open && !document.querySelector('#win11-dialog').open) rfb.focus();
 }
 
 const redraw = fitConsole;
@@ -39,6 +45,8 @@ const redraw = fitConsole;
 function scheduleReconnect() {
   if (closing || reconnectTimer) return;
   status.textContent = 'VM console reconnecting…';
+  splash.hidden=false;
+  splashStatus.textContent='Reconnecting to virtual machine…';
   status.classList.remove('error');
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
@@ -51,6 +59,9 @@ function connectConsole() {
   if (closing) return;
   try { rfb?.disconnect(); } catch {}
   rfb = new RFB(screen, socketUrl, { shared:true });
+  const session = rfb;
+  connected = false;
+  paste.update();
   rfb.scaleViewport = true;
   rfb.resizeSession = false;
   rfb.clipViewport = false;
@@ -64,8 +75,12 @@ function connectConsole() {
   if ('showDotCursor' in rfb) rfb.showDotCursor = true;
 
   rfb.addEventListener('connect', () => {
+    if (rfb !== session || closing) return;
+    connected = true;
+    paste.update();
     reconnectDelay = 200;
     status.textContent = 'Connected';
+    splash.hidden=true;
     status.classList.remove('error');
     fitConsole();
     setTimeout(fitConsole, 250);
@@ -74,7 +89,11 @@ function connectConsole() {
   });
 
   rfb.addEventListener('disconnect', () => {
+    if (rfb !== session) return;
+    connected = false;
+    paste.cancel();
     rfb = null;
+    paste.update();
     if (closing) return;
     // A VM restart tears down QEMU's VNC socket. Keep this page open and
     // reconnect to the replacement socket automatically.
@@ -82,7 +101,9 @@ function connectConsole() {
   });
 
   rfb.addEventListener('credentialsrequired', () => {
+    if (rfb !== session) return;
     status.textContent = 'Console authentication failed';
+    splashStatus.textContent='Console authentication failed';
     status.classList.add('error');
   });
 }
@@ -97,6 +118,8 @@ addEventListener('resize', () => requestAnimationFrame(fitConsole));
 document.addEventListener('fullscreenchange', () => setTimeout(fitConsole, 50));
 addEventListener('beforeunload', () => {
   closing = true;
+  paste.cancel();
+  connected = false;
   clearTimeout(reconnectTimer);
   try { rfb?.disconnect(); } catch {}
 });

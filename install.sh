@@ -189,6 +189,14 @@ if ! systemd-detect-virt --container >/dev/null 2>&1 || [[ "${LIGHTNAS_ENABLE_NE
   esac
 fi
 
+# Windows 11 virtual TPM and optional lab answer-file media; installed on
+# x86_64 even on existing nested VM appliances (including source-only updates).
+if [[ "$LIGHTNAS_ARCH" == amd64 ]]; then
+  for pkg in swtpm swtpm-tools xorriso; do
+    if apt_has_candidate "$pkg"; then install_missing_packages "$pkg"; fi
+  done
+fi
+
 
 echo "[3/6] Installing LightNAS dependencies..."
 # Install production dependencies only when package-lock.json changed or the
