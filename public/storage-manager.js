@@ -405,7 +405,12 @@ document.addEventListener('submit',async event=>{
           }catch(problem){
             lastProblem=problem;
             if(canceled||controller.signal.aborted||problem?.name==='AbortError')throw problem;
-            if(attempt<3)await new Promise(resolve=>setTimeout(resolve,attempt*750));
+            if(attempt<3){
+              const retryMessage=`Chunk retry ${attempt+1}/3 · ${sBytes(committed)} of ${sBytes(file.size)} transferred`;
+              error.textContent=`Uploading ${file.name}… ${retryMessage}`;
+              progress?.update(Math.min(99,Math.floor(committed/file.size*100)),retryMessage);
+              await new Promise(resolve=>setTimeout(resolve,attempt*750));
+            }
           }
         }
         throw lastProblem||new Error('Upload chunk failed after retries.');
