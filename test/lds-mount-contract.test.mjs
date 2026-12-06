@@ -40,3 +40,12 @@ test('mount contract rejects overlapping requests and releases guard after failu
  release();await assert.rejects(first,{code:'ENOENT'});
  await assert.rejects(dispatch({op:'getattr',path:'/other'}),{code:'ENOENT'});
 });
+
+test('mount contract rejects unsafe end offsets before backend reads',async()=>{
+ let reads=0;
+ const dispatch=createLdsMountContract({stat:async()=>({}),readRange:async()=>{reads++;return Buffer.alloc(0);}});
+ await assert.rejects(dispatch({op:'read',path:'/file',offset:Number.MAX_SAFE_INTEGER,length:1}),{code:'EINVAL'});
+ assert.equal(reads,0);
+ assert.equal((await dispatch({op:'read',path:'/file',offset:Number.MAX_SAFE_INTEGER,length:0})).length,0);
+ assert.equal(reads,1);
+});
