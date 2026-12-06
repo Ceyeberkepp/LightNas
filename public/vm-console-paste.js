@@ -50,7 +50,7 @@ export async function typeVmText({text, allowEnter, sendKey, isActive, pause = (
   return {sent, total: keys.length};
 }
 
-export function installVmPaste({getRfb, document: doc = document}) {
+export function installVmPaste({getRfb, document: doc = document, screen, report = () => {}, clipboard = () => navigator.clipboard}) {
   const el = id => doc.getElementById(id);
   const dialog = el('paste-dialog');
   const input = el('paste-input');
@@ -62,6 +62,9 @@ export function installVmPaste({getRfb, document: doc = document}) {
   const readButton = el('paste-read');
   let operation = null;
   let generation = 0;
+  let guestClipboardSession = null;
+  let copyRequestedAt = 0;
+  let suppressedPasteKey = false;
   const update = () => {
     const ready = Boolean(getRfb());
     el('paste-open').disabled = !ready;
@@ -83,6 +86,8 @@ export function installVmPaste({getRfb, document: doc = document}) {
     input.focus();
   }
   function cancel() {
+    generation++;
+    copyRequestedAt = 0;
     if (operation) operation.cancelled = true;
   }
   function close() {
@@ -156,6 +161,79 @@ export function installVmPaste({getRfb, document: doc = document}) {
       update();
     }
   });
+
+  function attach(session) {
+    guestClipboardSession = null;
+    copyRequestedAt = 0;
+    session.addEventListener('clipboard', event => {
+      if (getRfb() !== session) return;
+      guestClipboardSession = session;
+      if (!copyRequestedAt || Date.now() - copyRequestedAt > 3000 || !doc.hasFocus()) return;
+      copyRequestedAt = 0;
+      const value = event.detail?.text;
+      if (typeof value === 'string') {
+        try { Promise.resolve(clipboard().writeText(value)).catch(() => report('Browser blocked guest clipboard copy.')); }
+        catch { report('Browser blocked guest clipboard copy.'); }
+      }
+    });
+  }
+  // Capture only when the guest display owns keyboard focus. Leave browser
+  // shortcuts and ordinary Ctrl+C (including terminal interrupts) untouched.
+  function inGuest(event) {
+    return screen && screen.contains(event.target) && !dialog.open && getRfb();
+  }
+  async function pasteShortcut(event) {
+    const active = inGuest(event);
+    if (!active || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key === 'c') { copyRequestedAt = Date.now(); return; }
+    if (key !== 'v') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    suppressedPasteKey = true;
+    if (event.repeat || operation) return;
+    const request = ++generation;
+    const stillActive = () => getRfb() === active && generation === request &&
+      doc.hasFocus() && screen.contains(doc.activeElement) && !dialog.open;
+    let value;
+    try { value = await clipboard().readText(); }
+    catch { if (stillActive()) open(); return; }
+    if (!stillActive() || !value) return;
+    if (value.length > MAX_PASTE_LENGTH) { report('Clipboard exceeds 8192 characters.'); return; }
+    // Release the shortcut modifiers before sending physical guest keys.
+    for (const [sym, code] of [[0xffe3,'ControlLeft'],[0xffe4,'ControlRight'],[0xffeb,'MetaLeft'],[0xffec,'MetaRight']]) active.sendKey(sym,code,false);
+    if (guestClipboardSession === active) {
+      try {
+        active.clipboardPasteFrom(value);
+        active.sendKey(0xffe3,'ControlLeft',true);
+        try { active.sendKey(0x76,'KeyV'); }
+        finally { active.sendKey(0xffe3,'ControlLeft',false); }
+        return;
+      } catch { report('Guest clipboard transfer failed. Use Paste text.'); return; }
+    }
+    // Never turn multiline pasted commands into Enter keypresses silently.
+    try { planVmTyping(value); }
+    catch { open(value); return; }
+    const job = {cancelled:false};
+    operation = job; update();
+    try {
+      const result = await typeVmText({text:value,sendKey:(...args)=>active.sendKey(...args),
+        isActive:()=>!job.cancelled && stillActive()});
+      if (result.sent !== result.total) report('Paste interrupted. Check the guest before retrying.');
+    } catch { report('Paste interrupted. Check the guest before retrying.'); }
+    finally { operation=null; update(); }
+  }
+  if (screen) {
+    doc.addEventListener('keydown', pasteShortcut, true);
+    doc.addEventListener('keyup', event => {
+      if (suppressedPasteKey && event.key.toLowerCase() === 'v') {
+        suppressedPasteKey=false;
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+    }, true);
+    doc.addEventListener('pointerdown', event => { if (screen.contains(event.target)) cancel(); }, true);
+    doc.defaultView?.addEventListener('blur', cancel);
+  }
   update();
-  return {cancel, update, get open() { return dialog.open; }};
+  return {cancel, update, attach, get open() { return dialog.open; }};
 }
