@@ -37,7 +37,17 @@ export function createLdsMountContract(namespace,{snapshot=null}={}) {
           throw fail('EINVAL','Invalid directory page');
         const entries=await list(path);
         if (!Array.isArray(entries)) throw fail('EIO','Invalid LDS directory response');
-        return {entries:entries.slice(offset,offset+limit),next:offset+limit<entries.length?offset+limit:null};
+        const page=entries.slice(offset,offset+limit);
+        const names=new Set();
+        for (const entry of page) {
+          if (!entry || typeof entry.name !== 'string' || !entry.name ||
+              entry.name==='.' || entry.name==='..' || entry.name.includes('/') ||
+              entry.name.includes('\0') || Buffer.byteLength(entry.name)>255 ||
+              !['file','directory'].includes(entry.type) || names.has(entry.name))
+            throw fail('EIO','Invalid LDS directory entry');
+          names.add(entry.name);
+        }
+        return {entries:page.map(({name,type})=>({name,type})),next:offset+limit<entries.length?offset+limit:null};
       }
       const {offset,length}=request;
       if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(length)||length<0||length>MAX_READ||offset>Number.MAX_SAFE_INTEGER-length)
