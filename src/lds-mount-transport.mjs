@@ -40,7 +40,9 @@ export async function serveLdsMount(namespace,{socketPath,snapshot=null}={}) {
          let request;
          try{request=JSON.parse(buffer.subarray(0,end).toString('utf8'));}
          catch{throw Object.assign(Error('invalid request'),{code:'EINVAL'});}
-         response={ok:true,result:await dispatch(request)};
+         response={ok:true,result:request?.op==='info'
+           ? {version:1,readOnly:true,snapshot}
+           : await dispatch(request)};
        }catch(e){response={ok:false,error:errors.has(e.code)?e.code:'EIO'};}
        const line=JSON.stringify(response)+'\n';
        if(Buffer.byteLength(line)>MAX_RESPONSE){socket.destroy();return;}
