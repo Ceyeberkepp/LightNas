@@ -352,7 +352,7 @@ document.addEventListener('submit',async event=>{
   const upload=event.target.closest('[data-storage-upload-form]');
   if(upload){
     event.preventDefault();
-    const file=upload.elements.file.files?.[0]; if(!file)return;
+    const file=upload.elements.file.files?.[0]; if(!file||!file.size)return;
     const id=upload.dataset.storageId,type=upload.dataset.storageType;
     const dialog=ensureStorageDialog(),error=dialog.querySelector('[data-storage-dialog-error]');
     error.textContent=`Uploading ${file.name}…`;
@@ -369,50 +369,65 @@ document.addEventListener('submit',async event=>{
       const chunkSize=(type==='iso'?64:32)*1024**2;
       const uploadId=storageUploadId();
       const startedAt=performance.now();
-      let offset=0;
-      while(offset<file.size){
-        const end=Math.min(file.size,offset+chunkSize);
-        const chunk=file.slice(offset,end);
-        let uploaded=false;
-        let lastProblem=null;
-        for(let attempt=1;attempt<=3&&!uploaded;attempt+=1){
-          if(canceled) throw Object.assign(new Error('Upload canceled.'),{name:'AbortError'});
+      let offset=0, committed=0;
+      let complete=false;
+      const parallel=type==='iso';
+      const sendChunk=async(start)=>{
+        const end=Math.min(file.size,start+chunkSize);
+        const chunk=file.slice(start,end);
+        let lastProblem;
+        for(let attempt=1;attempt<=3;attempt+=1){
+          if(canceled||controller.signal.aborted)throw Object.assign(new Error('Upload canceled.'),{name:'AbortError'});
           try{
-            await sRequest(`/api/storage/pools/${encodeURIComponent(id)}/upload?type=${encodeURIComponent(type)}&name=${encodeURIComponent(file.name)}`,{
+            const result=await sRequest(`/api/storage/pools/${encodeURIComponent(id)}/upload?type=${encodeURIComponent(type)}&name=${encodeURIComponent(file.name)}`,{
               method:'PUT',
               headers:{
                 'Content-Type':'application/octet-stream',
-                'Content-Range':`bytes ${offset}-${end-1}/${file.size}`,
+                'Content-Range':`bytes ${start}-${end-1}/${file.size}`,
                 'X-LightNAS-Upload-Id':uploadId,
-                 'X-LightNAS-Task-Managed':'1'
+                'X-LightNAS-Task-Managed':'1',
+                ...(parallel?{'X-LightNAS-Parallel-Upload':'1'}:{})
               },
-              body:chunk,
-              signal:controller.signal
+              body:chunk,signal:controller.signal
             });
-            uploaded=true;
+            committed+=end-start;
+            complete ||= result.complete===true;
+            const percent=Math.min(complete?100:99,Math.floor(committed/file.size*100));
+            const elapsed=Math.max(.001,(performance.now()-startedAt)/1000);
+            const rate=committed/elapsed;
+            const eta=Math.ceil((file.size-committed)/rate);
+            const remaining=eta>=60?`${Math.floor(eta/60)}m ${eta%60}s`:`${eta}s`;
+            const elapsedText=elapsed>=60?`${Math.floor(elapsed/60)}m ${Math.floor(elapsed%60)}s`:`${Math.floor(elapsed)}s`;
+            const transfer=`${sBytes(rate)}/s · ${elapsedText} elapsed${eta? ` · about ${remaining} remaining`:''}`;
+            error.textContent=`Uploading ${file.name}… ${percent}% · ${transfer}`;
+            progress?.update(percent,`${sBytes(committed)} of ${sBytes(file.size)} · ${transfer}`);
+            return;
           }catch(problem){
             lastProblem=problem;
-            if(canceled||problem?.name==='AbortError') throw problem;
+            if(canceled||controller.signal.aborted||problem?.name==='AbortError')throw problem;
             if(attempt<3){
-              const retryMessage=`Chunk retry ${attempt}/2 · ${sBytes(offset)} of ${sBytes(file.size)} uploaded`;
-              error.textContent=retryMessage;
-              progress?.update(Math.round((offset/file.size)*100),retryMessage);
+              const retryMessage=`Chunk retry ${attempt+1}/3 · ${sBytes(committed)} of ${sBytes(file.size)} transferred`;
+              error.textContent=`Uploading ${file.name}… ${retryMessage}`;
+              progress?.update(Math.min(99,Math.floor(committed/file.size*100)),retryMessage);
               await new Promise(resolve=>setTimeout(resolve,attempt*750));
             }
           }
         }
-        if(!uploaded) throw lastProblem||new Error('Upload chunk failed after retries.');
-        offset=end;
-        const percent=Math.round((offset/file.size)*100);
-        const elapsed=Math.max(0.001,(performance.now()-startedAt)/1000);
-        const rate=offset/elapsed;
-        const remaining=Math.max(0,file.size-offset);
-        const eta=rate>0?Math.ceil(remaining/rate):0;
-        const elapsedText=elapsed>=60?`${Math.floor(elapsed/60)}m ${Math.floor(elapsed%60)}s`:`${Math.floor(elapsed)}s`;
-        const transfer=`${sBytes(rate)}/s · ${elapsedText} elapsed${eta? ` · about ${eta}s remaining`:''}`;
-        error.textContent=`Uploading ${file.name}… ${percent}% · ${transfer}`;
-        progress?.update(percent,`${sBytes(offset)} of ${sBytes(file.size)} · ${transfer}`);
-      }
+        throw lastProblem||new Error('Upload chunk failed after retries.');
+      };
+      // Establish the session before opening concurrent lanes.
+      await sendChunk(0);
+      offset=chunkSize;
+      let primaryFailure;
+      const worker=async()=>{
+        try{
+          while(offset<file.size){const start=offset;offset+=chunkSize;await sendChunk(start);}
+        }catch(problem){primaryFailure ||= problem;controller.abort();throw problem;}
+      };
+      const results=await Promise.allSettled(Array.from({length:parallel?3:1},worker));
+      const failure=results.find(result=>result.status==='rejected');
+      if(failure)throw primaryFailure||failure.reason;
+      if(!complete||committed!==file.size)throw new Error('The NAS did not confirm the complete upload.');
       error.textContent='';await renderManageStorage(id,type);
       progress?.succeed(`${file.name} uploaded successfully and is ready to use.`);
     }catch(problem){

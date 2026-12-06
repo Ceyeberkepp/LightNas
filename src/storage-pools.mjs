@@ -1,3 +1,4 @@
+import {parallelIsoUploads} from './parallel-iso-upload.mjs';
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { localPrepareStoragePool } from './local-host.mjs';
@@ -387,6 +388,17 @@ export async function uploadStorageContent(poolId, type, filename, request) {
   const totalLength = range?.total || length;
   if (expectedLength && length && expectedLength !== length) throw Object.assign(new Error('Upload chunk length does not match Content-Range.'), { status: 400 });
   if (MAX_UPLOAD_BYTES > 0 && totalLength && totalLength > MAX_UPLOAD_BYTES) throw Object.assign(new Error('Upload exceeds the configured maximum size.'), { status: 413 });
+  if(range && type==='iso' && request.headers['x-lightnas-parallel-upload']==='1'){
+    if(pool.remote)throw Object.assign(Error('Parallel ISO upload requires a mounted storage pool.'),{status:409});
+    const directory=contentDirectory(pool.root,type);
+    await mkdir(directory,{recursive:true});
+    try{
+      return {poolId,type,name,...await parallelIsoUploads.receive({
+        temporary:join(directory,`.${name}.${uploadId}.parallel.part`),destination:join(directory,name),
+        range,request,availableBytes:pool.availableBytes,reserveBytes:SPACE_RESERVE_BYTES
+      })};
+    }catch(error){throw normalizeStorageTransferError(error);}
+  }
   // Earlier chunks already occupy disk space; only the remaining bytes need allocation.
   const remainingLength = range ? range.total - range.start : totalLength;
   if (remainingLength && pool.availableBytes >= 0 && remainingLength + SPACE_RESERVE_BYTES > pool.availableBytes) {
