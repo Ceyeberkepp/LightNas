@@ -195,6 +195,11 @@ if [[ "$LIGHTNAS_ARCH" == amd64 ]]; then
   for pkg in swtpm swtpm-tools xorriso; do
     if apt_has_candidate "$pkg"; then install_missing_packages "$pkg"; fi
   done
+  # Firmware branding must never block an otherwise healthy appliance update.
+  # It is a separate, boot-tested, versioned non-Secure-Boot profile.
+  if [[ "${LIGHTNAS_INSTALL_BRANDED_UEFI:-1}" == 1 ]] && command -v virsh >/dev/null 2>&1; then
+    bash "${INSTALL_DIRECTORY}/scripts/firmware/fetch-ovmf.sh" || echo "      LightNAS branded UEFI unavailable; standard firmware remains unchanged."
+  fi
 fi
 
 

@@ -34,3 +34,32 @@ jobs:
           name: lightnas-ovmf-x64-202608
           path: ${{ runner.temp }}/lightnas-ovmf
           if-no-files-found: error
+  publish-firmware:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build-and-boot
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: firmware-ovmf-x64-202608
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: lightnas-ovmf-x64-202608
+          path: ${{ runner.temp }}/lightnas-ovmf
+      - name: Publish immutable versioned firmware release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIRMWARE_DIR: ${{ runner.temp }}/lightnas-ovmf
+        run: |
+          set -euo pipefail
+          tag=firmware-ovmf-x64-202608
+          asset="$RUNNER_TEMP/lightnas-ovmf-x64-202608.zip"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Existing firmware release preserved; no assets are replaced."
+            exit 0
+          fi
+          (cd "$FIRMWARE_DIR"; zip -q "$asset" OVMF_CODE.fd OVMF_VARS.fd Logo.bmp EDK2-LICENSE.txt EDK2-REVISION SHA256SUMS)
+          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "LightNAS x64 UEFI firmware 202608" --notes "Boot-tested branded non-Secure-Boot UEFI firmware. Existing VM definitions are unchanged."
