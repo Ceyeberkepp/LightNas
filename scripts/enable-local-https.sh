@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 
 [[ "${EUID}" -eq 0 ]] || { echo "Run as root: sudo bash scripts/enable-local-https.sh" >&2; exit 1; }
-for binary in systemctl openssl curl python3 hostname runuser; do
+for binary in systemctl openssl curl python3 ip runuser; do
   command -v "$binary" >/dev/null 2>&1 || { echo "Missing prerequisite: $binary" >&2; exit 1; }
 done
 id -g lightnas >/dev/null 2>&1 || { echo "The lightnas service group is missing." >&2; exit 1; }
@@ -19,29 +19,10 @@ override="$override_dir/20-local-https.conf"
 marker="# Managed by LightNAS local HTTPS migration; do not edit manually."
 umask 077
 
-# Identify IPs on this machine. Never ship someone else's certificate or IP.
-mapfile -t current_ips < <(python3 - <<'PY_IPS'
-import ipaddress
-import subprocess
-try:
-    values = subprocess.check_output(['hostname', '-I'], text=True).split()
-except (OSError, subprocess.CalledProcessError):
-    values = []
-seen = set()
-for raw in values:
-    try:
-        value = ipaddress.ip_address(raw)
-    except ValueError:
-        continue
-    if isinstance(value, ipaddress.IPv4Address) and not value.is_loopback and not value.is_unspecified and str(value) not in seen:
-        seen.add(str(value))
-        print(value)
-PY_IPS
-)
-if [[ "${#current_ips[@]}" -eq 0 ]]; then
-  echo "No current LAN IPv4 address was detected; refusing to issue an IP-specific certificate." >&2
-  exit 1
-fi
+# Use the management LAN, not every address exposed by hostname -I.
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+management_ip="$(python3 "$script_dir/detect-management-ip.py")" || exit 1
+current_ips=("$management_ip")
 # Refuse to overwrite an existing (possibly customer-issued) certificate.
 if [[ -e "$cert" && ! -f "$cert" ]] || [[ -e "$key" && ! -f "$key" ]]; then
   echo "Unexpected TLS file type. Check $cert_dir manually." >&2; exit 1
