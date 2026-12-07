@@ -563,6 +563,7 @@ fi
 echo "      Selected HTTPS management port: ${LIGHTNAS_WEB_PORT}"
 TLS_SERVICE_ENV=""
 if [[ "${LIGHTNAS_LOCAL_TLS}" == "1" ]]; then
+  management_ip="$(python3 "${INSTALL_DIRECTORY}/scripts/detect-management-ip.py")" || exit 1
   install -d -m 0750 -o root -g lightnas /etc/lightnas/tls
   TLS_CERT=/etc/lightnas/tls/nas.crt
   TLS_KEY=/etc/lightnas/tls/nas.key
@@ -586,11 +587,7 @@ if [[ "${LIGHTNAS_LOCAL_TLS}" == "1" ]]; then
       complete=0
       trap 'if [[ "$complete" -ne 1 ]]; then rm -f -- "${TLS_KEY}" "${TLS_CERT}"; fi; rm -rf -- "$temp_dir"' EXIT
       tls_san="DNS:localhost,IP:127.0.0.1"
-      for ip in $(hostname -I 2>/dev/null); do
-        if [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
-          tls_san+=",IP:$ip"
-        fi
-      done
+      tls_san+=",IP:${management_ip}"
       openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 397 \
         -keyout "$temp_dir/nas.key" -out "$temp_dir/nas.crt" \
         -subj "/CN=LightNAS Local" -addext "subjectAltName=${tls_san}" \
@@ -604,12 +601,10 @@ if [[ "${LIGHTNAS_LOCAL_TLS}" == "1" ]]; then
   # static address. Changing DHCP/WSL IP can require certificate rotation.
   openssl x509 -in "${TLS_CERT}" -noout >/dev/null
   openssl pkey -in "${TLS_KEY}" -noout >/dev/null
-  for ip in 127.0.0.1 $(hostname -I 2>/dev/null); do
-    if [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
-      if ! openssl x509 -in "${TLS_CERT}" -noout -checkip "$ip" >/dev/null 2>&1; then
-        echo "LightNAS HTTPS certificate does not cover IP $ip. Renew the certificate instead of falling back to HTTP." >&2
-        exit 1
-      fi
+  for ip in 127.0.0.1 "$management_ip"; do
+    if ! openssl x509 -in "${TLS_CERT}" -noout -checkip "$ip" | grep -q 'does match'; then
+      echo "LightNAS HTTPS certificate does not cover IP $ip. Renew the certificate instead of falling back to HTTP." >&2
+      exit 1
     fi
   done
   chown root:lightnas "${TLS_CERT}" "${TLS_KEY}"
@@ -735,7 +730,7 @@ for attempt in {1..15}; do
      curl --silent --show-error --fail --max-time 5 \
        --cacert /etc/lightnas/tls/nas.crt \
        https://127.0.0.1:${LIGHTNAS_WEB_PORT}/api/status >/dev/null 2>&1; then
-    address="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    address="$(python3 "${INSTALL_DIRECTORY}/scripts/detect-management-ip.py")" || exit 1
     echo
     echo "LightNAS installation completed. Runtime results:"
     cat "${DATA_DIRECTORY}/runtime-status.txt"
