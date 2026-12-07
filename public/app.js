@@ -289,6 +289,7 @@ function canView(view, appliance = state.overview?.appliance) {
   if (!appliance || !featureEnabled(view, appliance)) return false;
   if (appliance.role === 'administrator') return true;
   if(view==='kubernetes')return false;
+  if(view==='lds')return (appliance.permissions || []).some(permission => ['storage.view','nav.storage'].includes(permission));
   const allowed = new Set(appliance.permissions || []);
   if (allowed.has(`nav.${view}`)) return true;
   const required = {
@@ -501,7 +502,7 @@ setInterval(autoDetectStorage, 12000);
 addEventListener('focus', () => { if (['home', 'storage', 'pools'].includes(state.view)) autoDetectStorage(); });
 
 const LIGHTNAS_WORKSPACE_LINKS = {
-  storage:[['storage','Inventory'],['pools','Pools & datasets'],['files','Files'],['shares','Shares'],['backups','Backups']],
+  storage:[['storage','Inventory'],['pools','Pools & datasets'],['lds','LDS'],['files','Files'],['shares','Shares'],['backups','Backups']],
   apps:[['apps','App Store'],['ai','AI'],['containers','Containers'],['vms','Virtual machines'],['kubernetes','Kubernetes']],
   network:[['network','Networking'],['firewall','Firewall'],['integrations','Integrations']],
   admin:[['admin','Admin Center'],['users','Users'],['permissions','Permissions'],['settings','Settings'],['logs','Logs']]
@@ -510,7 +511,7 @@ const LIGHTNAS_WORKSPACE_LINKS = {
 function workspaceNavigation() {
   if (window.LIGHTNAS_PRODUCT_MODE === 'hypervisor') return '';
   const view = state.view;
-  const family = ['storage','pools','files','shares','backups'].includes(view) ? 'storage'
+  const family = ['storage','pools','lds','files','shares','backups'].includes(view) ? 'storage'
     : ['apps','ai','containers','vms','kubernetes'].includes(view) ? 'apps'
     : ['network','firewall','integrations'].includes(view) ? 'network'
     : ['admin','users','permissions','settings','smtp','analytics','logs','capabilities','shell'].includes(view) ? 'admin' : '';
@@ -523,7 +524,7 @@ function workspaceNavigation() {
 
 function pageHead(title, description, action = '') {
   const groups = {
-    storage:'Storage',pools:'Storage',files:'Storage',shares:'Storage',backups:'Storage',
+    storage:'Storage',pools:'Storage',lds:'Storage',files:'Storage',shares:'Storage',backups:'Storage',
     apps:'Apps & compute',ai:'Apps & compute',containers:'Apps & compute',vms:'Apps & compute',kubernetes:'Apps & compute',
     network:'Connectivity',firewall:'Connectivity',integrations:'Connectivity',
     admin:'Administration',users:'Administration',permissions:'Administration',settings:'Administration',smtp:'Administration',
@@ -998,6 +999,46 @@ function storageView() {
     <section class="ln-page-section" aria-label="Storage inventory"><div class="ln-section-title"><div><span class="eyebrow">INVENTORY</span><h2>Storage manager</h2></div><span class="ln-section-caption">Pools and attached devices</span></div><div id="storage-manager"><div class="empty"><p>Loading LightNAS Storage Manager…</p></div></div></section>
     ${state.overview.appliance.role==='administrator'?'<details class="ln-page-section storage-operations-details" id="storage-operations-details"><summary>Advanced storage operations · preview and approval</summary><div id="storage-operations-panel"></div></details>':''}
     ${spaces.length ? `<section class="ln-page-section storage-spaces-section"><div class="ln-section-title"><div><span class="eyebrow">FILE STORAGE</span><h2>Storage spaces</h2></div><span class="ln-section-caption">${spaces.length} available</span></div><div class="storage-list">${spaces.map(space => `<article class="storage-row"><div><h3>${escapeHtml(space.label)}</h3><p>Spaces/${escapeHtml(space.name)}</p></div><button class="secondary" data-open-space="${escapeHtml(space.name)}">Open</button></article>`).join('')}</div></section>` : ''}`;
+}
+
+function ldsView() {
+  return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
+    <section class="panel"><div class="panel-head"><div><h2>Filesystem and cluster readiness</h2><p class="muted">Observed status; no storage is modified by this page.</p></div></div><div id="lds-status" aria-live="polite">Checking LDS status…</div></section>
+    <section class="panel"><div class="panel-head"><div><h2>Detected attached volumes</h2><p class="muted">These are existing storage volumes, not LDS pools. Capacity may be unverified inside a container.</p></div></div>
+    <div id="lds-volumes" class="storage-list" aria-live="polite">Checking attached volumes…</div></section>
+    <section class="panel"><h2>LDS pool and replication management</h2><p>Not yet available. Creating pools, assigning devices, starting replication and enabling native write mounts require the LDS runtime integration. Existing volumes are not automatically enrolled.</p></section>`;
+}
+
+async function loadLdsStatus(target) {
+  if (!target) return;
+  const refresh = $('#lds-refresh');
+  if (refresh) {
+    refresh.disabled = true;
+    refresh.onclick = () => loadLdsStatus(target);
+  }
+  target.textContent = 'Checking LDS status…';
+  const volumeTarget = $('#lds-volumes');
+  if (volumeTarget) volumeTarget.textContent = 'Checking attached volumes…';
+  try {
+    const status = await request('/api/lds/status');
+    if (!target.isConnected) return;
+    const fuse = {present:'Detected (mount permission not verified)', absent:'Not detected', 'not-device':'Not a character device', unknown:'Unknown'}[status.fuseDevice] || 'Unknown';
+    const mounts = Array.isArray(status.mounts) ? status.mounts : [];
+    const volumes = Array.isArray(status.attachedVolumes) ? status.attachedVolumes : [];
+    if (volumeTarget?.isConnected) volumeTarget.innerHTML = status.volumeInventoryAvailable
+      ? (volumes.map(volume => `<article class="storage-row"><div><h3>${escapeHtml(volume.mountPoint || volume.device || 'Volume')}</h3><p>${escapeHtml(volume.type || 'Filesystem')} · ${escapeHtml(volume.capacitySource || 'Capacity source unknown')}</p></div><span>${bytes(volume.totalBytes)} total · ${bytes(volume.availableBytes)} free</span></article>`).join('') || '<p class="muted">No attached data volumes reported.</p>')
+      : '<p class="muted">Volume inventory unavailable.</p>';
+    target.innerHTML = `<div class="storage-list"><article class="storage-row"><div><h3>Linux FUSE device</h3><p>${escapeHtml(fuse)}</p></div></article>
+      <article class="storage-row"><div><h3>Observed LDS snapshot mounts</h3><p>${status.mountInventoryAvailable ? mounts.length + ' in the appliance service mount namespace' : 'Mount inventory unavailable'}</p></div></article>
+      ${mounts.map(mount => `<article class="storage-row"><div><h3>${escapeHtml(mount.mountPoint)}</h3><p>${mount.readOnly ? 'Read-only' : 'Unexpected writable mount'}</p></div></article>`).join('')}
+      <article class="storage-row"><div><h3>Native writable filesystem</h3><p>Not integrated</p></div></article>
+      <article class="storage-row"><div><h3>Distributed replication management</h3><p>Not integrated</p></div></article></div>`;
+  } catch (error) {
+    if (target.isConnected) target.textContent = 'Unable to read LDS status: ' + error.message;
+    if (volumeTarget?.isConnected) volumeTarget.textContent = 'Volume inventory unavailable.';
+  } finally {
+    if (refresh?.isConnected) refresh.disabled = false;
+  }
 }
 
 function poolsView() {
@@ -2994,10 +3035,10 @@ async function loadLogs() {
 function render(view) {
   if (view === 'media') view = 'files';
   if (view === 'monitoring') view = 'home';
-  state.view = ['home', 'hypervisor', 'storage', 'pools', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes'].includes(view) ? view : 'home';
+  state.view = ['home', 'hypervisor', 'storage', 'pools', 'lds', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes'].includes(view) ? view : 'home';
   if (!canView(state.view)) state.view = canView('home') ? 'home' : 'files';
   const content = $('#content');
-  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'pools' ? poolsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
+  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'pools' ? poolsView() : state.view === 'lds' ? ldsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
   if (window.LIGHTNAS_PRODUCT_MODE === 'hypervisor' && !['home','hypervisor'].includes(state.view)) {
     rendered = hypervisorSubViewShell(rendered, state.view);
   }
@@ -3016,6 +3057,7 @@ function render(view) {
   content.focus({ preventScroll: true });
   applyWorkspaceMode();
   bindViewActions();
+  if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
   content.querySelectorAll('.ln-workspace-nav [aria-current="page"], .admin-center-nav-item.active').forEach(currentSection => {
     const nav = currentSection.parentElement;
     const itemRect = currentSection.getBoundingClientRect();

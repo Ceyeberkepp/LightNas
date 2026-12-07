@@ -1,3 +1,4 @@
+import {ldsStatus} from './lds-status.mjs';
 import {RuntimeCreateJobs} from './runtime-create-jobs.mjs';
 import {executeVerifiedWorkloadRestore} from './migration-restore-pipeline.mjs';
 import {preserveVerifiedApplication} from './migration-app-preserve.mjs';
@@ -2598,6 +2599,11 @@ async function api(req, res, url) {
         ...store.state.shares.map(share => publicShare(share, system?.network?.primaryIpv4 || String(req.headers.host || '').split(':')[0] || 'lightnas'))
       ], activity: store.state.activity.slice(0, 8)
     });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/lds/status') {
+    if (!requirePermission(res, permissions, 'storage.view')) return;
+    const [status, inventory] = await Promise.all([ldsStatus(), refreshOverviewStorage(true).catch(() => null)]);
+    return send(res, 200, { ...status, volumeInventoryAvailable: Boolean(inventory), attachedVolumes: (inventory?.attachedVolumes || []).map(({device,mountPoint,type,capacitySource,totalBytes,availableBytes}) => ({device,mountPoint,type,capacitySource,totalBytes,availableBytes})) });
   }
   if (req.method === 'GET' && url.pathname === '/api/storage/scan') {
     if (!requirePermission(res, permissions, 'storage.view')) return;
