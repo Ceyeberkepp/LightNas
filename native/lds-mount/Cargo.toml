@@ -1,0 +1,11 @@
+[package]
+name = "lds-mount"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fuser = { version = "0.14", default-features = false, features = ["abi-7-31"] }
+libc = "0.2"
+serde_json = "1"
+base64 = "0.22"
