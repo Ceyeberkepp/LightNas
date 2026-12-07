@@ -20,7 +20,9 @@ test('operator HTTPS migration script has valid bash syntax and root-only operat
 });
 
 test('certificate is unique to the appliance, has IP subject alternatives and is not silently overwritten', () => {
-  assert.match(migration, /hostname', '-I'/);
+  assert.match(migration, /management_ip="\$\(python3 "\$script_dir\/detect-management-ip\.py"\)/);
+  assert.match(migration, /current_ips=\("\$management_ip"\)/);
+  assert.doesNotMatch(migration, /hostname', '-I'/);
   assert.match(migration, /san="DNS:localhost,IP:127\.0\.0\.1"/);
   assert.match(migration, /for ip in "\$\{current_ips\[@\]\}"; do san\+=",IP:\$ip"; done/);
   assert.match(migration, /openssl req -x509 -newkey rsa:3072/);
