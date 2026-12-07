@@ -92,7 +92,7 @@ test('request decoding bounds inputs and exposes only public error codes',async(
   assert.deepEqual(await handleLdsMountRequest(dispatch,Buffer.from([0xff])),{ok:false,error:'EINVAL'});
 });
 
-test('disconnected clients cannot exhaust unbounded namespace operations', {timeout:15000}, async()=>{
+test('overlapping requests cannot exhaust namespace operations and access recovers', {timeout:15000}, async()=>{
   let release, entered;
   const gate=new Promise(resolve=>release=resolve);
   const started=new Promise(resolve=>entered=resolve);
@@ -101,29 +101,22 @@ test('disconnected clients cannot exhaust unbounded namespace operations', {time
     calls++; entered(); await gate;
     return {type:'file',id:'a',size:1};
   }});
-  const sockets=[];
+  const first=request(ipc,'getattr','/file');
   try {
-    for(let i=0;i<8;i++){
-      const socket=createConnection(ipc.path);
-      sockets.push(socket);
-      socket.on('error',()=>{});
-      await new Promise((resolve,reject)=>{
-        socket.once('error',reject);
-        socket.once('connect',()=>socket.end(JSON.stringify({op:'getattr',path:'/file'}),resolve));
-      });
-    }
     await started;
-    // Allow the server to consume FINs before destroying the client ends.
-    await new Promise(resolve=>setTimeout(resolve,100));
-    for(const socket of sockets) socket.destroy();
-    await new Promise(resolve=>setTimeout(resolve,100));
-    await assert.rejects(rpc(ipc.path,JSON.stringify({op:'getattr',path:'/file'})));
+    // Each client finishes independently while the first operation remains
+    // blocked. The mount contract permits exactly one backend operation.
+    for(let i=0;i<16;i++){
+      assert.deepEqual(await request(ipc,'getattr','/file'),{ok:false,error:'EBUSY'});
+    }
+    assert.equal(calls,1);
     release();
-    await ipc.close();
-    assert.equal(calls,8);
+    assert.equal((await first).ok,true);
+    assert.equal((await request(ipc,'getattr','/file')).ok,true);
+    assert.equal(calls,2);
   } finally {
     release();
-    for(const socket of sockets) socket.destroy();
+    await first.catch(()=>{});
     await ipc.close();
   }
 });
