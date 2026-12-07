@@ -4,7 +4,11 @@ The console displays the LightNAS artwork while waiting for VNC. It removes the 
 
 The firmware workflow builds a separate x86-64 OVMF code and variable-store pair from a pinned upstream EDK II source revision, substituting the existing LightNAS artwork at build time. Before publishing the artifact it launches QEMU and checks that the actual guest framebuffer contains the expected logo. No distribution firmware files or existing VM definitions are overwritten.
 
-## Install the new firmware (after successful CI)
+## Automatic firmware installation
+
+After the main-branch build and boot check succeeds, the workflow publishes a separate versioned firmware release. On x86-64 systems with libvirt installed, the normal installer downloads the asset, checks the SHA-256 digest supplied by the trusted GitHub release API, validates its file list and internal checksums, and installs the versioned pair. Existing firmware and VMs are never overwritten. Set `LIGHTNAS_INSTALL_BRANDED_UEFI=0` to skip. A missing release or network failure leaves standard firmware intact and is reported during installation.
+
+## Manual fallback (after successful CI)
 
 Download the `lightnas-ovmf-x64-202608` artifact from the successful firmware workflow for a reviewed LightNAS commit, extract it to a directory on the NAS and run as root:
 
