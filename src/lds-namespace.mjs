@@ -239,6 +239,15 @@ export async function openNamespace(path, chunks) {
     }),
     read: name => serial(() => read(name)),
     readRange: (name, offset, length) => serial(() => readRange(name, offset, length)),
+    // Atomic exclusive create: check and publish under the same WAL serializer.
+    // Unlike write(), this must never truncate an existing inode.
+    create: name => serial(async () => {
+      valid(name); requireParent(name);
+      if (exists(name)) throw fsError('EEXIST','path already exists');
+      const inode = {id:randomUUID(),size:0,chunks:[]};
+      await commit({kind:'set',name,inode});
+      return structuredClone(inode);
+    }),
     write(name, data) {
       if (!(data instanceof Uint8Array)) return Promise.reject(TypeError('bytes required'));
       if (data.byteLength > 67108864) return Promise.reject(RangeError('invalid size'));
@@ -263,11 +272,13 @@ export async function openNamespace(path, chunks) {
       if (!Number.isSafeInteger(size) || size < 0 || size > 67108864) throw RangeError('invalid size');
       await resizeChunks(name, lookup(name), size, 0, Buffer.alloc(0));
     }),
-    rename: (name,to) => serial(async () => {
+    rename: (name,to,{noReplace=false}={}) => serial(async () => {
+      if (typeof noReplace !== 'boolean') throw fsError('EINVAL','invalid rename option');
       valid(name); valid(to);
       if (!exists(name)) throw fsError('ENOENT','path not found');
       if (name === to) return;
       requireParent(to);
+      if (noReplace && exists(to)) throw fsError('EEXIST','destination already exists');
       if (dirs.has(name)) {
         if (to.startsWith(name+'/')) throw fsError('EINVAL','cannot move directory inside itself');
         if (exists(to)) throw fsError('EEXIST','directory move requires unused destination');
