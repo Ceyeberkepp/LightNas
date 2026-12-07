@@ -30,6 +30,7 @@ const iconPaths = {
   home: ['M3 10.5 12 3l9 7.5', 'M5 9v11h14V9', 'M9 20v-7h6v7'],
   storage: ['M4 5h16l2 14H2L4 5Z', 'M7 16h.01', 'M17 16h.01'],
   pools: ['M4 4h16v16H4z', 'M11 4v16', 'M4 11h16'],
+  lds: ['M4 5h16v5H4z', 'M4 14h16v5H4z', 'M8 10v4', 'M16 10v4'],
   files: ['M7 3h7l5 5v13H7z', 'M14 3v5h5', 'M10 13h6', 'M10 17h6'],
   shares: ['M12 3v6', 'M6 9h12', 'M6 9v4', 'M18 9v4', 'M3 13h6v7H3z', 'M15 13h6v7h-6z'],
   backups: ['M3 12a9 9 0 1 0 3-6.7', 'M3 4v5h5', 'M12 7v5l3 2'],
