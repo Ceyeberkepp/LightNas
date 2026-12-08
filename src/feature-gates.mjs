@@ -1,65 +1,50 @@
 import { readFile } from 'node:fs/promises';
+import { licenseStatus } from './license.mjs';
 
 export const FEATURE_GATES_FILE = process.env.LIGHTNAS_FEATURE_GATES_FILE || '/etc/lightnas/feature-gates.json';
-
-export const KNOWN_FEATURES = Object.freeze([
-  'advanced-backups',
-  'replication',
-  'multi-node',
-  'enterprise-storage',
-  'sso',
-  'audit-export',
-  'advanced-analytics',
-  'priority-support',
-  'branding',
-  'gpu-passthrough'
-]);
-
-const DEFAULT_STATE = Object.freeze({
-  edition: 'community-preview',
-  enforce: false,
-  features: Object.fromEntries(KNOWN_FEATURES.map(key => [key, true]))
+export const FEATURE_ENTITLEMENTS = Object.freeze({
+  'advanced-backups': ['backup_orchestration','snapshot_policies'],
+  'replication': ['vm_replication','multi_site_replication'],
+  'multi-node': ['centralized_management','storage_clustering'],
+  'enterprise-storage': ['distributed_lds'],
+  'sso': ['saml_sso','directory_integration'],
+  'audit-export': ['enterprise_file_audit'],
+  'advanced-analytics': ['advanced_analytics'],
+  'priority-support': ['priority_support','premium_support'],
+  'branding': ['branding'],
+  'gpu-passthrough': ['gpu_passthrough']
 });
+export const KNOWN_FEATURES = Object.freeze(Object.keys(FEATURE_ENTITLEMENTS));
 
-export async function featureGateState() {
-  let parsed = {};
-  try {
-    parsed = JSON.parse(await readFile(FEATURE_GATES_FILE, 'utf8'));
-  } catch {}
-
-  const requested = parsed?.features && typeof parsed.features === 'object' && !Array.isArray(parsed.features)
-    ? parsed.features
-    : {};
-
+// The local feature file may restrict access, but cannot grant paid entitlement.
+export function resolveFeatureGates(license, requested = {}) {
+  const enterprise = license?.verified === true && license?.enterpriseUseAllowed === true && license.edition === 'enterprise';
   const features = Object.fromEntries(KNOWN_FEATURES.map(key => [
     key,
-    requested[key] === undefined ? true : Boolean(requested[key])
+    enterprise && requested[key] !== false && FEATURE_ENTITLEMENTS[key].some(name => license.features?.[name] === true)
   ]));
-
-  return {
-    edition: typeof parsed?.edition === 'string' && parsed.edition.trim()
-      ? parsed.edition.trim().slice(0, 64)
-      : DEFAULT_STATE.edition,
-    // IMPORTANT: paid-feature enforcement intentionally remains OFF for the
-    // current LightNAS builds. This lets the UI/backend be wired now without
-    // unexpectedly locking existing users out of anything.
-    enforce: parsed?.enforce === true,
-    features
-  };
+  return { edition: enterprise ? 'enterprise' : 'community', enforce: true, features };
 }
 
-export async function featureAllowed(feature) {
-  const state = await featureGateState();
-  if (!KNOWN_FEATURES.includes(feature)) return true;
-  if (!state.enforce) return true;
-  return state.features[feature] !== false;
+export async function featureGateState(identity = {}) {
+  let parsed = {};
+  try { parsed = JSON.parse(await readFile(FEATURE_GATES_FILE, 'utf8')); } catch {}
+  const requested = parsed?.features && typeof parsed.features === 'object' && !Array.isArray(parsed.features) ? parsed.features : {};
+  return resolveFeatureGates(await licenseStatus(identity), requested);
 }
-
-export async function requireFeature(feature) {
-  if (await featureAllowed(feature)) return true;
-  const error = new Error('This feature is not enabled for the current LightNAS edition.');
-  error.status = 402;
-  error.code = 'FEATURE_LOCKED';
-  error.feature = feature;
-  throw error;
+export async function featureAllowed(feature, identity) {
+  const state = await featureGateState(identity);
+  return KNOWN_FEATURES.includes(feature) && state.features[feature] === true;
+}
+export async function requireFeature(feature, identity) {
+  if (await featureAllowed(feature, identity)) return true;
+  throw Object.assign(new Error('A valid LightNAS Enterprise license is required for this feature.'), {status:402,code:'FEATURE_LOCKED',feature});
+}
+export function enterpriseRouteFeature(method,path) {
+  if (['POST','PATCH'].includes(method) && /^\/api\/security\/identity-providers(?:\/[0-9a-f-]{36}(?:\/test)?)?$/.test(path)) return 'sso';
+  return null;
+}
+export function enterpriseStorageFeature(operation) {
+  if(operation?.type==='replication.profile.save' || (operation?.type==='protection.task.save' && operation?.kind==='replication')) return 'replication';
+  return null;
 }

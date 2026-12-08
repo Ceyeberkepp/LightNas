@@ -12,6 +12,7 @@ function validReceiptPayload(payload, instanceId) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
   if (String(payload.instanceId || '') !== String(instanceId || '')) return false;
   if (!['community', 'pro', 'enterprise'].includes(String(payload.edition || ''))) return false;
+  if (payload.lifetime === true) return payload.edition === 'enterprise' && payload.expiresAt === null;
   if (payload.expiresAt && !Number.isFinite(Date.parse(payload.expiresAt))) return false;
   return true;
 }
@@ -114,6 +115,7 @@ export async function licenseStatus({ instanceId, version }) {
     edition,
     verified: Boolean(payload),
     expiresAt: payload?.expiresAt || null,
+    lifetime: Boolean(payload?.lifetime === true),
     features: payload && payload.features && typeof payload.features === 'object' ? payload.features : {},
     serverConfigured: Boolean(licenseServer && verificationKey),
     instanceId,

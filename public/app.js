@@ -2527,6 +2527,7 @@ function settingsView() {
           <div><span>Update</span><b>${state.software?.checkStatus === 'not_configured' ? 'Repository not configured' : state.software?.checkStatus === 'error' ? 'Unavailable' : state.software?.updateAvailable ? 'Available' : state.software ? 'No update available' : 'Loading…'}</b></div>
           <div><span>Edition</span><b>${escapeHtml(state.license?.edition === 'community' ? 'Community' : (state.license?.edition || 'Community'))}</b></div>
           <div><span>License verification</span><b>${state.license?.statusError ? 'Unavailable' : state.license?.verified ? 'Verified' : state.license?.serverConfigured ? 'Not activated' : 'Server not configured'}</b></div>
+          <div><span>License term</span><b>${state.license?.lifetime ? 'Lifetime' : escapeHtml(state.license?.expiresAt ? new Date(state.license.expiresAt).toLocaleDateString() : '—')}</b></div>
           <div><span>Instance ID</span><b class="mono">${escapeHtml(state.license?.instanceId || '—')}</b></div>
         </div>
         <div class="head-actions software-actions">

@@ -63,7 +63,7 @@ import {
   listStorageContent, uploadStorageContent, importStorageContent, deleteStorageContent
 } from './storage-pools.mjs';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
-import { featureGateState } from './feature-gates.mjs';
+import { featureGateState, requireFeature, enterpriseRouteFeature, enterpriseStorageFeature } from './feature-gates.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
 import {
@@ -1209,6 +1209,9 @@ async function api(req, res, url) {
   const context = requireSession(req, res);
   if (!context) return;
   const { username, account, isAdmin, permissions } = context;
+  const licenseIdentity = { instanceId:store.state.config.instanceId, version:SOFTWARE_VERSION };
+  const enterpriseFeature = enterpriseRouteFeature(req.method,url.pathname);
+  if(enterpriseFeature) await requireFeature(enterpriseFeature,licenseIdentity);
 
   if (url.pathname === '/api/migration/datasets/preflight' && req.method === 'POST') {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
@@ -1375,10 +1378,16 @@ async function api(req, res, url) {
     }
     const input=req.method==='POST'?await bodyJson(req):undefined;
     if(req.method==='POST') {
-      if(url.pathname.endsWith('/preview'))assertRawStorageOperationAllowed(input?.type,await detectStorageEnvironment());
+      if(url.pathname.endsWith('/preview')){
+        const feature=enterpriseStorageFeature(input);
+        if(feature)await requireFeature(feature,licenseIdentity);
+        assertRawStorageOperationAllowed(input?.type,await detectStorageEnvironment());
+      }
       const approval=url.pathname.match(/\/jobs\/([0-9a-f-]{36})\/approve$/);
       if(approval){
         const job=await storageAgentJson('/v1/jobs/'+approval[1]);
+        const feature=enterpriseStorageFeature({type:job.impact?.type,kind:job.impact?.result?.kind||job.impact?.context?.task?.kind});
+        if(feature)await requireFeature(feature,licenseIdentity);
         assertRawStorageOperationAllowed(job.impact?.type,await detectStorageEnvironment());
       }
       store.addActivity('storage-operation',`Administrator ${username} requested ${url.pathname.split('/').pop()}.`);
@@ -2446,7 +2455,7 @@ async function api(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/features') {
     if (!requireAnyPermission(res, permissions, ['overview.view', 'system.view', 'admin.view'])) return;
-    return send(res, 200, await featureGateState());
+    return send(res, 200, await featureGateState(licenseIdentity));
   }
 
   if (req.method === 'GET' && url.pathname === '/api/license') {
