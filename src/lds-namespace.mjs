@@ -34,6 +34,12 @@ export async function openNamespace(path, chunks) {
       throw Error('invalid file path');
     return name;
   };
+  function requireIdentity(entry,expectedId) {
+    if (expectedId === undefined) return;
+    if (typeof expectedId !== 'string' || !expectedId || expectedId.length > 128)
+      throw fsError('EINVAL','invalid inode identity');
+    if (entry?.id !== expectedId) throw fsError('ESTALE','inode identity changed');
+  }
   function snapshotName(name) {
     if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name))
       throw fsError('EINVAL','invalid snapshot name');
@@ -226,14 +232,17 @@ export async function openNamespace(path, chunks) {
     mkdir: name => serial(async () => {
       valid(name); requireParent(name);
       if (exists(name)) throw fsError('EEXIST','path already exists');
-      await commit({kind:'mkdir',name,id:randomUUID()});
+      const id=randomUUID();
+      await commit({kind:'mkdir',name,id});
+      return {id,type:'directory'};
     }),
     readdir: name => serial(() => listDirectory(name)),
-    rmdir: name => serial(async () => {
+    rmdir: (name,{expectedId}={}) => serial(async () => {
       if (name === '/') throw fsError('EBUSY','cannot remove root');
       valid(name);
       if (names.has(name)) throw fsError('ENOTDIR','path is a file');
       if (!dirs.has(name)) throw fsError('ENOENT','directory not found');
+      requireIdentity(dirs.get(name),expectedId);
       if (children(name).length) throw fsError('ENOTEMPTY','directory not empty');
       await commit({kind:'rmdir',name});
     }),
@@ -254,13 +263,14 @@ export async function openNamespace(path, chunks) {
       const bytes = Buffer.from(data);
       return serial(() => replace(name,bytes));
     },
-    writeRange(name, offset, data) {
+    writeRange(name, offset, data, {expectedId}={}) {
       if (!(data instanceof Uint8Array)) return Promise.reject(TypeError('bytes required'));
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > 67108864 ||
           data.byteLength > 67108864 - offset) return Promise.reject(RangeError('invalid range'));
       const bytes = Buffer.from(data);
       return serial(async () => {
         const old = lookup(name);
+        requireIdentity(old,expectedId);
         if (!Number.isSafeInteger(offset) || offset < 0 || offset + bytes.length > 67108864)
           throw RangeError('invalid range');
         if (!bytes.length) return;
@@ -268,14 +278,17 @@ export async function openNamespace(path, chunks) {
         await resizeChunks(name, old, size, offset, bytes);
       });
     },
-    truncate: (name,size) => serial(async () => {
+    truncate: (name,size,{expectedId}={}) => serial(async () => {
       if (!Number.isSafeInteger(size) || size < 0 || size > 67108864) throw RangeError('invalid size');
-      await resizeChunks(name, lookup(name), size, 0, Buffer.alloc(0));
+      const old=lookup(name);
+      requireIdentity(old,expectedId);
+      if (old.size!==size) await resizeChunks(name, old, size, 0, Buffer.alloc(0));
     }),
-    rename: (name,to,{noReplace=false}={}) => serial(async () => {
+    rename: (name,to,{noReplace=false,expectedId}={}) => serial(async () => {
       if (typeof noReplace !== 'boolean') throw fsError('EINVAL','invalid rename option');
       valid(name); valid(to);
       if (!exists(name)) throw fsError('ENOENT','path not found');
+      requireIdentity(dirs.get(name)||names.get(name),expectedId);
       if (name === to) return;
       requireParent(to);
       if (noReplace && exists(to)) throw fsError('EEXIST','destination already exists');
@@ -288,8 +301,8 @@ export async function openNamespace(path, chunks) {
         await commit({kind:'rename',name,to});
       }
     }),
-    delete: name => serial(async () => {
-      lookup(name); await commit({kind:'delete',name});
+    delete: (name,{expectedId}={}) => serial(async () => {
+      requireIdentity(lookup(name),expectedId); await commit({kind:'delete',name});
     }),
     async close() { closed = true; await tail; await wal.close(); }
   };

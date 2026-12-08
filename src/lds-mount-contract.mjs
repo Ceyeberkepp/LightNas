@@ -1,6 +1,9 @@
-// Experimental read-only filesystem bridge for an exclusively owned LDS namespace.
+// Experimental filesystem protocol for an exclusively owned LDS namespace.
 // No kernel mount or production storage claim. The transport must enforce peer access.
 const MAX_READ = 1024 * 1024;
+export const LDS_MAX_WRITE = 128 * 1024;
+const MAX_FILE = 64 * 1024 * 1024;
+const mutations = new Set(['create','mkdir','write','truncate','unlink','rmdir','rename']);
 const fail = (code,message) => Object.assign(new Error(message),{code});
 // Reject lone UTF-16 surrogates: UTF-8 encoding would alias them to U+FFFD.
 const validUnicode = value => Buffer.from(value, 'utf8').toString('utf8') === value;
@@ -11,7 +14,8 @@ const pathOf = value => {
     throw fail('EINVAL','Invalid LDS path');
   return value;
 };
-export function createLdsMountContract(namespace,{snapshot=null}={}) {
+export function createLdsMountContract(namespace,{snapshot=null,writable=false}={}) {
+  if (typeof writable !== 'boolean' || (writable && snapshot !== null)) throw fail('EINVAL','snapshots cannot be writable');
   if (!namespace || typeof namespace.stat !== 'function') throw new TypeError('LDS namespace required');
   const stat = path => snapshot === null ? namespace.stat(path) : namespace.snapshotStat(snapshot,path);
   const list = path => snapshot === null ? namespace.readdir(path) : namespace.snapshotReaddir(snapshot,path);
@@ -22,8 +26,46 @@ export function createLdsMountContract(namespace,{snapshot=null}={}) {
     busy=true;
     try {
       if (!request || typeof request !== 'object' || Array.isArray(request)) throw fail('EINVAL','Invalid request');
-      if (!['getattr','readdir','read'].includes(request.op)) throw fail('EROFS','Experimental LDS mount is read-only');
+      const mutation=mutations.has(request.op);
+      if (!['getattr','readdir','read'].includes(request.op) && !(writable && mutation))
+        throw fail(writable?'EINVAL':'EROFS','Unsupported filesystem operation');
+
       const path=pathOf(request.path);
+      if (mutation) {
+        if (path === '/') throw fail('EBUSY','cannot mutate root');
+        if (request.op==='create' || request.op==='mkdir') {
+          const entry=await namespace[request.op](path);
+          return {id:entry.id,type:request.op==='mkdir'?'directory':'file',size:0};
+        }
+        const expectedId=request.id;
+        if (typeof expectedId!=='string'||!expectedId||expectedId.length>128) throw fail('EINVAL','inode identity required');
+        const options={expectedId};
+        if (request.op==='write') {
+          const {offset,data}=request;
+          if (!Number.isSafeInteger(offset)||offset<0||offset>MAX_FILE||
+              typeof data!=='string'||data.length>Math.ceil(LDS_MAX_WRITE/3)*4)
+            throw fail('EINVAL','invalid write');
+          const bytes=Buffer.from(data,'base64');
+          if (bytes.length>LDS_MAX_WRITE||bytes.toString('base64')!==data||bytes.length>MAX_FILE-offset)
+            throw fail('EINVAL','invalid write');
+          await namespace.writeRange(path,offset,bytes,options);
+          return {length:bytes.length};
+        }
+        if (request.op==='truncate') {
+          if (!Number.isSafeInteger(request.size)||request.size<0||request.size>MAX_FILE)
+            throw fail('EINVAL','invalid size');
+          await namespace.truncate(path,request.size,options);
+        } else if (request.op==='rename') {
+          const to=pathOf(request.to);
+          if(to==='/') throw fail('EBUSY','cannot replace root');
+          // Only no-replace is supported: do not risk overwriting an open file.
+          if(request.noReplace!==true) throw fail('EINVAL','no-replace rename required');
+          await namespace.rename(path,to,{...options,noReplace:true});
+        } else {
+          await namespace[request.op==='unlink'?'delete':'rmdir'](path,options);
+        }
+        return {committed:true};
+      }
       if (request.op==='getattr') {
         const entry=await stat(path);
         if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id ||
@@ -31,7 +73,7 @@ export function createLdsMountContract(namespace,{snapshot=null}={}) {
             (entry.type !== 'directory' && (!Number.isSafeInteger(entry.size) || entry.size < 0)))
           throw fail('EIO','Invalid LDS inode response');
         const directory=entry.type==='directory';
-        return {type:directory?'directory':'file',id:entry.id,size:directory?0:entry.size,mode:directory?0o40500:0o100400};
+        return {type:directory?'directory':'file',id:entry.id,size:directory?0:entry.size,mode:directory?(writable?0o40700:0o40500):(writable?0o100600:0o100400)};
       }
       if (request.op==='readdir') {
         const offset=request.offset??0,limit=request.limit??256;

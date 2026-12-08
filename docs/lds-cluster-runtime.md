@@ -44,3 +44,24 @@ verified replicas; corrupt copies are not overwritten. Mutable namespace
 metadata still lives on a single owner: this is **not** metadata HA, a fully
 writable FUSE filesystem, or production-qualified storage. A backup of the
 metadata WAL is essential; do not store irreplaceable data in this runtime.
+
+
+## Experimental writable local filesystem protocol
+
+For disposable development data only, an explicitly opted-in owner can run:
+```sh
+bash scripts/lds-cluster.sh /absolute/private/namespace live-serve /absolute/private/namespace/mount.sock
+```
+This holds the same exclusive state lock as snapshot-serve. It exposes a private
+newline-delimited JSON protocol, not a writable FUSE mount. The existing native
+Rust client rejects this service. The read-only snapshot service is unchanged.
+
+Supported mutations: exclusive create/mkdir, byte-range write (canonical base64,
+128 KiB per request), truncate (64 MiB maximum file), unlink, empty rmdir and
+no-replace rename. Existing-object mutations require the inode id from getattr or
+create; the WAL serializer checks that id atomically so a stale request cannot
+change a replacement file. Rename requires noReplace:true. Writes return success
+only after chunk quorum and WAL publication; a failed response from a disconnected
+client is not proof that the operation did not commit. Read and inspect the
+namespace before retrying an uncertain operation. This is not POSIX open-handle
+semantics, a production filesystem, or replicated metadata HA.

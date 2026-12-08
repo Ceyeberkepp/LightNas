@@ -99,6 +99,24 @@ test('configured LDS cluster writes durable quorum, preserves old snapshots and 
   await run('put',['/share/test'],'blocked by mount owner',false);
   await stop(mount);
   assert.equal(await run('get',['/share/test']),'updated');
+  const live=launch(dirs[3],'live-serve',[socket]);servers.push(live);await live.ready();
+  assert.deepEqual((await rpc({op:'info'})).result,{version:1,readOnly:false,snapshot:null});
+  const created=await rpc({op:'create',path:'/share/live'});
+  assert.equal(created.ok,true);
+  const id=created.result.id;
+  const payload=Buffer.alloc(128*1024,65);
+  assert.deepEqual(await rpc({op:'write',path:'/share/live',id,offset:0,data:payload.toString('base64')}),{ok:true,result:{length:payload.length}});
+  await stop(servers[1]);
+  assert.equal((await rpc({op:'write',path:'/share/live',id,offset:0,data:'Qg=='})).error,'EIO');
+  assert.equal(Buffer.from((await rpc({op:'read',path:'/share/live',offset:0,length:1})).result.data,'base64').toString(),'A');
+  await run('put',['/share/live'],'blocked by owner',false);
+  if(process.env.LDS_MOUNT_BINARY){
+   const probe=spawn(process.env.LDS_MOUNT_BINARY,[socket,'--probe'],{stdio:'ignore'});
+   assert.notEqual((await once(probe,'exit'))[0],0,'read-only native client must reject writable service');
+  }
+  await stop(live);
+  assert.equal((await run('get',['/share/live'])),payload.toString());
+  assert.equal(await run('snapshot-get',['before','/share/test']),'original');
   await config(3,{mode:'namespace',peers:peers.map(p=>({...p,domain:p.domain+'-changed'}))});
   await run('get',['/share/test'],undefined,false);
  }finally{await Promise.all(servers.map(stop));await rm(root,{recursive:true,force:true});}
