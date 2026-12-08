@@ -409,6 +409,7 @@ function applyApplianceBranding(appliance = state.overview?.appliance) {
 }
 
 async function showConsole() {
+  resetSupportStatus();
   $('#boot').classList.add('hidden');
   $('#auth').classList.add('hidden');
   $('#console').classList.remove('hidden');
@@ -2543,6 +2544,69 @@ function settingsView() {
       </section>` : ''}
     </section>`;
 }
+let supportStatus=null, supportStatusPending=false, supportSession=0, supportCheckedAt=0;
+function resetSupportStatus(){
+  supportSession++;supportStatus=null;supportStatusPending=false;supportCheckedAt=0;
+}
+function supportPermission(){
+  return canView('admin') && settingsPermission('settings.software.manage');
+}
+async function loadSupportStatus(force=false){
+  if(!supportPermission()||supportStatusPending||(!force&&Date.now()-supportCheckedAt<60000))return;
+  const session=supportSession;
+  supportStatusPending=true;
+  const previous=Boolean(supportStatus?.available);
+  try {
+    const result=await request('/api/support/status');
+    if(session!==supportSession)return;
+    supportStatus=result;
+  } catch {
+    if(session!==supportSession)return;
+    supportStatus=null;
+  } finally {
+    if(session===supportSession){
+      supportStatusPending=false;
+      supportCheckedAt=Date.now();
+      if(state.view==='admin'&&previous!==Boolean(supportStatus?.available))render('admin');
+    }
+  }
+}
+function supportPanel(){
+  const guides=supportStatus?.guides||[];
+  return `<section class="admin-center-panel">
+    <div class="admin-center-panel-head"><div><h2>Support</h2><p>Paid LightNAS support · Connect with the LightNAS Control Center.</p></div></div>
+    <div class="admin-center-section"><h3>Create a support ticket</h3>
+      ${supportStatus?.configured?'':'<p class="module-note">Control Center ticket service is not configured. Contact your administrator.</p>'}
+      <form data-support-ticket class="settings-form">
+        <label>Subject<input required name="subject" maxlength="200" placeholder="Brief description of the issue"></label>
+        <label>Severity<select name="severity"><option value="3">3 — General question</option><option value="5">5 — Function degraded</option><option value="7">7 — Major service disruption</option><option value="10">10 — Critical outage</option></select></label>
+        <label>Description<textarea name="description" required maxlength="10000" rows="5" placeholder="What happened, when, and what you expected"></textarea></label>
+        <p class="module-note">Your description is sent to LightNAS Support. Do not include passwords, API keys, license keys, private data or unredacted logs.</p>
+        <label><input type="checkbox" name="allowAi"> Allow AI troubleshooting for this ticket (optional)</label>
+        <button class="primary" type="submit" ${supportStatus?.configured?'':'disabled'}>Create ticket</button>
+        <div data-support-result role="status"></div>
+      </form>
+    </div>
+    <div class="admin-center-section"><h3>Recent tickets</h3>
+      <button class="secondary" type="button" data-support-refresh>Refresh tickets</button>
+      <div data-support-tickets aria-live="polite">Loading tickets…</div>
+    </div>
+    <div class="admin-center-section"><h3>Common issues · Quick fixes</h3>
+      ${guides.map(g=>adminCenterRow(g.title,g.description,`<button class="secondary" type="button" data-support-guide="${escapeHtml(g.id)}">Open guide</button>`)).join('')}
+      <pre data-support-guide-content hidden style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:440px;overflow:auto"></pre>
+    </div>
+  </section>`;
+}
+async function refreshSupportTickets(target){
+  if(!target)return;
+  target.textContent='Loading tickets…';
+  try{
+    const result=await request('/api/support/tickets');
+    if(!target.isConnected)return;
+    target.innerHTML=result.tickets.length?result.tickets.map(t=>adminCenterRow(t.subject,
+      `Severity ${t.severity} · ${t.status.replaceAll('_',' ')} · ${t.id}`)).join(''):'<p>No support tickets yet.</p>';
+  }catch(error){target.textContent=error.message;}
+}
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
   ['users', 'Users & groups'],
@@ -2552,10 +2616,12 @@ const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['analytics', 'Analytics'],
   ['capabilities', 'Capabilities'],
   ['integrations', 'Integrations'],
-  ['migration', 'Migration Center']
+  ['migration', 'Migration Center'],
+  ['support', 'Support']
 ]);
 
 function adminCenterSectionAllowed(id) {
+  if(id==='support')return supportPermission()&&supportStatus?.available===true&&Date.parse(supportStatus.expiresAt)>Date.now();
   if (state.overview?.appliance?.role === 'administrator') return true;
   const view = ({ users:'users', permissions:'permissions', smtp:'smtp', settings:'settings', analytics:'analytics', capabilities:'capabilities', integrations:'integrations', migration:'integrations' })[id];
   return id === 'general' || Boolean(view && canView(view));
@@ -2649,6 +2715,7 @@ function adminView() {
   if (section === 'analytics') panel = adminEmbeddedView(analyticsView());
   if (section === 'capabilities') panel = adminEmbeddedView(capabilitiesView());
   if (section === 'integrations') panel = adminEmbeddedView(integrationsView());
+  if (section === 'support') panel = supportPanel();
   if (section === 'migration') panel = '<section class="panel"><h2>Migration Center</h2><p>Transfer from Proxmox, VMware, TrueNAS or Red Hat using guided discovery and compatibility checks.</p><button class="primary" type="button" data-open-migration-wizard>Open transfer wizard</button></section>';
 
   return `<section class="ln-page-hero ln-admin-hero"><div class="ln-page-identity"><span class="eyebrow">SYSTEM MANAGEMENT</span><h1>Admin Center</h1><p>People, access, settings, security, and system services.</p></div><span class="ln-hero-section">${escapeHtml(ADMIN_CENTER_SECTIONS.find(([id]) => id === section)?.[1] || 'General')}</span></section>
@@ -3057,6 +3124,8 @@ function render(view) {
   content.focus({ preventScroll: true });
   applyWorkspaceMode();
   bindViewActions();
+  if(state.view==='admin')loadSupportStatus();
+  if(state.view==='admin'&&state.adminSection==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
   if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
   content.querySelectorAll('.ln-workspace-nav [aria-current="page"], .admin-center-nav-item.active').forEach(currentSection => {
     const nav = currentSection.parentElement;
@@ -3118,6 +3187,30 @@ function openMigrationWizardWindow() {
   dialog.showModal();
 }
 function bindViewActions() {
+  const supportForm=$('[data-support-ticket]', $('#content'));
+  supportForm?.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const button=supportForm.querySelector('button[type=submit]');
+    const result=supportForm.querySelector('[data-support-result]');
+    button.disabled=true;result.textContent='Submitting…';
+    try {
+      const ticket=await request('/api/support/tickets',{method:'POST',body:JSON.stringify({
+        subject:supportForm.elements.subject.value,description:supportForm.elements.description.value,
+        severity:Number(supportForm.elements.severity.value),allowAi:supportForm.elements.allowAi.checked})});
+      supportForm.reset();result.textContent='Ticket created: '+ticket.id;
+      refreshSupportTickets($('[data-support-tickets]', $('#content')));
+    }catch(error){result.textContent=error.message;}
+    finally{button.disabled=false;}
+  });
+  $('[data-support-refresh]', $('#content'))?.addEventListener('click',()=>refreshSupportTickets($('[data-support-tickets]', $('#content'))));
+  $$('[data-support-guide]', $('#content')).forEach(button=>button.addEventListener('click',async()=>{
+    const target=$('[data-support-guide-content]', $('#content'));
+    target.hidden=false;target.textContent='Loading guide…';
+    try{const guide=await request('/api/support/guides/'+encodeURIComponent(button.dataset.supportGuide));target.textContent=guide.content;}
+    catch(error){target.textContent=error.message;}
+    target.scrollIntoView({block:'nearest'});
+  }));
+
   document.querySelectorAll('#content [data-open-migration-wizard]').forEach(button => button.addEventListener('click', openMigrationWizardWindow));
   document.querySelectorAll('#content [data-admin-section]').forEach(button => button.addEventListener('click', () => {
     const next = button.dataset.adminSection;
@@ -3164,7 +3257,9 @@ function bindViewActions() {
     try {
       state.license = await request('/api/license/verify', { method:'POST', body:JSON.stringify({ licenseKey:form.elements.licenseKey.value }) });
       form.reset();
-      render('settings');
+      resetSupportStatus();
+      await loadSupportStatus(true);
+      render(state.view);
       toast(`LightNAS ${state.license.edition} edition verified.`);
     } catch (problem) { error.textContent = problem.message; }
   });
@@ -4209,6 +4304,7 @@ $('#logout').addEventListener('click', async () => {
   const key = mobileFilesCacheKey();
   if (key) sessionStorage.removeItem(key);
   await request('/api/logout', { method: 'POST' });
+  resetSupportStatus();
   state.files = null;
   setLoginMethods([]);
   showAuth('login');

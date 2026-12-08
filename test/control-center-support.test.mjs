@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {mkdtemp,writeFile,rm,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {supportEndpoint,supportTickets,supportGuide,SUPPORT_GUIDES} from '../src/control-center-support.mjs';
+
+test('support uses the exact configured HTTPS manager, never redirects or forwards arbitrary fields',async()=>{
+ const endpoint=supportEndpoint('https://manager.example:8443/api/v1/license/verify');
+ assert.equal(endpoint,'https://manager.example:8443/api/v1/support/tickets');
+ for(const bad of ['http://manager.example/api/v1/license/verify','https://user:pass@manager.example/api/v1/license/verify','https://manager.example/verify','https://manager.example/api/v1/license/verify?x=1'])
+  assert.equal(supportEndpoint(bad),null);
+ const id='f867c844-0730-4baf-bf0c-5baf2c82dd2e';
+ const options={instanceId:'test',endpoint,authorize:async ({instanceId})=>{assert.equal(instanceId,'test');return 'signed.payload';},
+  fetchImpl:async (url,init)=>{
+   assert.equal(url,endpoint);assert.equal(init.redirect,'error');assert.equal(init.headers.Authorization,'Bearer signed.payload');
+   assert.deepEqual(JSON.parse(init.body),{subject:'Storage',description:'Drive not visible',severity:5,allowAi:false});
+   return Response.json({id});
+  }};
+ assert.deepEqual(await supportTickets({...options,input:{subject:' Storage ',description:'Drive not visible',severity:5,extra:'secret'}}),{id});
+ await assert.rejects(supportTickets({...options,input:{subject:'x',description:'y',severity:11}}),{status:400});
+ await assert.rejects(supportTickets({...options,authorize:async()=>{throw Object.assign(Error('expired'),{status:403});}}),{status:403});
+ await assert.rejects(supportTickets({...options,fetchImpl:async()=>Response.json({error:'private detail'},{status:403})}),{status:403});
+ const result=await supportTickets({...options,fetchImpl:async()=>Response.json([{id,subject:'Storage',description:'private description',reported_severity:5,status:'pending_review',created_at:'2026-01-01'}])});
+ assert.deepEqual(result,{tickets:[{id,subject:'Storage',severity:5,status:'pending_review',createdAt:'2026-01-01'}]});
+});
+test('all common issue links point to bundled guides and path traversal is rejected',async()=>{
+ for(const guide of SUPPORT_GUIDES)assert.match((await supportGuide(guide.id)).content,/^# KB-/);
+ await assert.rejects(supportGuide('../../etc/passwd'),{status:404});
+});
+test('only verified unexpired paid receipts with explicit support grant a server-side credential',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'support-receipt-'));
+ const receiptFile=join(dir,'receipt.json');
+ const keys=generateKeyPairSync('ed25519');
+ const env={LIGHTNAS_LICENSE_RECEIPT:receiptFile,LIGHTNAS_LICENSE_PUBLIC_KEY_PEM:keys.publicKey.export({type:'spki',format:'pem'}),LIGHTNAS_LICENSE_SERVER_URL:'https://manager.example/api/v1/license/verify'};
+ const old=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
+ Object.assign(process.env,env);
+ try{
+  const module=await import('../src/license.mjs?support-test');
+  const set=async(overrides={})=>{
+   const bytes=Buffer.from(JSON.stringify({instanceId:'a',edition:'enterprise',expiresAt:new Date(Date.now()+60000).toISOString(),features:{support:true},...overrides}));
+   const receipt={payload:bytes.toString('base64url'),signature:sign(null,bytes,keys.privateKey).toString('base64url')};
+   await writeFile(receiptFile,JSON.stringify(receipt));return receipt;
+  };
+  const valid=await set();
+  assert.equal(await module.supportAuthorization({instanceId:'a'}),valid.payload+'.'+valid.signature);
+  const status=await module.licenseStatus({instanceId:'a',version:'0.12.0'});
+  assert.equal(status.supportAvailable,true);assert.equal('signature' in status,false);
+  for(const overrides of [{edition:'community'},{features:{support:false}},{expiresAt:new Date(0).toISOString()},{instanceId:'b'},{expiresAt:null}]){
+   await set(overrides);await assert.rejects(module.supportAuthorization({instanceId:'a'}),{status:403});
+   assert.equal((await module.licenseStatus({instanceId:'a'})).supportAvailable,false);
+  }
+  await set();const receipt=JSON.parse(await readFile(receiptFile));receipt.signature='A'.repeat(86);await writeFile(receiptFile,JSON.stringify(receipt));
+  await assert.rejects(module.supportAuthorization({instanceId:'a'}),{status:403});
+ }finally{
+  for(const [k,v] of Object.entries(old))if(v===undefined)delete process.env[k];else process.env[k]=v;
+  await rm(dir,{recursive:true,force:true});
+ }
+});
