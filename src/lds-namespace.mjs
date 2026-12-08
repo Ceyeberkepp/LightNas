@@ -30,8 +30,9 @@ export async function openNamespace(path, chunks) {
   let tail = Promise.resolve(), closed = false, uncertain = false;
   const valid = name => {
     if (typeof name !== 'string' || !name.startsWith('/') || name === '/' ||
-        name.includes('\0') || name.split('/').slice(1).some(p => !p || p === '.' || p === '..'))
-      throw Error('invalid file path');
+        Buffer.from(name,'utf8').toString('utf8') !== name || Buffer.byteLength(name) > 4096 ||
+        name.includes('\0') || name.split('/').slice(1).some(p => !p || p === '.' || p === '..' || Buffer.byteLength(p) > 255))
+      throw fsError('EINVAL','invalid file path');
     return name;
   };
   function requireIdentity(entry,expectedId) {
