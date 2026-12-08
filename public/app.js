@@ -287,6 +287,7 @@ function featureEnabled(view, appliance = state.overview?.appliance) {
 
 function canView(view, appliance = state.overview?.appliance) {
   if (!appliance || !featureEnabled(view, appliance)) return false;
+  if (view === 'support') return supportAvailable(appliance);
   if (appliance.role === 'administrator') return true;
   if(view==='kubernetes')return false;
   if(view==='lds')return (appliance.permissions || []).some(permission => ['storage.view','nav.storage'].includes(permission));
@@ -417,6 +418,7 @@ async function showConsole() {
   window.LightNASOverview = state.overview;
   captureOverviewMetrics();
   const { appliance } = state.overview;
+  await loadSupportStatus(true);
   restoreMobileFilesCache(appliance.username);
   restoreCommunityCatalogCache(appliance.username);
   $('#mini-name').textContent = appliance.deviceNameVisible && appliance.deviceName ? appliance.deviceName : 'Online';
@@ -459,7 +461,10 @@ async function showConsole() {
   rememberStorageSignature();
   clearInterval(overviewTimer);
   overviewTimer = setInterval(async () => {
-    if (state.view !== 'home' || $('#console').classList.contains('hidden')) return;
+    if ($('#console').classList.contains('hidden')) return;
+    syncSupportNavigation();
+    void loadSupportStatus();
+    if (state.view !== 'home') return;
     try {
       state.overview = await request('/api/overview');
       window.LightNASOverview = state.overview;
@@ -2547,15 +2552,25 @@ function settingsView() {
 let supportStatus=null, supportStatusPending=false, supportSession=0, supportCheckedAt=0;
 function resetSupportStatus(){
   supportSession++;supportStatus=null;supportStatusPending=false;supportCheckedAt=0;
+  syncSupportNavigation();
 }
-function supportPermission(){
-  return canView('admin') && settingsPermission('settings.software.manage');
+function supportPermission(appliance=state.overview?.appliance){
+  if(!appliance||!canView('admin',appliance))return false;
+  return appliance.role==='administrator'||(appliance.permissions||[]).some(p=>['settings.software.manage','settings.manage'].includes(p));
+}
+function supportAvailable(appliance=state.overview?.appliance){
+  return supportPermission(appliance)&&supportStatus?.available===true&&Date.parse(supportStatus.expiresAt)>Date.now();
+}
+function syncSupportNavigation(){
+  const visible=supportAvailable();
+  const link=$('.sidebar-foot [data-view="support"]');
+  if(link)link.classList.toggle('hidden',!visible);
+  return visible;
 }
 async function loadSupportStatus(force=false){
   if(!supportPermission()||supportStatusPending||(!force&&Date.now()-supportCheckedAt<60000))return;
   const session=supportSession;
   supportStatusPending=true;
-  const previous=Boolean(supportStatus?.available);
   try {
     const result=await request('/api/support/status');
     if(session!==supportSession)return;
@@ -2567,14 +2582,17 @@ async function loadSupportStatus(force=false){
     if(session===supportSession){
       supportStatusPending=false;
       supportCheckedAt=Date.now();
-      if(state.view==='admin'&&previous!==Boolean(supportStatus?.available))render('admin');
+      if(!syncSupportNavigation()&&state.view==='support'&&!$('#console').classList.contains('hidden')){
+        location.hash='#admin';
+        render('admin');
+      }
     }
   }
 }
 function supportPanel(){
   const guides=supportStatus?.guides||[];
-  return `<section class="admin-center-panel">
-    <div class="admin-center-panel-head"><div><h2>Support</h2><p>Paid LightNAS support · Connect with the LightNAS Control Center.</p></div></div>
+  return `${pageHead('Support', 'LightNAS technical support and troubleshooting.') }<section class="admin-center-panel">
+    <div class="admin-center-panel-head"><div><h2>Support Center</h2><p>Paid LightNAS support · Connect with the LightNAS Control Center.</p></div></div>
     <div class="admin-center-section"><h3>Create a support ticket</h3>
       ${supportStatus?.configured?'':'<p class="module-note">Control Center ticket service is not configured. Contact your administrator.</p>'}
       <form data-support-ticket class="settings-form">
@@ -2616,12 +2634,10 @@ const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['analytics', 'Analytics'],
   ['capabilities', 'Capabilities'],
   ['integrations', 'Integrations'],
-  ['migration', 'Migration Center'],
-  ['support', 'Support']
+  ['migration', 'Migration Center']
 ]);
 
 function adminCenterSectionAllowed(id) {
-  if(id==='support')return supportPermission()&&supportStatus?.available===true&&Date.parse(supportStatus.expiresAt)>Date.now();
   if (state.overview?.appliance?.role === 'administrator') return true;
   const view = ({ users:'users', permissions:'permissions', smtp:'smtp', settings:'settings', analytics:'analytics', capabilities:'capabilities', integrations:'integrations', migration:'integrations' })[id];
   return id === 'general' || Boolean(view && canView(view));
@@ -2715,7 +2731,6 @@ function adminView() {
   if (section === 'analytics') panel = adminEmbeddedView(analyticsView());
   if (section === 'capabilities') panel = adminEmbeddedView(capabilitiesView());
   if (section === 'integrations') panel = adminEmbeddedView(integrationsView());
-  if (section === 'support') panel = supportPanel();
   if (section === 'migration') panel = '<section class="panel"><h2>Migration Center</h2><p>Transfer from Proxmox, VMware, TrueNAS or Red Hat using guided discovery and compatibility checks.</p><button class="primary" type="button" data-open-migration-wizard>Open transfer wizard</button></section>';
 
   return `<section class="ln-page-hero ln-admin-hero"><div class="ln-page-identity"><span class="eyebrow">SYSTEM MANAGEMENT</span><h1>Admin Center</h1><p>People, access, settings, security, and system services.</p></div><span class="ln-hero-section">${escapeHtml(ADMIN_CENTER_SECTIONS.find(([id]) => id === section)?.[1] || 'General')}</span></section>
@@ -3102,10 +3117,10 @@ async function loadLogs() {
 function render(view) {
   if (view === 'media') view = 'files';
   if (view === 'monitoring') view = 'home';
-  state.view = ['home', 'hypervisor', 'storage', 'pools', 'lds', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes'].includes(view) ? view : 'home';
+  state.view = ['home', 'hypervisor', 'storage', 'pools', 'lds', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes', 'support'].includes(view) ? view : 'home';
   if (!canView(state.view)) state.view = canView('home') ? 'home' : 'files';
   const content = $('#content');
-  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'pools' ? poolsView() : state.view === 'lds' ? ldsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
+  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'pools' ? poolsView() : state.view === 'lds' ? ldsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'support' ? supportPanel() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
   if (window.LIGHTNAS_PRODUCT_MODE === 'hypervisor' && !['home','hypervisor'].includes(state.view)) {
     rendered = hypervisorSubViewShell(rendered, state.view);
   }
@@ -3124,8 +3139,9 @@ function render(view) {
   content.focus({ preventScroll: true });
   applyWorkspaceMode();
   bindViewActions();
-  if(state.view==='admin')loadSupportStatus();
-  if(state.view==='admin'&&state.adminSection==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
+  syncSupportNavigation();
+  void loadSupportStatus();
+  if(state.view==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
   if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
   content.querySelectorAll('.ln-workspace-nav [aria-current="page"], .admin-center-nav-item.active').forEach(currentSection => {
     const nav = currentSection.parentElement;
