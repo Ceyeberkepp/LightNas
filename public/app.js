@@ -2415,6 +2415,7 @@ async function loadSoftwareAndLicense(check = false) {
     request(`/api/software${check ? '?check=1' : ''}`),
     request('/api/license')
   ]);
+  state.softwareLoadedAt = Date.now();
   state.software = software.status === 'fulfilled' ? software.value : {
     version: 'Unavailable', updateAvailable: false, updateEnabled: false,
     checkStatus: 'error', message: software.reason?.message || 'Could not read software status.'
@@ -2519,12 +2520,13 @@ function settingsView() {
       </form>` : ''}
 
       ${canSoftware ? `<section class="panel software-card settings-collapsible ${settingsSectionCollapsed('software') ? 'collapsed' : ''}" data-settings-section="software">
-        <div class="settings-card-head"><div><span class="eyebrow">SOFTWARE UPDATES & LICENSING</span><h2>LightNAS software updates and licensing</h2><p class="muted">NAS-only release status and Community, Premium or Enterprise licensing. Updates require a configured signed release repository.</p></div>${settingsCollapseButton('software','LightNAS version and updates')}</div>
+        <div class="settings-card-head"><div><span class="eyebrow">SOFTWARE UPDATES & LICENSING</span><h2>LightNAS software updates and licensing</h2><p class="muted">NAS-only release status and Community, Premium or Enterprise licensing. Checks for signed releases every 15 minutes when connected to the update repository. Installation is separate.</p></div>${settingsCollapseButton('software','LightNAS version and updates')}</div>
         <div class="settings-section-body" ${settingsSectionCollapsed('software') ? 'hidden' : ''}>
         <div class="manager-summary software-summary">
           <div><span>Version</span><b>${escapeHtml(state.software?.version || 'Loading…')}</b></div>
           <div><span>Channel</span><b>${escapeHtml(state.software?.channel || 'stable')}</b></div>
-          <div><span>Update</span><b>${state.software?.checkStatus === 'not_configured' ? 'Repository not configured' : state.software?.checkStatus === 'error' ? 'Unavailable' : state.software?.updateAvailable ? 'Available' : state.software ? 'No update available' : 'Loading…'}</b></div>
+          <div><span>Update</span><b>${state.software?.checkStatus === 'not_configured' ? 'Repository not configured' : state.software?.checkStatus === 'error' ? 'Unavailable' : state.software?.checkStatus === 'pending' ? 'Waiting for verification' : state.software?.updateAvailable ? 'Available' : state.software ? 'No update available' : 'Loading…'}</b></div>
+          <div><span>Last update check</span><b>${escapeHtml(state.software?.checkedAt ? new Date(state.software.checkedAt).toLocaleString() : 'Not checked yet')}</b></div>
           <div><span>Edition</span><b>${escapeHtml(state.license?.edition === 'community' ? 'Community' : (state.license?.edition || 'Community'))}</b></div>
           <div><span>License verification</span><b>${state.license?.statusError ? 'Unavailable' : state.license?.verified ? 'Verified' : state.license?.serverConfigured ? 'Not activated' : 'Server not configured'}</b></div>
           <div><span>Instance ID</span><b class="mono">${escapeHtml(state.license?.instanceId || '—')}</b></div>
@@ -3086,7 +3088,7 @@ function render(view) {
       queueMicrotask(() => loadCommunityCatalog(false).catch(() => null));
     }
   }
-  if ((state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings')) && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license)) loadSoftwareAndLicense();
+  if ((state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings')) && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license || Date.now() - (state.softwareLoadedAt || 0) >= 60000)) loadSoftwareAndLicense();
 
   if (state.view === 'containers') {
     const needContainers = !state.runtimes?.containers && !state.containerError;
@@ -3164,8 +3166,10 @@ function bindViewActions() {
     try {
       state.license = await request('/api/license/verify', { method:'POST', body:JSON.stringify({ licenseKey:form.elements.licenseKey.value }) });
       form.reset();
+      const activatedEdition = state.license.edition;
+      state.software = null;
       render('settings');
-      toast(`LightNAS ${state.license.edition} edition verified.`);
+      toast(`LightNAS ${activatedEdition} edition verified.`);
     } catch (problem) { error.textContent = problem.message; }
   });
   $('[data-action="open-logs-modal"]', $('#content'))?.addEventListener('click', async () => { if (state.logs === null) { try { state.logs = (await request('/api/logs?limit=500')).logs || []; } catch (error) { toast(error.message); return; } } openLogsModal(); });

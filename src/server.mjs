@@ -66,6 +66,7 @@ import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
+import { createUpdateCheckCache, UPDATE_CHECK_INTERVAL_MS } from './update-check-cache.mjs';
 import {
   qrCodeDataUrl, challenge as mfaChallenge, relyingParty,
   verifyRegistration, verifyAssertion,
@@ -99,6 +100,18 @@ await store.load();
 if (store.state.config && !store.state.config.instanceId) {
   store.state.config.instanceId = randomUUID();
   await store.save();
+}
+const signedUpdateCache = createUpdateCheckCache({
+  check: checkSignedUpdates,
+  configured: () => Boolean(process.env.LIGHTNAS_UPDATE_MANIFEST_URL?.trim() && process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE?.trim()),
+});
+async function updateCheckContext(version = SOFTWARE_VERSION) {
+  const entitlement = await licenseStatus({ instanceId: store.state.config.instanceId, version });
+  return { currentVersion: version, edition: entitlement.edition, channel: 'stable' };
+}
+async function refreshSignedUpdates() {
+  if (!store.state.config || !process.env.LIGHTNAS_UPDATE_MANIFEST_URL?.trim() || !process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE?.trim()) return;
+  await signedUpdateCache.refresh(await updateCheckContext());
 }
 const runtimeCreateJobs=new RuntimeCreateJobs({
   create:(kind,input,progress)=>kind==='container'?createContainer(input,progress):createVm(input),
@@ -2459,18 +2472,19 @@ async function api(req, res, url) {
     const result = await verifyLicense({ licenseKey: input.licenseKey, instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION });
     store.addActivity('license', `LightNAS ${result.edition} license was verified.`, 'success');
     await store.save();
+    void refreshSignedUpdates().catch(() => {});
     return send(res, 200, result);
   }
 
   if (req.method === 'GET' && url.pathname === '/api/software') {
     if (!isAdmin && !permissions.includes('system.view') && !hasPermission(permissions, 'settings.software.view') && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software settings permission is required.' });
     const local = await localSoftwareStatus(false);
+    const context = await updateCheckContext(local.version);
     const status = url.searchParams.get('check') === '1'
-      ? await checkSignedUpdates({
-          currentVersion: local.version,
-          edition: (await licenseStatus({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION })).edition,
-        })
-      : {};
+      ? await signedUpdateCache.refresh(context)
+      : signedUpdateCache.status(context);
+    // A new setup or newly activated tier gets a check without blocking the UI.
+    if (status.checkStatus === 'pending') void signedUpdateCache.refresh(context).catch(() => {});
     return send(res, 200, { ...local, ...status });
   }
   if (req.method === 'POST' && url.pathname === '/api/software/update') {
@@ -3254,5 +3268,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     timer.unref?.();
     const runtimeTimer = setTimeout(() => getRuntimeInventoryCached(true).catch(() => null), 500);
     runtimeTimer.unref?.();
+    // Discovery only: never download or install an update automatically.
+    const poll = () => void refreshSignedUpdates().catch(() => {});
+    setTimeout(poll, 1000).unref();
+    setInterval(poll, UPDATE_CHECK_INTERVAL_MS).unref();
   });
 }
