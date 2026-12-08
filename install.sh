@@ -357,12 +357,17 @@ EOF
   chown root:lightnas /etc/lightnas/feature-gates.json
   chmod 0640 /etc/lightnas/feature-gates.json
 fi
+# Publisher defaults are provisioned only from the same reviewed release source.
+# A local operator may override them in license.env or a systemd drop-in.
+cc_profile="${LIGHTNAS_CONTROL_CENTER_PROFILE:-${INSTALL_DIRECTORY}/config/control-center.json}"
+cc_required=()
+[[ "${LIGHTNAS_REQUIRE_CONTROL_CENTER:-0}" != 1 && -z "${LIGHTNAS_CONTROL_CENTER_PROFILE:-}" ]] || cc_required+=(--required)
+python3 "${INSTALL_DIRECTORY}/scripts/provision-control-center.py" --profile "$cc_profile" "${cc_required[@]}"
 if [[ ! -e /etc/lightnas/license.env ]]; then
   cat >/etc/lightnas/license.env <<'EOF'
-# Future LightNAS Pro/Enterprise verification.
-# Set the HTTPS verification endpoint when your licensing/auth server is ready.
-LIGHTNAS_LICENSE_SERVER_URL=
-LIGHTNAS_LICENSE_PUBLIC_KEY_FILE=/etc/lightnas/license-public.pem
+# Optional local overrides of publisher Control Center defaults.
+# LIGHTNAS_LICENSE_SERVER_URL=https://your-manager/api/v1/license/verify
+# LIGHTNAS_LICENSE_PUBLIC_KEY_FILE=/etc/lightnas/license-public.pem
 EOF
   chown root:lightnas /etc/lightnas/license.env
   chmod 0640 /etc/lightnas/license.env
@@ -454,6 +459,7 @@ Requires=lightnas-network-recovery.service
 Type=simple
 User=root
 Group=root
+EnvironmentFile=-/etc/lightnas/control-center-defaults.env
 EnvironmentFile=-/etc/lightnas/runtime.env
 EnvironmentFile=-/etc/lightnas/license.env
 Environment=LIGHTNAS_HOST_SOCKET=/run/lightnas/host-agent.sock
@@ -630,6 +636,7 @@ Type=simple
 User=lightnas
 Group=lightnas
 WorkingDirectory=${INSTALL_DIRECTORY}
+EnvironmentFile=-/etc/lightnas/control-center-defaults.env
 EnvironmentFile=-/etc/lightnas/runtime.env
 EnvironmentFile=-/etc/lightnas/license.env
 EnvironmentFile=-/etc/lightnas/sms.env
