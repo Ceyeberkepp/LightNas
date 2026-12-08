@@ -23,6 +23,11 @@ test('explicit writable protocol commits durable quorum, preserves snapshots and
   ns=await openReplicatedNamespace(wal,nodes);
   let rpc=createLdsMountContract(ns,{writable:true});
   assert.throws(()=>createLdsMountContract(ns,{snapshot:'old',writable:true}),{code:'EINVAL'});
+  for (const invalid of ['/\ud800','/'+ 'é'.repeat(128),'/'+Array(17).fill('x'.repeat(250)).join('/')]) {
+   await assert.rejects(ns.create(invalid),{code:'EINVAL'});
+   await assert.rejects(ns.mkdir(invalid),{code:'EINVAL'});
+  }
+  assert.deepEqual(await ns.readdir('/'),[]);
   const dir=await rpc({op:'mkdir',path:'/data'});
   const file=await rpc({op:'create',path:'/data/file'});
   const write=(data,offset=0,id=file.id)=>rpc({op:'write',path:'/data/file',id,offset,data:Buffer.from(data).toString('base64')});
