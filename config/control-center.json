@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "origin": "https://veriserver.cyverax.com",
+  "licensePublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAF0fCEkgyAbBcK+RW+lSs2K9D21Jz2lS/cjuihBf/7Zo=\n-----END PUBLIC KEY-----\n",
+  "updatePublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAYzHNYf1mfq+K3D3dpS60Tj03E/55/FwEGVUxbMYj6pg=\n-----END PUBLIC KEY-----\n"
+}

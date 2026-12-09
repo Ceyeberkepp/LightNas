@@ -11,6 +11,8 @@ on:
       - '.github/workflows/build-iso.yml'
       - 'scripts/lightnas-guided-installer.py'
       - 'scripts/lightnas-native-install.sh'
+      - 'scripts/provision-control-center.py'
+      - 'test/test_control_center_provisioning.py'
       - 'test/iso-qemu-install.py'
       - 'scripts/lightnas-network-*.py'
       - 'scripts/lightnas-network-wizard.sh'
@@ -44,6 +46,7 @@ jobs:
           python3 -m py_compile scripts/lightnas-network-setup.py scripts/lightnas-network-gui.py scripts/lightnas-guided-installer.py scripts/lightnas-install-network.py
           python3 -m py_compile test/iso-qemu-install.py
           python3 -m unittest discover -s test -p 'test_iso_network_stage.py'
+          python3 -m unittest discover -s test -p 'test_control_center_provisioning.py'
           grep -q -- '--debian-installer false' iso/build.sh
           ! grep -q -- '--debian-installer-gui true' iso/build.sh
           test -s scripts/lightnas-native-install.sh
