@@ -303,6 +303,12 @@ export async function openNamespace(path, chunks) {
       if (dirs.has(name)) {
         if (to.startsWith(name+'/')) throw fsError('EINVAL','cannot move directory inside itself');
         if (exists(to)) throw fsError('EEXIST','directory move requires unused destination');
+        // Validate every descendant before publishing the WAL transaction.
+        for (const map of [dirs,names]) {
+          for (const key of map.keys()) {
+            if (key === name || key.startsWith(name+'/')) valid(to+key.slice(name.length));
+          }
+        }
         await commit({kind:'move-directory',name,to});
       } else {
         if (dirs.has(to)) throw fsError('EISDIR','destination is a directory');
