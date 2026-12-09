@@ -220,8 +220,10 @@ export async function openNamespace(path, chunks) {
     snapshotRead: (snapshot,name) => serial(() => {
       const s = getSnapshot(snapshot); return read(name,s.names,s.dirs);
     }),
-    snapshotReadRange: (snapshot,name,offset,length) => serial(() => {
-      const s = getSnapshot(snapshot); return readRange(name,offset,length,s.names,s.dirs);
+    snapshotReadRange: (snapshot,name,offset,length,{expectedId}={}) => serial(() => {
+      const s = getSnapshot(snapshot);
+      requireIdentity(lookup(name,s.names,s.dirs),expectedId);
+      return readRange(name,offset,length,s.names,s.dirs);
     }),
     referencedChunks: () => serial(() => {
       const ids = new Set();
