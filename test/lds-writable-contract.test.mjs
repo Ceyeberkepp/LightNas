@@ -68,6 +68,11 @@ test('explicit writable protocol commits durable quorum, preserves snapshots and
   await rpc({op:'unlink',path:'/data/dest',id:file.id});
   await rpc({op:'rmdir',path:'/data',id:dir.id});
   assert.deepEqual(await ns.readdir('/'),[]);
+  const newDir=await rpc({op:'mkdir',path:'/data'});
+  await rpc({op:'create',path:'/data/private'});
+  await assert.rejects(rpc({op:'readdir',path:'/data',id:dir.id}),{code:'ESTALE'});
+  await assert.rejects(rpc({op:'readdir',path:'/data'}),{code:'EINVAL'});
+  assert.deepEqual(await rpc({op:'readdir',path:'/data',id:newDir.id}),{entries:[{name:'private',type:'file'}],next:null});
  }finally{await ns?.close();await rm(root,{recursive:true,force:true});}
 });
 test('writable protocol rejects malformed and oversized requests before dispatch',async()=>{
