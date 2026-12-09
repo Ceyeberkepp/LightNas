@@ -185,10 +185,11 @@ export async function openNamespace(path, chunks) {
     }
     await commit({kind:'set',name,inode:{id:old.id,size,chunks:ids}});
   }
-  function listDirectory(name, fileMap = names, dirMap = dirs) {
+  function listDirectory(name, fileMap = names, dirMap = dirs, expectedId) {
     if (name !== '/') valid(name);
     if (fileMap.has(name)) throw fsError('ENOTDIR','path is a file');
     if (!dirMap.has(name)) throw fsError('ENOENT','directory not found');
+    requireIdentity(dirMap.get(name),expectedId);
     return [...dirMap.keys(),...fileMap.keys()].filter(p => p !== name && parent(p) === name)
       .sort().map(path => ({name:path.slice(path.lastIndexOf('/')+1),type:dirMap.has(path)?'directory':'file'}));
   }
@@ -239,7 +240,7 @@ export async function openNamespace(path, chunks) {
       await commit({kind:'mkdir',name,id});
       return {id,type:'directory'};
     }),
-    readdir: name => serial(() => listDirectory(name)),
+    readdir: (name,{expectedId}={}) => serial(() => listDirectory(name,names,dirs,expectedId)),
     rmdir: (name,{expectedId}={}) => serial(async () => {
       if (name === '/') throw fsError('EBUSY','cannot remove root');
       valid(name);
