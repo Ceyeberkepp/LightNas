@@ -19,7 +19,7 @@ export function createLdsMountContract(namespace,{snapshot=null,writable=false}=
   if (!namespace || typeof namespace.stat !== 'function') throw new TypeError('LDS namespace required');
   const stat = path => snapshot === null ? namespace.stat(path) : namespace.snapshotStat(snapshot,path);
   const list = path => snapshot === null ? namespace.readdir(path) : namespace.snapshotReaddir(snapshot,path);
-  const read = (path,offset,length,expectedId) => snapshot === null ? namespace.readRange(path,offset,length,{expectedId}) : namespace.snapshotReadRange(snapshot,path,offset,length);
+  const read = (path,offset,length,expectedId) => snapshot === null ? namespace.readRange(path,offset,length,{expectedId}) : namespace.snapshotReadRange(snapshot,path,offset,length,{expectedId});
   let busy=false;
   return async function dispatch(request) {
     if (busy) throw fail('EBUSY','LDS mount request already active');
@@ -99,8 +99,6 @@ export function createLdsMountContract(namespace,{snapshot=null,writable=false}=
       const expectedId=request.id;
       if ((writable || expectedId !== undefined) && (typeof expectedId !== 'string' || !expectedId || expectedId.length > 128))
         throw fail('EINVAL','inode identity required');
-      if (snapshot !== null && expectedId !== undefined && (await stat(path)).id !== expectedId)
-        throw fail('ESTALE','inode identity changed');
       const bytes=await read(path,offset,length,expectedId);
       if (!(bytes instanceof Uint8Array)||bytes.length>length) throw fail('EIO','Invalid LDS read response');
       return {data:Buffer.from(bytes).toString('base64'),length:bytes.length};
