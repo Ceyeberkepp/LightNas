@@ -65,6 +65,7 @@ import {
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
+import { createEnterpriseAgent } from './enterprise-agent.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
 import {
   qrCodeDataUrl, challenge as mfaChallenge, relyingParty,
@@ -94,6 +95,10 @@ const novncRoot = process.env.LIGHTNAS_NOVNC_ROOT || '/usr/share/novnc';
 const xtermRoot = join(root, 'node_modules', '@xterm', 'xterm');
 const xtermFitRoot = join(root, 'node_modules', '@xterm', 'addon-fit');
 const store = new JsonStore();
+const enterpriseAgent = createEnterpriseAgent({
+  getLicense: () => store.state.config?.instanceId ? licenseStatus({instanceId:store.state.config.instanceId,version:SOFTWARE_VERSION}) : Promise.resolve(null),
+  checkHealth: localApplianceHealth
+});
 const sessions = new Sessions();
 await store.load();
 if (store.state.config && !store.state.config.instanceId) {
@@ -2449,6 +2454,11 @@ async function api(req, res, url) {
     return send(res, 200, await featureGateState());
   }
 
+  if (req.method === 'GET' && url.pathname === '/api/enterprise-agent') {
+    if (!isAdmin && !hasPermission(permissions, 'settings.software.manage')) return send(res, 403, { error: 'Software management permission is required.' });
+    return send(res, 200, await enterpriseAgent.status());
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/license') {
     if (!isAdmin && !permissions.includes('system.view') && !hasPermission(permissions, 'settings.software.view') && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software settings permission is required.' });
     return send(res, 200, await licenseStatus({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION }));
@@ -2457,6 +2467,7 @@ async function api(req, res, url) {
     if (!isAdmin && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software management permission is required.' });
     const input = await bodyJson(req);
     const result = await verifyLicense({ licenseKey: input.licenseKey, instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION });
+    void enterpriseAgent.tick();
     store.addActivity('license', `LightNAS ${result.edition} license was verified.`, 'success');
     await store.save();
     return send(res, 200, result);
@@ -3235,6 +3246,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await recoverResumableImports();
   createServer({ tls }).listen(port, host, () => {
     console.log(`LightNAS is running at ${tls ? 'https' : 'http'}://${host}:${port}`);
+    void enterpriseAgent.tick();
+    const enterpriseTimer = setInterval(() => void enterpriseAgent.tick(), 60000);
+    enterpriseTimer.unref?.();
     // Prime the community App Store cache shortly after boot. Fresh installs
     // often reach the UI before WAN/DNS is fully ready, so retry quietly in
     // the background instead of making the operator press Refresh apps.
