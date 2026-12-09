@@ -108,7 +108,7 @@ test('configured LDS cluster writes durable quorum, preserves old snapshots and 
   assert.deepEqual(await rpc({op:'write',path:'/share/live',id,offset:0,data:payload.toString('base64')}),{ok:true,result:{length:payload.length}});
   await stop(servers[1]);
   assert.equal((await rpc({op:'write',path:'/share/live',id,offset:0,data:'Qg=='})).error,'EIO');
-  assert.equal(Buffer.from((await rpc({op:'read',path:'/share/live',offset:0,length:1})).result.data,'base64').toString(),'A');
+  assert.equal(Buffer.from((await rpc({op:'read',path:'/share/live',id,offset:0,length:1})).result.data,'base64').toString(),'A');
   await run('put',['/share/live'],'blocked by owner',false);
   if(process.env.LDS_MOUNT_BINARY){
    const probe=spawn(process.env.LDS_MOUNT_BINARY,[socket,'--probe'],{stdio:'ignore'});
