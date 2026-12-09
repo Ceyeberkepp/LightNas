@@ -18,7 +18,7 @@ export function createLdsMountContract(namespace,{snapshot=null,writable=false}=
   if (typeof writable !== 'boolean' || (writable && snapshot !== null)) throw fail('EINVAL','snapshots cannot be writable');
   if (!namespace || typeof namespace.stat !== 'function') throw new TypeError('LDS namespace required');
   const stat = path => snapshot === null ? namespace.stat(path) : namespace.snapshotStat(snapshot,path);
-  const list = path => snapshot === null ? namespace.readdir(path) : namespace.snapshotReaddir(snapshot,path);
+  const list = (path,expectedId) => snapshot === null ? namespace.readdir(path,{expectedId}) : namespace.snapshotReaddir(snapshot,path);
   const read = (path,offset,length,expectedId) => snapshot === null ? namespace.readRange(path,offset,length,{expectedId}) : namespace.snapshotReadRange(snapshot,path,offset,length,{expectedId});
   let busy=false;
   return async function dispatch(request) {
@@ -79,7 +79,10 @@ export function createLdsMountContract(namespace,{snapshot=null,writable=false}=
         const offset=request.offset??0,limit=request.limit??256;
         if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>256||offset>Number.MAX_SAFE_INTEGER-limit)
           throw fail('EINVAL','Invalid directory page');
-        const entries=await list(path);
+        const expectedId=request.id;
+        if (writable && (typeof expectedId !== 'string' || !expectedId || expectedId.length > 128))
+          throw fail('EINVAL','directory inode identity required');
+        const entries=await list(path,writable?expectedId:undefined);
         if (!Array.isArray(entries)) throw fail('EIO','Invalid LDS directory response');
         const page=entries.slice(offset,offset+limit);
         const names=new Set();
