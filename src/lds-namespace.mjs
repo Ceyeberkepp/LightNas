@@ -248,7 +248,12 @@ export async function openNamespace(path, chunks) {
       await commit({kind:'rmdir',name});
     }),
     read: name => serial(() => read(name)),
-    readRange: (name, offset, length) => serial(() => readRange(name, offset, length)),
+    readRange: (name, offset, length, {expectedId}={}) => serial(() => {
+      // Resolve and verify within the same serialized operation as the read.
+      // Never return a replacement file's bytes to a stale inode handle.
+      requireIdentity(lookup(name),expectedId);
+      return readRange(name, offset, length);
+    }),
     // Atomic exclusive create: check and publish under the same WAL serializer.
     // Unlike write(), this must never truncate an existing inode.
     create: name => serial(async () => {
