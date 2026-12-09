@@ -55,6 +55,10 @@ test('explicit writable protocol commits durable quorum, preserves snapshots and
   await assert.rejects(rpc({op:'truncate',path:'/data/file',id:file.id,size:4}),{code:'ESTALE'});
   await assert.rejects(rpc({op:'unlink',path:'/data/file',id:file.id}),{code:'ESTALE'});
   assert.notEqual(replacement.id,file.id);
+  await assert.rejects(rpc({op:'read',path:'/data/file',id:file.id,offset:0,length:8}),{code:'ESTALE'});
+  await assert.rejects(rpc({op:'read',path:'/data/file',offset:0,length:8}),{code:'EINVAL'});
+  assert.equal((await rpc({op:'read',path:'/data/file',id:replacement.id,offset:0,length:8})).length,0);
+  assert.equal(Buffer.from((await rpc({op:'read',path:'/data/dest',id:file.id,offset:0,length:8})).data,'base64').toString(),'orXXi');
   assert.equal((await ns.read('/data/file')).length,0);
   await ns.close();ns=await openReplicatedNamespace(wal,nodes);
   rpc=createLdsMountContract(ns,{writable:true});
