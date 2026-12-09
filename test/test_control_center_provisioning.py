@@ -56,6 +56,21 @@ class ProvisioningTest(unittest.TestCase):
         self.assertEqual((self.config / "control-center-defaults.env").read_text(), original)
         self.assertIn("192.168.0.105", manual.read_text())
 
+    def test_upgrade_untouched_legacy_defaults(self):
+        self.config.mkdir(parents=True)
+        manual = self.config / "license.env"
+        manual.write_text("# Future LightNAS Pro/Enterprise verification.\n"
+                          "# Set the HTTPS verification endpoint when your licensing/auth server is ready.\n"
+                          "LIGHTNAS_LICENSE_SERVER_URL=\n"
+                          "LIGHTNAS_LICENSE_PUBLIC_KEY_FILE=/etc/lightnas/license-public.pem\n")
+        manual.chmod(0o640)
+        self.assertEqual(self.run_profile().returncode, 0)
+        self.assertNotIn("LIGHTNAS_LICENSE_SERVER_URL=", manual.read_text())
+        self.assertEqual(manual.stat().st_mode & 0o777, 0o640)
+        migrated = manual.read_bytes()
+        self.assertEqual(self.run_profile().returncode, 0)
+        self.assertEqual(manual.read_bytes(), migrated)
+
     def test_missing_profile_is_allowed_only_for_development(self):
         self.assertEqual(self.run_profile(profile=False).returncode, 0)
         self.assertNotEqual(self.run_profile(profile=False, required=True).returncode, 0)
