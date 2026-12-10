@@ -65,6 +65,7 @@ import {
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
+import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
 import {
   qrCodeDataUrl, challenge as mfaChallenge, relyingParty,
@@ -2460,6 +2461,22 @@ async function api(req, res, url) {
     store.addActivity('license', `LightNAS ${result.edition} license was verified.`, 'success');
     await store.save();
     return send(res, 200, result);
+  }
+
+  if (url.pathname.startsWith('/api/support/')) {
+    if (context.apiToken || (!isAdmin && !hasPermission(permissions,'settings.software.manage') && !hasPermission(permissions,'settings.manage')))
+      return send(res,403,{error:'Support requires a signed-in software administrator.'});
+    const instanceId=store.state.config.instanceId;
+    const status=await licenseStatus({instanceId,version:SOFTWARE_VERSION});
+    if (req.method==='GET' && url.pathname==='/api/support/status')
+      return send(res,200,{available:status.supportAvailable,expiresAt:status.expiresAt,configured:Boolean(supportEndpoint()),guides:status.supportAvailable?SUPPORT_GUIDES:[]});
+    if (!status.supportAvailable) return send(res,403,{error:'A valid paid license with support is required.'});
+    if (req.method==='GET' && url.pathname.startsWith('/api/support/guides/'))
+      return send(res,200,await supportGuide(url.pathname.slice('/api/support/guides/'.length)));
+    if (url.pathname==='/api/support/tickets' && ['GET','POST'].includes(req.method))
+      return send(res,req.method==='POST'?201:200,await supportTickets({instanceId,
+        input:req.method==='POST'?await bodyJson(req):undefined}));
+    return send(res,404,{error:'Support endpoint not found.'});
   }
 
   if (req.method === 'GET' && url.pathname === '/api/software') {
