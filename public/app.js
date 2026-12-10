@@ -287,7 +287,7 @@ function featureEnabled(view, appliance = state.overview?.appliance) {
 
 function canView(view, appliance = state.overview?.appliance) {
   if (!appliance || !featureEnabled(view, appliance)) return false;
-  if (view === 'support') return supportAvailable(appliance);
+  if (view === 'support') return supportPermission(appliance);
   if (appliance.role === 'administrator') return true;
   if(view==='kubernetes')return false;
   if(view==='lds')return (appliance.permissions || []).some(permission => ['storage.view','nav.storage'].includes(permission));
@@ -2562,14 +2562,30 @@ function supportAvailable(appliance=state.overview?.appliance){
   return supportPermission(appliance)&&supportStatus?.available===true&&Date.parse(supportStatus.expiresAt)>Date.now();
 }
 function syncSupportNavigation(){
-  const visible=supportAvailable();
+  const visible=supportPermission();
+  const unlocked=supportAvailable();
   const link=$('.sidebar-foot [data-view="support"]');
-  if(link)link.classList.toggle('hidden',!visible);
-  return visible;
+  if(link){
+    link.classList.toggle('hidden',!visible);
+    link.dataset.locked=String(!unlocked);
+    link.title=unlocked?'Support':'Support — paid support plan or Enterprise required';
+    link.setAttribute('aria-label',link.title);
+    let lock=link.querySelector('[data-support-lock]');
+    if(!lock){
+      lock=document.createElement('small');
+      lock.dataset.supportLock='';
+      lock.textContent='🔒';
+      lock.setAttribute('aria-hidden','true');
+      link.append(lock);
+    }
+    lock.hidden=unlocked;
+  }
+  return unlocked;
 }
 async function loadSupportStatus(force=false){
   if(!supportPermission()||supportStatusPending||(!force&&Date.now()-supportCheckedAt<60000))return;
   const session=supportSession;
+  const wasAvailable=supportAvailable();
   supportStatusPending=true;
   try {
     const result=await request('/api/support/status');
@@ -2582,14 +2598,15 @@ async function loadSupportStatus(force=false){
     if(session===supportSession){
       supportStatusPending=false;
       supportCheckedAt=Date.now();
-      if(!syncSupportNavigation()&&state.view==='support'&&!$('#console').classList.contains('hidden')){
-        location.hash='#admin';
-        render('admin');
+      const available=syncSupportNavigation();
+      if(wasAvailable!==available&&state.view==='support'&&!$('#console').classList.contains('hidden')){
+        render(supportPermission()?'support':'admin');
       }
     }
   }
 }
 function supportPanel(){
+  if(!supportAvailable())return `${pageHead('Support','LightNAS technical support and troubleshooting.')}<section class="admin-center-panel"><div class="admin-center-section"><h3>🔒 Support Center</h3><p>Support is available with a purchased Community support plan or an Enterprise license. Your core NAS features remain available.</p><p>After purchasing a plan, verify your updated license under Software updates and licensing. Support access will unlock automatically when the signed entitlement is confirmed.</p><a class="secondary" href="#admin">Open Admin Center</a></div></section>`;
   const guides=supportStatus?.guides||[];
   return `${pageHead('Support', 'LightNAS technical support and troubleshooting.') }<section class="admin-center-panel">
     <div class="admin-center-panel-head"><div><h2>Support Center</h2><p>Paid LightNAS support · Connect with the LightNAS Control Center.</p></div></div>
