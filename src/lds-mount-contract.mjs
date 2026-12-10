@@ -2,8 +2,10 @@
 // No kernel mount or production storage claim. The transport must enforce peer access.
 const MAX_READ = 1024 * 1024;
 const fail = (code,message) => Object.assign(new Error(message),{code});
+// Reject lone UTF-16 surrogates: UTF-8 encoding would alias them to U+FFFD.
+const validUnicode = value => Buffer.from(value, 'utf8').toString('utf8') === value;
 const pathOf = value => {
-  if (typeof value !== 'string' || Buffer.byteLength(value)>4096 ||
+  if (typeof value !== 'string' || !validUnicode(value) || Buffer.byteLength(value)>4096 ||
       !value.startsWith('/') || value.includes('\0') ||
       (value !== '/' && value.slice(1).split('/').some(p=>!p || p==='.' || p==='..' || Buffer.byteLength(p)>255)))
     throw fail('EINVAL','Invalid LDS path');
@@ -24,18 +26,33 @@ export function createLdsMountContract(namespace,{snapshot=null}={}) {
       const path=pathOf(request.path);
       if (request.op==='getattr') {
         const entry=await stat(path);
+        if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id ||
+            (entry.type !== undefined && entry.type !== 'directory' && entry.type !== 'file') ||
+            (entry.type !== 'directory' && (!Number.isSafeInteger(entry.size) || entry.size < 0)))
+          throw fail('EIO','Invalid LDS inode response');
         const directory=entry.type==='directory';
         return {type:directory?'directory':'file',id:entry.id,size:directory?0:entry.size,mode:directory?0o40500:0o100400};
       }
       if (request.op==='readdir') {
-        const entries=await list(path);
         const offset=request.offset??0,limit=request.limit??256;
-        if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>256)
+        if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>256||offset>Number.MAX_SAFE_INTEGER-limit)
           throw fail('EINVAL','Invalid directory page');
-        return {entries:entries.slice(offset,offset+limit),next:offset+limit<entries.length?offset+limit:null};
+        const entries=await list(path);
+        if (!Array.isArray(entries)) throw fail('EIO','Invalid LDS directory response');
+        const page=entries.slice(offset,offset+limit);
+        const names=new Set();
+        for (const entry of entries) {
+          if (!entry || typeof entry.name !== 'string' || !entry.name ||
+              entry.name==='.' || entry.name==='..' || entry.name.includes('/') ||
+              entry.name.includes('\0') || !validUnicode(entry.name) || Buffer.byteLength(entry.name)>255 ||
+              !['file','directory'].includes(entry.type) || names.has(entry.name))
+            throw fail('EIO','Invalid LDS directory entry');
+          names.add(entry.name);
+        }
+        return {entries:page.map(({name,type})=>({name,type})),next:offset+limit<entries.length?offset+limit:null};
       }
       const {offset,length}=request;
-      if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(length)||length<0||length>MAX_READ)
+      if (!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(length)||length<0||length>MAX_READ||offset>Number.MAX_SAFE_INTEGER-length)
         throw fail('EINVAL','Invalid read range');
       const bytes=await read(path,offset,length);
       if (!(bytes instanceof Uint8Array)||bytes.length>length) throw fail('EIO','Invalid LDS read response');
