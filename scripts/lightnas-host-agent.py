@@ -32,6 +32,7 @@ from pathlib import Path
 # Fixed root-owned scripts directory also works for file-based test imports.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from network_checkpoint import NetworkCheckpoint
+import lds_mount_control
 
 SOCKET_PATH = Path(os.environ.get("LIGHTNAS_HOST_SOCKET", "/run/lightnas/host-agent.sock"))
 LOCAL_STORAGE_ROOT = Path(os.environ.get("LIGHTNAS_LOCAL_STORAGE_ROOT", "/var/lib/lightnas/storage/local")).resolve()
@@ -4199,6 +4200,10 @@ def dispatch(request: dict, progress=None) -> dict:
         return software_status(data)
     if action == "software-update":
         return software_update(data)
+    if action == "lds-mount-status":
+        return lds_mount_control.status()
+    if action == "lds-mount-change":
+        return lds_mount_control.change(data)
     raise ValueError("unsupported LightNAS host operation")
 
 

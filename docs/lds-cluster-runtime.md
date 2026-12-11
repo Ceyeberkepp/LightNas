@@ -102,3 +102,18 @@ A Proxmox LXC guest shares the host kernel. Installing `fuse3` inside the
 guest does not expose `/dev/fuse`: the Proxmox administrator must enable
 the container's FUSE feature or run the mount test in a VM. LightNAS does
 not grant its own guest permissions or modify LXC settings.
+
+## Appliance-managed test mount
+
+The amd64 one-click installer verifies and installs the prebuilt LDS client;
+it does not install Rust or run anything from the test archive. Keep the
+canonical private, initialized namespace path in `LIGHTNAS_LDS_STATE_DIR`
+in `/etc/lightnas/runtime.env` so the web service and mount unit use the same
+configuration. If an older lab sets that path in a web-only systemd override,
+move it to the shared runtime file before trying the mount controls.
+
+In **LDS > Writable mount (experimental)** an appliance administrator can
+start and stop one fixed owner-only mount at `/mnt/lightnas-lds-live/mount`.
+The private bridge socket remains in /run. The mount uses a path permitted by Ubuntu’s standard fusermount3 profile; no policy changes are required. It does not start automatically or alter snapshots.
+Close open files before unmounting. A busy mount is not forcibly detached.
+Keep irreplaceable data out of this experimental runtime.
