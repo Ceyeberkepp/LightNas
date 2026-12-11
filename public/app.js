@@ -330,6 +330,48 @@ function readableBrandText(preferred, background) {
   return colorContrast(dark, background) >= colorContrast(light, background) ? dark : light;
 }
 
+// Sample locally; no logo pixels are sent to any external color service.
+async function detectLogoPalette(file) {
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 8*1024*1024) return null;
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1,96/Math.max(bitmap.width,bitmap.height));
+    canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+    canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    if(!ctx)return null;
+    ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+    const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+    const buckets=new Map();
+    for(let i=0;i<pixels.length;i+=4){
+      const [r,g,b,a]=pixels.subarray(i,i+4);
+      if(a<160)continue;
+      const max=Math.max(r,g,b),min=Math.min(r,g,b);
+      if(max>245&&min>235)continue;
+      const key=[r>>5,g>>5,b>>5].join(',');
+      const entry=buckets.get(key)||{sum:[0,0,0],count:0,weight:0};
+      entry.sum[0]+=r;entry.sum[1]+=g;entry.sum[2]+=b;entry.count++;
+      entry.weight+=1+2*(max-min)/255;
+      buckets.set(key,entry);
+    }
+    const ranked=[...buckets.values()].sort((a,b)=>b.weight-a.weight);
+    if(!ranked.length)return null;
+    const rgb=ranked[0].sum.map(x=>Math.round(x/ranked[0].count));
+    const hex=rgb=> '#'+rgb.map(x=>Math.round(x).toString(16).padStart(2,'0')).join('');
+    const mix=(base,t)=>hex(rgb.map((x,i)=>base[i]*(1-t)+x*t));
+    const accent=hex(rgb);
+    const dark=document.documentElement.dataset.theme==='dark';
+    const base=dark?[18,21,25]:[255,255,255];
+    const sidebar=mix(base,dark?.16:.07),content=mix(base,dark?.06:.035),panel=mix(base,dark?.12:.02);
+    const text=dark?'#ffffff':'#000000';
+    return {accentColor:accent,primaryButtonColor:accent,loginButtonColor:accent,
+      performanceTabsActiveColor:accent,sidebarColor:sidebar,contentColor:content,
+      sidebarTextColor:text,contentTextColor:text,topbarColor:sidebar,panelColor:panel,
+      inputColor:panel,performanceTabsColor:panel,performanceTabsTextColor:text};
+  } finally {bitmap.close();}
+}
+
 function resolvedBranding(appliance) {
   if (!appliance.defaultBranding) return appliance;
   const dark = document.documentElement.dataset.theme === 'dark';
@@ -2495,6 +2537,7 @@ function settingsView() {
           <div class="general-logo-actions" data-picture-logo-actions>
             <label class="primary upload-button">Upload logo picture<input id="logo-upload" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
             ${appliance.customLogo ? '<button class="secondary" type="button" data-remove-logo>Restore LightNAS logo</button>' : ''}
+            <label><input type="checkbox" id="logo-auto-palette" checked> Automatically match application colors to logo</label>
           </div>
         </div>
         <div class="form-error" data-logo-error role="alert"></div>
@@ -3779,15 +3822,19 @@ function bindViewActions() {
     if (!file) return;
     const error = $('[data-logo-error]', $('#content'));
     error.textContent = '';
+    const automatic = $('#logo-auto-palette', $('#content'))?.checked;
+    event.target.disabled=true;
     try {
-      const response = await fetch('/api/branding/logo', { method:'PUT', headers:{ 'Content-Type':file.type, 'X-LightNAS-Request':'1' }, body:file, credentials:'same-origin' });
+      const palette = automatic ? await detectLogoPalette(file).catch(()=>null) : null;
+      const response = await fetch('/api/branding/logo', { method:'PUT', headers:{ 'Content-Type':file.type, 'X-LightNAS-Request':'1', ...(palette ? {'X-LightNAS-Logo-Palette':JSON.stringify(palette)} : {}) }, body:file, credentials:'same-origin' });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || 'Logo upload failed.');
       state.overview = await request('/api/overview');
       applyApplianceBranding(state.overview.appliance);
       render('settings');
-      toast('Logo updated.');
+      toast(result.paletteApplied ? 'Logo and matching colors updated.' : 'Logo updated.');
     } catch (problem) { error.textContent = problem.message; }
+    finally { event.target.disabled=false; }
   });
   $('[data-remove-logo]', $('#content'))?.addEventListener('click', async () => {
     try {
