@@ -86,7 +86,20 @@ python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${L
 echo "      Checking system requirements..."
 install_missing_packages \
   ca-certificates curl git gnupg python3 ffmpeg imagemagick qrencode acl novnc iproute2 nftables ufw samba openssh-server \
-  tar gzip xz-utils zstd util-linux udev smartmontools nfs-kernel-server nfs-common cifs-utils lvm2 open-iscsi e2fsprogs btrfs-progs openssl rsync rclone certbot python3-certbot-dns-cloudflare
+  tar gzip xz-utils zstd util-linux udev kmod fuse3 smartmontools nfs-kernel-server nfs-common cifs-utils lvm2 open-iscsi e2fsprogs btrfs-progs openssl rsync rclone certbot python3-certbot-dns-cloudflare
+
+# Install userspace tools everywhere. Only a real host or VM can load its
+# own kernel module; an LXC guest cannot grant itself access to the device.
+if [[ ! -c /dev/fuse ]]; then
+  if command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; then
+    echo "      LDS: FUSE tools installed; container host must expose /dev/fuse."
+  else
+    modprobe fuse >/dev/null 2>&1 || true
+    if [[ ! -c /dev/fuse ]]; then
+      echo "      LDS: FUSE tools installed; the running kernel has no visible /dev/fuse."
+    fi
+  fi
+fi
 
 # Every architecture runs the same full application and runtime API contract.
 echo "[2/6] Selecting native Node.js >=22 runtime..."

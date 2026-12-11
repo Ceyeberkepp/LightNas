@@ -44,3 +44,15 @@ verified replicas; corrupt copies are not overwritten. Mutable namespace
 metadata still lives on a single owner: this is **not** metadata HA, a fully
 writable FUSE filesystem, or production-qualified storage. A backup of the
 metadata WAL is essential; do not store irreplaceable data in this runtime.
+
+
+## Mount prerequisites
+
+The Debian/Ubuntu one-click installer and the LightNAS ISO package `fuse3`.
+The ISO includes and loads the FUSE kernel support. This does not initialize
+a cluster, mount a namespace, or install the experimental writable client.
+
+A Proxmox LXC guest shares the host kernel. Installing `fuse3` inside the
+guest does not expose `/dev/fuse`: the Proxmox administrator must enable
+the container's FUSE feature or run the mount test in a VM. LightNAS does
+not grant its own guest permissions or modify LXC settings.
