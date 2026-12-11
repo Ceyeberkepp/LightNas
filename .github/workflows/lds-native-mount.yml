@@ -44,4 +44,4 @@ jobs:
             echo "::error::Linux FUSE device unavailable; kernel mount not qualified"
             exit 1
           fi
-          LDS_MOUNT_KERNEL=1 LDS_MOUNT_BINARY="$PWD/native/lds-mount/target/release/lds-mount" node --test test/lds-snapshot-service.test.mjs
+          LDS_MOUNT_KERNEL=1 LDS_MOUNT_BINARY="$PWD/native/lds-mount/target/release/lds-mount" node --test test/lds-snapshot-service.test.mjs test/lds-cluster-runtime.test.mjs
