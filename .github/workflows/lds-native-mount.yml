@@ -6,6 +6,7 @@ on:
       - 'install.sh'
       - 'scripts/install-lds-mount-client.sh'
       - 'scripts/lds-live-mount.sh'
+      - 'scripts/prepare-lds-mountpoint.sh'
       - 'scripts/lds_mount_control.py'
       - 'test/lds-managed-linux-smoke.py'
       - 'src/lds-mount-*.mjs'

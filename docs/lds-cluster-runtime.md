@@ -113,7 +113,7 @@ configuration. If an older lab sets that path in a web-only systemd override,
 move it to the shared runtime file before trying the mount controls.
 
 In **LDS > Writable mount (experimental)** an appliance administrator can
-start and stop one fixed owner-only mount at `/run/lightnas-lds-live/mount`.
-It does not start automatically, change FUSE host policy, or alter snapshots.
+start and stop one fixed owner-only mount at `/mnt/lightnas-lds-live/mount`.
+The private bridge socket remains in /run. The mount uses a path permitted by Ubuntu’s standard fusermount3 profile; no policy changes are required. It does not start automatically or alter snapshots.
 Close open files before unmounting. A busy mount is not forcibly detached.
 Keep irreplaceable data out of this experimental runtime.

@@ -684,6 +684,9 @@ WantedBy=multi-user.target
 EOF
 
 install -d -m 0755 /etc/systemd/journald.conf.d
+if ! bash "${INSTALL_DIRECTORY}/scripts/prepare-lds-mountpoint.sh"; then
+  echo '      LDS: Mount point not prepared; mounts remain unavailable until the directory is verified.' >&2
+fi
 # Isolate FUSE from the web service's NoNewPrivileges sandbox. Only the
 # fixed local host-agent action can start this unit; it is not auto-enabled.
 cat >/etc/systemd/system/lightnas-lds-live.service <<EOF

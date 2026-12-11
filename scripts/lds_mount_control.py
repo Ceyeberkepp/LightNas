@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 UNIT = "lightnas-lds-live.service"
-TARGET = "/run/lightnas-lds-live/mount"
+TARGET = "/mnt/lightnas-lds-live/mount"
 CLIENT = "/usr/local/bin/lds-mount"
 REQUEST = Path("/run/lightnas-lds-live-request.env")
 LOCK = threading.Lock()

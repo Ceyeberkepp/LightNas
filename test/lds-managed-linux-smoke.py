@@ -83,7 +83,9 @@ def fixture():
             os.chown(dest, account.pw_uid, account.pw_gid)
 
         try:
+            before = run("/usr/bin/sha256sum", "/etc/apparmor.d/fusermount3", capture_output=True).stdout if Path("/etc/apparmor.d/fusermount3").is_file() else None
             run("/bin/bash", str(ROOT / "scripts/install-lds-mount-client.sh"), "amd64")
+            run("/bin/bash", str(ROOT / "scripts/prepare-lds-mountpoint.sh"))
             state, owner_pin = identity("namespace")
             peers = []
             for i in range(3):
@@ -137,6 +139,8 @@ def fixture():
             result = run(*runuser, "cat", str(target / "persist.txt"), capture_output=True)
             assert result.stdout == "managed smoke"
             assert json.loads(controller("unmount").stdout)["state"] == "unmounted"
+            if before is not None:
+                assert before == run("/usr/bin/sha256sum", "/etc/apparmor.d/fusermount3", capture_output=True).stdout
             print("PASS: One-click client, managed mount, busy refusal and remount persistence")
         finally:
             subprocess.run(["journalctl", "-u", control.UNIT, "--no-pager", "-n", "60"], check=False, timeout=10)
@@ -149,6 +153,10 @@ def fixture():
             unit.unlink(missing_ok=True)
             runtime_config.unlink(missing_ok=True)
             client.unlink(missing_ok=True)
+            if control.mounted() == "unmounted":
+                for directory in (Path(control.TARGET), Path(control.TARGET).parent):
+                    if directory.is_dir():
+                        directory.rmdir()
             subprocess.run(["systemctl", "daemon-reload"], check=False, timeout=15)
 
 

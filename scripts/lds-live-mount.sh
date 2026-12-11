@@ -4,7 +4,7 @@ umask 077
 state="${LIGHTNAS_LDS_STATE_DIR:-}"
 binding="${LIGHTNAS_LDS_EXPECTED_BINDING:-}"
 runtime=/run/lightnas-lds-live
-target="$runtime/mount"
+target=/mnt/lightnas-lds-live/mount
 
 client=/usr/local/bin/lds-mount
 bridge_pid=''
@@ -21,9 +21,8 @@ cleanup() {
 [[ "$binding" =~ ^[0-9a-f]{64}$ && -c /dev/fuse && -x "$client" ]] || exit 1
 # Do not take over an existing mount (including a stale or non-LDS mount).
 if findmnt --mountpoint "$target" --noheadings >/dev/null 2>&1; then exit 1; fi
-[[ ! -L "$target" ]] || exit 1
-mkdir -p -m 0700 -- "$target"
-[[ -O "$target" && -z "$(find "$target" -mindepth 1 -maxdepth 1 -print -quit)" ]] || exit 1
+[[ -d "$target" && ! -L "$target" && -O "$target" && "$(realpath -- "$target")" == "$target" &&
+   "$(stat -c '%a' -- "$target")" == 700 && -z "$(find "$target" -mindepth 1 -maxdepth 1 -print -quit)" ]] || exit 1
 work="$(mktemp -d "$runtime/session.XXXXXX")"
 socket="$work/bridge.sock"
 trap cleanup EXIT
