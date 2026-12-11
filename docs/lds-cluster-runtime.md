@@ -44,3 +44,61 @@ verified replicas; corrupt copies are not overwritten. Mutable namespace
 metadata still lives on a single owner: this is **not** metadata HA, a fully
 writable FUSE filesystem, or production-qualified storage. A backup of the
 metadata WAL is essential; do not store irreplaceable data in this runtime.
+
+
+## Experimental writable local filesystem protocol
+
+For disposable development data only, an explicitly opted-in owner can run:
+```sh
+bash scripts/lds-cluster.sh /absolute/private/namespace live-serve /absolute/private/namespace/mount.sock
+```
+This holds the same exclusive state lock as snapshot-serve. It exposes a private
+newline-delimited JSON protocol. The native client rejects this service unless
+started with explicit write opt-in. The read-only snapshot service is unchanged.
+
+Supported mutations: exclusive create/mkdir, byte-range write (canonical base64,
+128 KiB per request), truncate (64 MiB maximum file), unlink, empty rmdir and
+no-replace rename. Existing-object mutations require the inode id from getattr or
+create; the WAL serializer checks that id atomically so a stale request cannot
+change a replacement file. Rename requires noReplace:true. Writes return success
+only after chunk quorum and WAL publication; a failed response from a disconnected
+client is not proof that the operation did not commit. Read and inspect the
+namespace before retrying an uncertain operation. This is not POSIX open-handle
+semantics, a production filesystem, or replicated metadata HA.
+
+
+## Experimental writable Linux mount
+
+With test data only, run `scripts/lds-cluster.sh STATE live-serve SOCKET`
+for the configured namespace, then run
+`lds-mount --experimental-write SOCKET MOUNTPOINT` as the same user.
+Use a private, empty mount directory. The native client requires explicit
+write opt-in and refuses to use a snapshot service in this mode. Do not mount
+the same live socket twice or issue other mutations through it while mounted.
+
+This implements owner-only file and directory creation, reads, synchronous
+bounded writes and truncation. It does not implement append mode, rename or unlink through FUSE, POSIX
+timestamp/mode ownership changes, or metadata failover. Unmount
+before stopping the live service. The read-only snapshot command is unchanged.
+
+## LDS workspace setup and health
+
+After starting the replica services, add `LIGHTNAS_LDS_STATE_DIR=/absolute/private/namespace`
+to the LightNAS appliance service environment (the installer reads
+`/etc/lightnas/runtime.env`), then restart the appliance service. The directory and
+credential files must be owned by the account running that service. Sign in as
+the appliance administrator and open **LDS**. The workspace checks mutual TLS
+and the configured identity of each replica without writing test data. When all
+replicas pass, it allows one-time namespace initialization instead of the CLI
+`init` command. The check does not certify disk durability, data integrity, or
+metadata availability. No disks, other storage pools, or datasets are modified.
+## Mount prerequisites
+
+The Debian/Ubuntu one-click installer and the LightNAS ISO package `fuse3`.
+The ISO includes and loads the FUSE kernel support. This does not initialize
+a cluster, mount a namespace, or install the experimental writable client.
+
+A Proxmox LXC guest shares the host kernel. Installing `fuse3` inside the
+guest does not expose `/dev/fuse`: the Proxmox administrator must enable
+the container's FUSE feature or run the mount test in a VM. LightNAS does
+not grant its own guest permissions or modify LXC settings.

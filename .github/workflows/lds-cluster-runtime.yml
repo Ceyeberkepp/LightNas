@@ -20,4 +20,4 @@ jobs:
         with:
           node-version: '22'
       - name: Verify configured multi-process cluster and recovery
-        run: node --test test/lds-cluster-config.test.mjs test/lds-cluster-runtime.test.mjs test/lds-transport.test.mjs test/lds-replicated-namespace.test.mjs test/lds-scrub.test.mjs test/lds-missing-repair.test.mjs
+        run: node --test test/lds-cluster-config.test.mjs test/lds-cluster-runtime.test.mjs test/lds-management.test.mjs test/lds-transport.test.mjs test/lds-replicated-namespace.test.mjs test/lds-scrub.test.mjs test/lds-missing-repair.test.mjs

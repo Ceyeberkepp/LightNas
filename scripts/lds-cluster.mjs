@@ -42,7 +42,7 @@ try{
    const nodes=makeClusterNodes(config,tls);
    const path=join(state,'metadata.wal');
    if(command==='init'){
-     count(0);
+     if(args.length && (args.length !== 1 || args[0] !== binding)) throw Error('LDS setup changed before initialization');
      try{await lstat(path);throw Error('namespace already exists');}catch(e){if(e.code!=='ENOENT')throw e;}
      try{await verifyBinding(marker,binding);}
      catch(e){if(e.code!=='ENOENT')throw e;await initBinding(marker,binding);}
@@ -61,18 +61,22 @@ try{
      case 'ls': count(1);print(await ns.readdir(args[0]));break;
      case 'snapshot': count(1);await ns.createSnapshot(args[0]);break;
      case 'snapshots': count(0);print(await ns.listSnapshots());break;
-     case 'snapshot-serve': {
-       count(2);
-       const [snapshot,socketPath]=args;
-       if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(snapshot))throw Error('invalid snapshot name');
-       await ns.snapshotStat(snapshot,'/');
+     case 'snapshot-serve': case 'live-serve': {
+       const writable=command==='live-serve';
+       count(writable?1:2);
+       const [snapshot,socketPath]=writable?[null,args[0]]:args;
+       if(!writable){
+         if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(snapshot))throw Error('invalid snapshot name');
+         await ns.snapshotStat(snapshot,'/');
+       }
+       else await ns.stat('/');
        let stop;
        const stopped=new Promise(resolve=>{stop=resolve;});
        for(const signal of ['SIGINT','SIGTERM'])process.once(signal,stop);
        let bridge;
        try{
-         bridge=await serveLdsMount(ns,{socketPath,snapshot});
-         print({ready:true,cluster:config.cluster,snapshot,readOnly:true});
+         bridge=await serveLdsMount(ns,{socketPath,snapshot,writable});
+         print({ready:true,cluster:config.cluster,snapshot,readOnly:!writable});
          await stopped;
        }finally{
          for(const signal of ['SIGINT','SIGTERM'])process.removeListener(signal,stop);
@@ -84,7 +88,7 @@ try{
      case 'scrub': case 'repair':
        if(args.length>1)throw Error('optional pagination cursor only');
        print(await ns[command==='scrub'?'scrubReferences':'repairMissingReferences']({after:args[0]??null}));break;
-     default: throw Error('commands: init, mkdir, put, get, ls, snapshot, snapshots, snapshot-get, snapshot-serve, scrub, repair');
+     default: throw Error('commands: init, mkdir, put, get, ls, snapshot, snapshots, snapshot-get, snapshot-serve, live-serve, scrub, repair');
    }
  }
 }catch(e){console.error(e.message);process.exitCode=1;}

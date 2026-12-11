@@ -12,6 +12,7 @@ on:
       - 'src/lds-cluster-config.mjs'
       - 'test/lds-cluster-runtime.test.mjs'
       - 'test/lds-mount-*.test.mjs'
+      - 'test/lds-writable-contract.test.mjs'
       - 'test/lds-snapshot-service.test.mjs'
       - '.github/workflows/lds-native-mount.yml'
   push:
@@ -33,7 +34,7 @@ jobs:
           cargo build --release --manifest-path native/lds-mount/Cargo.toml
       - name: Verify durable snapshot and native Unix socket protocol
         run: |
-          LDS_MOUNT_BINARY="$PWD/native/lds-mount/target/release/lds-mount" node --test test/lds-mount-contract.test.mjs test/lds-mount-transport.test.mjs test/lds-mount-ipc.test.mjs test/lds-snapshot-service.test.mjs test/lds-cluster-runtime.test.mjs
+          LDS_MOUNT_BINARY="$PWD/native/lds-mount/target/release/lds-mount" node --test test/lds-mount-contract.test.mjs test/lds-writable-contract.test.mjs test/lds-mount-transport.test.mjs test/lds-mount-ipc.test.mjs test/lds-snapshot-service.test.mjs test/lds-cluster-runtime.test.mjs
       - name: Linux FUSE mount, read and write protection
         run: |
           sudo apt-get update
@@ -43,4 +44,4 @@ jobs:
             echo "::error::Linux FUSE device unavailable; kernel mount not qualified"
             exit 1
           fi
-          LDS_MOUNT_KERNEL=1 LDS_MOUNT_BINARY="$PWD/native/lds-mount/target/release/lds-mount" node --test test/lds-snapshot-service.test.mjs
+          LDS_MOUNT_KERNEL=1 LDS_MOUNT_BINARY="$PWD/native/lds-mount/target/release/lds-mount" node --test test/lds-snapshot-service.test.mjs test/lds-cluster-runtime.test.mjs

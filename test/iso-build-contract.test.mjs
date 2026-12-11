@@ -86,3 +86,25 @@ test('kernel module probe treats Debian + release names literally', async () => 
   const wrongKernel = spawnSync('awk', ['-v', 'path=/6.12.118+deb13-amd64/kernel/fs/', '-v', 'mod=ext4', probe[1]], {input:listing, encoding:'utf8'});
   assert.notEqual(wrongKernel.status, 0);
 });
+
+test('LDS FUSE tools ship in both installers and match the booted ISO kernel', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const [install, build] = await Promise.all([
+    readFile(new URL('../install.sh', import.meta.url), 'utf8'),
+    readFile(new URL('../iso/build.sh', import.meta.url), 'utf8')
+  ]);
+  assert.match(install, /\bkmod fuse3\b/);
+  assert.match(install, /container host must expose \/dev\/fuse/);
+  assert.match(build, /^fuse3$/m);
+  assert.match(build, /lightnas-fuse\.conf/);
+  assert.match(build, /usr\/bin\/fusermount3/);
+  assert.match(build, /modules\.builtin/);
+  const probe = build.split('if ! awk -v path="/${matched_kernel}/kernel/fs/fuse/" \'')[1]?.split("' \"$MODULE_LIST\"")[0];
+  assert.ok(probe);
+  const listing = 'squashfs-root/usr/lib/modules/6.12.117+deb13-amd64/kernel/fs/fuse/fuse.ko.xz\n';
+  for (const [version, expected] of [['6.12.117+deb13-amd64', 0], ['6.12.118+deb13-amd64', 1]]) {
+    assert.equal(spawnSync('awk', ['-v', 'path=/' + version + '/kernel/fs/fuse/', probe], {
+      input: listing, encoding: 'utf8'
+    }).status, expected);
+  }
+});
