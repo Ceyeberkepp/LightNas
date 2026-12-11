@@ -42,7 +42,7 @@ try{
    const nodes=makeClusterNodes(config,tls);
    const path=join(state,'metadata.wal');
    if(command==='init'){
-     count(0);
+     if(args.length && (args.length !== 1 || args[0] !== binding)) throw Error('LDS setup changed before initialization');
      try{await lstat(path);throw Error('namespace already exists');}catch(e){if(e.code!=='ENOENT')throw e;}
      try{await verifyBinding(marker,binding);}
      catch(e){if(e.code!=='ENOENT')throw e;await initBinding(marker,binding);}

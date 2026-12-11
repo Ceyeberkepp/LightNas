@@ -44,3 +44,16 @@ verified replicas; corrupt copies are not overwritten. Mutable namespace
 metadata still lives on a single owner: this is **not** metadata HA, a fully
 writable FUSE filesystem, or production-qualified storage. A backup of the
 metadata WAL is essential; do not store irreplaceable data in this runtime.
+
+
+## LDS workspace setup and health
+
+After starting the replica services, add `LIGHTNAS_LDS_STATE_DIR=/absolute/private/namespace`
+to the LightNAS appliance service environment (the installer reads
+`/etc/lightnas/runtime.env`), then restart the appliance service. The directory and
+credential files must be owned by the account running that service. Sign in as
+the appliance administrator and open **LDS**. The workspace checks mutual TLS
+and the configured identity of each replica without writing test data. When all
+replicas pass, it allows one-time namespace initialization instead of the CLI
+`init` command. The check does not certify disk durability, data integrity, or
+metadata availability. No disks, other storage pools, or datasets are modified.
