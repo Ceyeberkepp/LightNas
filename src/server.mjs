@@ -63,7 +63,7 @@ import {
   listStorageContent, uploadStorageContent, importStorageContent, deleteStorageContent
 } from './storage-pools.mjs';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
-import { featureGateState } from './feature-gates.mjs';
+import { featureGateState, featureAllowed, requireFeature, enterpriseRouteFeature, enterpriseStorageFeature } from './feature-gates.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
 import { createUpdateCheckCache, UPDATE_CHECK_INTERVAL_MS } from './update-check-cache.mjs';
@@ -990,10 +990,18 @@ function usesDefaultBranding(config = {}) {
     .some(key => /^#[0-9a-f]{6}$/i.test(String(config[key] || '')));
 }
 
+async function brandingAllowed() {
+  if (!store.state.config?.instanceId) return false;
+  return featureAllowed('branding', {instanceId:store.state.config.instanceId, version:SOFTWARE_VERSION}).catch(() => false);
+}
+async function effectiveBranding() {
+  return await brandingAllowed() ? store.state.config : {};
+}
+
 async function api(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, { version: SOFTWARE_VERSION, setupRequired: !store.state.config });
   if (req.method === 'GET' && url.pathname === '/api/branding') {
-    const config = store.state.config || {};
+    const config = await effectiveBranding();
     return send(res, 200, {
       brandName: config.brandName || 'LightNAS',
       logoMode: config.logoMode === 'text' ? 'text' : 'picture',
@@ -1182,7 +1190,7 @@ async function api(req, res, url) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/branding/favicon') {
-    const ext = store.state.config?.faviconExt;
+    const ext = (await effectiveBranding()).faviconExt;
     if (!ext) {
       const data = await readFile(join(publicRoot, 'assets/lightnas-logo.png'));
       res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': data.length, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
@@ -1201,17 +1209,18 @@ async function api(req, res, url) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/branding/logo') {
-    if (!store.state.config?.logoExt) {
+    const config = await effectiveBranding();
+    if (!config.logoExt) {
       const data = await readFile(join(publicRoot, 'assets/lightnas-logo.png'));
       res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': data.length, 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
       return res.end(data);
     }
-    const extension = store.state.config.logoExt;
+    const extension = config.logoExt;
     const path = join(brandingRoot, `logo.${extension}`);
     const type = extension === 'png' ? 'image/png' : extension === 'webp' ? 'image/webp' : 'image/jpeg';
     try {
       const data = await readFile(path);
-      res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp });
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp });
       return res.end(data);
     } catch (error) {
       if (error.code === 'ENOENT') return send(res, 404, { error: 'Custom logo is unavailable.' });
@@ -1222,6 +1231,9 @@ async function api(req, res, url) {
   const context = requireSession(req, res);
   if (!context) return;
   const { username, account, isAdmin, permissions } = context;
+  const licenseIdentity = { instanceId:store.state.config.instanceId, version:SOFTWARE_VERSION };
+  const enterpriseFeature = enterpriseRouteFeature(req.method,url.pathname);
+  if(enterpriseFeature) await requireFeature(enterpriseFeature,licenseIdentity);
 
   if (url.pathname === '/api/migration/datasets/preflight' && req.method === 'POST') {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
@@ -1388,10 +1400,16 @@ async function api(req, res, url) {
     }
     const input=req.method==='POST'?await bodyJson(req):undefined;
     if(req.method==='POST') {
-      if(url.pathname.endsWith('/preview'))assertRawStorageOperationAllowed(input?.type,await detectStorageEnvironment());
+      if(url.pathname.endsWith('/preview')){
+        const feature=enterpriseStorageFeature(input);
+        if(feature)await requireFeature(feature,licenseIdentity);
+        assertRawStorageOperationAllowed(input?.type,await detectStorageEnvironment());
+      }
       const approval=url.pathname.match(/\/jobs\/([0-9a-f-]{36})\/approve$/);
       if(approval){
         const job=await storageAgentJson('/v1/jobs/'+approval[1]);
+        const feature=enterpriseStorageFeature({type:job.impact?.type,kind:job.impact?.result?.kind||job.impact?.context?.task?.kind});
+        if(feature)await requireFeature(feature,licenseIdentity);
         assertRawStorageOperationAllowed(job.impact?.type,await detectStorageEnvironment());
       }
       store.addActivity('storage-operation',`Administrator ${username} requested ${url.pathname.split('/').pop()}.`);
@@ -1495,6 +1513,8 @@ async function api(req, res, url) {
   }
 
   if (url.pathname === '/api/branding/favicon' && (req.method === 'PUT' || req.method === 'DELETE')) {
+    if (!isAdmin || context.apiToken) return send(res, 403, {error:'Administrator session required.'});
+    await requireFeature('branding', licenseIdentity);
     if (!isAdmin && !hasPermission(permissions, 'settings.general.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'General settings permission is required.' });
     if (context.apiToken) return send(res, 403, { error: 'Interactive session required.' });
     if (req.method === 'DELETE') {
@@ -1519,21 +1539,41 @@ async function api(req, res, url) {
     return send(res, 200, { ok: true, customFavicon: true });
   }
   if (req.method === 'PUT' && url.pathname === '/api/branding/logo') {
+    if (!isAdmin || context.apiToken) return send(res, 403, {error:'Administrator session required.'});
+    await requireFeature('branding', licenseIdentity);
     if (!isAdmin && !hasPermission(permissions, 'settings.general.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'General settings permission is required.' });
     const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const extension = ({ 'image/jpeg':'jpg', 'image/png':'png', 'image/webp':'webp' })[type];
     if (!extension) return send(res, 415, { error: 'Use a JPEG, PNG, or WebP logo.' });
     const data = await bodyBuffer(req, 8 * 1024 * 1024);
     if (!data.length) return send(res, 400, { error: 'Choose a logo image.' });
+    const paletteFields = ['accentColor','primaryButtonColor','loginButtonColor','performanceTabsActiveColor','sidebarColor','contentColor','sidebarTextColor','contentTextColor','topbarColor','panelColor','inputColor','performanceTabsColor','performanceTabsTextColor'];
+    let palette = null;
+    const paletteHeader = req.headers['x-lightnas-logo-palette'];
+    if (paletteHeader !== undefined) {
+      try {
+        if (typeof paletteHeader !== 'string' || paletteHeader.length > 2048) throw Error('Invalid palette');
+        const parsed = JSON.parse(paletteHeader);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          Object.keys(parsed).length !== paletteFields.length ||
+          !paletteFields.every(key => Object.hasOwn(parsed,key) && typeof parsed[key] === 'string' && /^#[0-9a-f]{6}$/i.test(parsed[key]))) throw Error('Invalid palette');
+        palette = Object.fromEntries(paletteFields.map(key => [key,parsed[key].toLowerCase()]));
+      } catch { return send(res,400,{error:'Invalid logo color palette.'}); }
+    }
+    // Recheck signed entitlement after receiving the image and before mutation.
+    await requireFeature('branding',licenseIdentity);
     await mkdir(brandingRoot, { recursive: true, mode: 0o700 });
     for (const old of ['jpg','png','webp']) if (old !== extension) await rm(join(brandingRoot, `logo.${old}`), { force: true }).catch(() => {});
     await writeFile(join(brandingRoot, `logo.${extension}`), data, { mode: 0o600 });
     store.state.config.logoExt = extension;
     store.state.config.logoMode = 'picture';
+    if (palette) Object.assign(store.state.config,palette);
     await store.save();
-    return send(res, 200, { ok: true, logo: true });
+    return send(res, 200, { ok: true, logo: true, paletteApplied: Boolean(palette) });
   }
   if (req.method === 'DELETE' && url.pathname === '/api/branding/logo') {
+    if (!isAdmin || context.apiToken) return send(res, 403, {error:'Administrator session required.'});
+    await requireFeature('branding', licenseIdentity);
     if (!isAdmin && !hasPermission(permissions, 'settings.general.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'General settings permission is required.' });
     for (const old of ['jpg','png','webp']) await rm(join(brandingRoot, `logo.${old}`), { force: true }).catch(() => {});
     delete store.state.config.logoExt;
@@ -2121,7 +2161,7 @@ async function api(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/settings') {
     if (!isAdmin && !hasPermission(permissions, 'settings.general.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'General settings permission is required.' });
-    const { username: owner, deviceName, timezone, logoExt, brandName, logoMode, accentColor, sidebarColor, contentColor, sidebarTextColor, contentTextColor, primaryButtonColor, loginButtonColor, topbarColor, panelColor, inputColor, performanceTabsColor, performanceTabsActiveColor, performanceTabsTextColor } = store.state.config;
+    const { username: owner, deviceName, timezone, logoExt, brandName, logoMode, accentColor, sidebarColor, contentColor, sidebarTextColor, contentTextColor, primaryButtonColor, loginButtonColor, topbarColor, panelColor, inputColor, performanceTabsColor, performanceTabsActiveColor, performanceTabsTextColor } = {username:store.state.config.username, deviceName:store.state.config.deviceName, timezone:store.state.config.timezone, ...await effectiveBranding()};
     return send(res, 200, {
       username: owner,
       deviceName,
@@ -2144,7 +2184,7 @@ async function api(req, res, url) {
       timeSync: await localTimeStatus().catch(error => ({ timezone, ntpEnabled:false, synchronized:false, error:error.message })),
       logo: true,
       customLogo: Boolean(logoExt),
-      defaultBranding: usesDefaultBranding(store.state.config)
+      defaultBranding: usesDefaultBranding(await effectiveBranding())
     });
   }
   if (req.method === 'PATCH' && url.pathname === '/api/settings') {
@@ -2161,24 +2201,29 @@ async function api(req, res, url) {
       catch { supportedTimezone = /^[A-Za-z0-9_+.-]+(?:\/[A-Za-z0-9_+.-]+){1,3}$/.test(requestedTimezone); }
     }
     if (!supportedTimezone) return send(res, 400, { error: 'Choose a valid IANA time zone.' });
-    const brandName = String(input.brandName || store.state.config.brandName || 'LightNAS').trim();
+    const canBrand = isAdmin && !context.apiToken && await brandingAllowed();
+    const brandingKeys = ["brandName","logoMode","accentColor","sidebarColor","contentColor","sidebarTextColor","contentTextColor","primaryButtonColor","loginButtonColor","topbarColor","panelColor","inputColor","performanceTabsColor","performanceTabsActiveColor","performanceTabsTextColor"];
+    const effective = await effectiveBranding();
+    // Existing clients submit default branding with general settings; ignore those fields when locked.
+    if (!canBrand) for (const key of brandingKeys) delete input[key];
+    const brandName = String(input.brandName || effective.brandName || 'LightNAS').trim();
     if (brandName.length < 2 || brandName.length > 32 || /[<>\r\n]/.test(brandName)) return send(res, 400, { error: 'Brand name must contain 2–32 characters.' });
     const logoMode = input.logoMode === undefined
-      ? (store.state.config.logoMode === 'text' ? 'text' : 'picture')
+      ? (effective.logoMode === 'text' ? 'text' : 'picture')
       : (input.logoMode === 'picture' ? 'picture' : 'text');
-    const accentColor = String(input.accentColor || store.state.config.accentColor || '#00b83f').trim();
-    const sidebarColor = String(input.sidebarColor || store.state.config.sidebarColor || '#ffffff').trim();
-    const contentColor = String(input.contentColor || store.state.config.contentColor || '#f4f7f4').trim();
-    const sidebarTextColor = String(input.sidebarTextColor || store.state.config.sidebarTextColor || '#242b32').trim();
-    const contentTextColor = String(input.contentTextColor || store.state.config.contentTextColor || '#242b32').trim();
-    const primaryButtonColor = String(input.primaryButtonColor || store.state.config.primaryButtonColor || accentColor).trim();
-    const loginButtonColor = String(input.loginButtonColor || store.state.config.loginButtonColor || primaryButtonColor).trim();
-    const topbarColor = String(input.topbarColor || store.state.config.topbarColor || contentColor).trim();
-    const panelColor = String(input.panelColor || store.state.config.panelColor || contentColor).trim();
-    const inputColor = String(input.inputColor || store.state.config.inputColor || '#f9fbfd').trim();
-    const performanceTabsColor = String(input.performanceTabsColor || store.state.config.performanceTabsColor || panelColor).trim();
-    const performanceTabsActiveColor = String(input.performanceTabsActiveColor || store.state.config.performanceTabsActiveColor || accentColor).trim();
-    const performanceTabsTextColor = String(input.performanceTabsTextColor || store.state.config.performanceTabsTextColor || contentTextColor).trim();
+    const accentColor = String(input.accentColor || effective.accentColor || '#00b83f').trim();
+    const sidebarColor = String(input.sidebarColor || effective.sidebarColor || '#ffffff').trim();
+    const contentColor = String(input.contentColor || effective.contentColor || '#f4f7f4').trim();
+    const sidebarTextColor = String(input.sidebarTextColor || effective.sidebarTextColor || '#242b32').trim();
+    const contentTextColor = String(input.contentTextColor || effective.contentTextColor || '#242b32').trim();
+    const primaryButtonColor = String(input.primaryButtonColor || effective.primaryButtonColor || accentColor).trim();
+    const loginButtonColor = String(input.loginButtonColor || effective.loginButtonColor || primaryButtonColor).trim();
+    const topbarColor = String(input.topbarColor || effective.topbarColor || contentColor).trim();
+    const panelColor = String(input.panelColor || effective.panelColor || contentColor).trim();
+    const inputColor = String(input.inputColor || effective.inputColor || '#f9fbfd').trim();
+    const performanceTabsColor = String(input.performanceTabsColor || effective.performanceTabsColor || panelColor).trim();
+    const performanceTabsActiveColor = String(input.performanceTabsActiveColor || effective.performanceTabsActiveColor || accentColor).trim();
+    const performanceTabsTextColor = String(input.performanceTabsTextColor || effective.performanceTabsTextColor || contentTextColor).trim();
     if (!/^#[0-9a-f]{6}$/i.test(accentColor)) return send(res, 400, { error: 'Site accent color must be a six-digit hex color such as #00b83f.' });
     if (!/^#[0-9a-f]{6}$/i.test(sidebarColor)) return send(res, 400, { error: 'Sidebar color must be a six-digit hex color.' });
     if (!/^#[0-9a-f]{6}$/i.test(contentColor)) return send(res, 400, { error: 'Main content color must be a six-digit hex color.' });
@@ -2193,21 +2238,23 @@ async function api(req, res, url) {
       if (typeof input.newPassword !== 'string' || input.newPassword.length < 4) return send(res, 400, { error: 'New password must contain at least 4 characters.' });
     }
     store.state.config.deviceName = input.deviceName;
-    store.state.config.brandName = brandName;
-    store.state.config.logoMode = logoMode;
-    store.state.config.accentColor = accentColor;
-    store.state.config.sidebarColor = sidebarColor;
-    store.state.config.contentColor = contentColor;
-    store.state.config.sidebarTextColor = sidebarTextColor;
-    store.state.config.contentTextColor = contentTextColor;
-    store.state.config.primaryButtonColor = primaryButtonColor;
-    store.state.config.loginButtonColor = loginButtonColor;
-    store.state.config.topbarColor = topbarColor;
-    store.state.config.panelColor = panelColor;
-    store.state.config.inputColor = inputColor;
-    store.state.config.performanceTabsColor = performanceTabsColor;
-    store.state.config.performanceTabsActiveColor = performanceTabsActiveColor;
-    store.state.config.performanceTabsTextColor = performanceTabsTextColor;
+    if (canBrand) {
+      store.state.config.brandName = brandName;
+      store.state.config.logoMode = logoMode;
+      store.state.config.accentColor = accentColor;
+      store.state.config.sidebarColor = sidebarColor;
+      store.state.config.contentColor = contentColor;
+      store.state.config.sidebarTextColor = sidebarTextColor;
+      store.state.config.contentTextColor = contentTextColor;
+      store.state.config.primaryButtonColor = primaryButtonColor;
+      store.state.config.loginButtonColor = loginButtonColor;
+      store.state.config.topbarColor = topbarColor;
+      store.state.config.panelColor = panelColor;
+      store.state.config.inputColor = inputColor;
+      store.state.config.performanceTabsColor = performanceTabsColor;
+      store.state.config.performanceTabsActiveColor = performanceTabsActiveColor;
+      store.state.config.performanceTabsTextColor = performanceTabsTextColor;
+    }
     const timeSync = await localSetTimezone(requestedTimezone);
     store.state.config.timezone = timeSync.timezone || requestedTimezone;
     if (changedPassword) store.state.config.passwordHash = await hashPassword(input.newPassword);
@@ -2459,7 +2506,7 @@ async function api(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/features') {
     if (!requireAnyPermission(res, permissions, ['overview.view', 'system.view', 'admin.view'])) return;
-    return send(res, 200, await featureGateState());
+    return send(res, 200, await featureGateState(licenseIdentity));
   }
 
   if (req.method === 'GET' && url.pathname === '/api/license') {
@@ -2574,6 +2621,7 @@ async function api(req, res, url) {
     // disconnected storage. Serve the last warm storage inventory immediately
     // and refresh it in the background instead of blocking the whole UI.
     const [system, filesystems] = await Promise.all([getSystemSnapshot(), getFilesystems()]);
+    const branding = await effectiveBranding();
     const storage = overviewStorageCache || quickStorageSummary(filesystems);
     if (!overviewStorageCache || Date.now() - overviewStorageCacheAt >= OVERVIEW_STORAGE_TTL_MS) warmOverviewStorage();
     return send(res, 200, {
@@ -2581,29 +2629,29 @@ async function api(req, res, url) {
         deviceName: isAdmin || account.showDeviceName ? store.state.config.deviceName : '',
         deviceNameVisible: Boolean(isAdmin || account.showDeviceName),
         online: true,
-        brandName: store.state.config.brandName || 'LightNAS',
-        logoMode: store.state.config.logoMode === 'text' ? 'text' : 'picture',
-        accentColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.accentColor || '')) ? store.state.config.accentColor : '#00b83f',
-        sidebarColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.sidebarColor || '')) ? store.state.config.sidebarColor : '#ffffff',
-        contentColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.contentColor || '')) ? store.state.config.contentColor : '#f4f7f4',
-        sidebarTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.sidebarTextColor || '')) ? store.state.config.sidebarTextColor : '#242b32',
-        contentTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.contentTextColor || '')) ? store.state.config.contentTextColor : '#242b32',
-        primaryButtonColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.primaryButtonColor || '')) ? store.state.config.primaryButtonColor : (store.state.config.accentColor || '#00b83f'),
-        loginButtonColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.loginButtonColor || '')) ? store.state.config.loginButtonColor : (store.state.config.primaryButtonColor || store.state.config.accentColor || '#00b83f'),
-        topbarColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.topbarColor || '')) ? store.state.config.topbarColor : (store.state.config.contentColor || '#f4f7f4'),
-        panelColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.panelColor || '')) ? store.state.config.panelColor : (store.state.config.contentColor || '#ffffff'),
-        inputColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.inputColor || '')) ? store.state.config.inputColor : '#f9fbfd',
-        performanceTabsColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsColor || '')) ? store.state.config.performanceTabsColor : (store.state.config.panelColor || '#ffffff'),
-        performanceTabsActiveColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsActiveColor || '')) ? store.state.config.performanceTabsActiveColor : (store.state.config.accentColor || '#00b83f'),
-        performanceTabsTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsTextColor || '')) ? store.state.config.performanceTabsTextColor : (store.state.config.contentTextColor || '#242b32'),
+        brandName: branding.brandName || 'LightNAS',
+        logoMode: branding.logoMode === 'text' ? 'text' : 'picture',
+        accentColor: /^#[0-9a-f]{6}$/i.test(String(branding.accentColor || '')) ? branding.accentColor : '#00b83f',
+        sidebarColor: /^#[0-9a-f]{6}$/i.test(String(branding.sidebarColor || '')) ? branding.sidebarColor : '#ffffff',
+        contentColor: /^#[0-9a-f]{6}$/i.test(String(branding.contentColor || '')) ? branding.contentColor : '#f4f7f4',
+        sidebarTextColor: /^#[0-9a-f]{6}$/i.test(String(branding.sidebarTextColor || '')) ? branding.sidebarTextColor : '#242b32',
+        contentTextColor: /^#[0-9a-f]{6}$/i.test(String(branding.contentTextColor || '')) ? branding.contentTextColor : '#242b32',
+        primaryButtonColor: /^#[0-9a-f]{6}$/i.test(String(branding.primaryButtonColor || '')) ? branding.primaryButtonColor : (branding.accentColor || '#00b83f'),
+        loginButtonColor: /^#[0-9a-f]{6}$/i.test(String(branding.loginButtonColor || '')) ? branding.loginButtonColor : (branding.primaryButtonColor || branding.accentColor || '#00b83f'),
+        topbarColor: /^#[0-9a-f]{6}$/i.test(String(branding.topbarColor || '')) ? branding.topbarColor : (branding.contentColor || '#f4f7f4'),
+        panelColor: /^#[0-9a-f]{6}$/i.test(String(branding.panelColor || '')) ? branding.panelColor : (branding.contentColor || '#ffffff'),
+        inputColor: /^#[0-9a-f]{6}$/i.test(String(branding.inputColor || '')) ? branding.inputColor : '#f9fbfd',
+        performanceTabsColor: /^#[0-9a-f]{6}$/i.test(String(branding.performanceTabsColor || '')) ? branding.performanceTabsColor : (branding.panelColor || '#ffffff'),
+        performanceTabsActiveColor: /^#[0-9a-f]{6}$/i.test(String(branding.performanceTabsActiveColor || '')) ? branding.performanceTabsActiveColor : (branding.accentColor || '#00b83f'),
+        performanceTabsTextColor: /^#[0-9a-f]{6}$/i.test(String(branding.performanceTabsTextColor || '')) ? branding.performanceTabsTextColor : (branding.contentTextColor || '#242b32'),
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
         permissions,
         timezone: store.state.config.timezone,
         avatar: Boolean(account.avatarExt),
         logo: true,
-        customLogo: Boolean(store.state.config.logoExt),
-        defaultBranding: usesDefaultBranding(store.state.config),
+        customLogo: Boolean(branding.logoExt),
+        defaultBranding: usesDefaultBranding(branding),
         features: { ...DEFAULT_FEATURES, ...(store.state.config.features || {}) }
       },
       system, filesystems, storage, host: null,
