@@ -316,6 +316,10 @@ impl Filesystem for Mount {
 }
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--version" {
+        println!("lds-mount {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let (writable, socket, target) = match args.as_slice() {
         [socket, target] => (false, socket, target),
         [mode, socket, target] if mode == "--experimental-write" => (true, socket, target),

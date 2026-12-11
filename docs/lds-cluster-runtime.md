@@ -95,8 +95,12 @@ metadata availability. No disks, other storage pools, or datasets are modified.
 ## Mount prerequisites
 
 The Debian/Ubuntu one-click installer and the LightNAS ISO package `fuse3`.
-The ISO includes and loads the FUSE kernel support. This does not initialize
-a cluster, mount a namespace, or install the experimental writable client.
+The amd64 ISO includes FUSE kernel support and the native `lds-mount`
+executable. The ISO builder stages the client from the checked-out source and
+Cargo lockfile using `bash scripts/build-lds-mount-package.sh` as a regular
+build user with Rust 1.88 and the x86_64 Linux musl target. No compiler is
+needed in the installed ISO. The one-click script supplies FUSE support only.
+Neither path initializes a cluster or mounts anything automatically.
 
 A Proxmox LXC guest shares the host kernel. Installing `fuse3` inside the
 guest does not expose `/dev/fuse`: the Proxmox administrator must enable

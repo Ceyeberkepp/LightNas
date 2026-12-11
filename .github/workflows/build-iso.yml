@@ -5,6 +5,8 @@ on:
     branches: [main, fix/installer-light-default-progress-20261116]
     paths:
       - 'iso/**'
+      - 'native/lds-mount/**'
+      - 'scripts/build-lds-mount-package.sh'
       - 'src/**'
       - 'public/**'
       - 'config/**'
@@ -117,6 +119,11 @@ jobs:
           grep -q -- '--compression xz' iso/build.sh
           grep -q '16384 18432 20480 ext4' iso/preseed.cfg
           grep -q '8192 12000 1000000000 ext4' iso/preseed.cfg
+
+      - name: Build and test the native LDS client as a regular user
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --target x86_64-unknown-linux-musl
+          RUSTUP_TOOLCHAIN=1.88.0 bash scripts/build-lds-mount-package.sh
 
       - name: Build installer image
         run: sudo env LIGHTNAS_ISO_CLEAN=1 bash iso/build.sh
