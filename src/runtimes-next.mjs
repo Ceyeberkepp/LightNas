@@ -1,3 +1,4 @@
+import { dockerRuntimeError } from './docker-runtime-error.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
@@ -1109,7 +1110,7 @@ export async function runtimeInventory() {
 async function runDocker(args, timeout = 180000) {
   if (process.env.LIGHTNAS_DOCKER_ENABLED !== '1') throw Object.assign(new Error('Docker actions are disabled. The operator must explicitly enable them on a Docker host.'), { status: 409 });
   const response = await exclusive(() => command('docker', args, timeout));
-  if (!response.ok) throw Object.assign(new Error(`Docker: ${response.error}`), { status: 409 });
+  if (!response.ok) throw dockerRuntimeError(response.error);
   return response.output;
 }
 
