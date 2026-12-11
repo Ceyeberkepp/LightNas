@@ -1534,13 +1534,29 @@ async function api(req, res, url) {
     if (!extension) return send(res, 415, { error: 'Use a JPEG, PNG, or WebP logo.' });
     const data = await bodyBuffer(req, 8 * 1024 * 1024);
     if (!data.length) return send(res, 400, { error: 'Choose a logo image.' });
+    const paletteFields = ['accentColor','primaryButtonColor','loginButtonColor','performanceTabsActiveColor','sidebarColor','contentColor','sidebarTextColor','contentTextColor','topbarColor','panelColor','inputColor','performanceTabsColor','performanceTabsTextColor'];
+    let palette = null;
+    const paletteHeader = req.headers['x-lightnas-logo-palette'];
+    if (paletteHeader !== undefined) {
+      try {
+        if (typeof paletteHeader !== 'string' || paletteHeader.length > 2048) throw Error('Invalid palette');
+        const parsed = JSON.parse(paletteHeader);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          Object.keys(parsed).length !== paletteFields.length ||
+          !paletteFields.every(key => Object.hasOwn(parsed,key) && typeof parsed[key] === 'string' && /^#[0-9a-f]{6}$/i.test(parsed[key]))) throw Error('Invalid palette');
+        palette = Object.fromEntries(paletteFields.map(key => [key,parsed[key].toLowerCase()]));
+      } catch { return send(res,400,{error:'Invalid logo color palette.'}); }
+    }
+    // Recheck signed entitlement after receiving the image and before mutation.
+    await requireFeature('branding',licenseIdentity);
     await mkdir(brandingRoot, { recursive: true, mode: 0o700 });
     for (const old of ['jpg','png','webp']) if (old !== extension) await rm(join(brandingRoot, `logo.${old}`), { force: true }).catch(() => {});
     await writeFile(join(brandingRoot, `logo.${extension}`), data, { mode: 0o600 });
     store.state.config.logoExt = extension;
     store.state.config.logoMode = 'picture';
+    if (palette) Object.assign(store.state.config,palette);
     await store.save();
-    return send(res, 200, { ok: true, logo: true });
+    return send(res, 200, { ok: true, logo: true, paletteApplied: Boolean(palette) });
   }
   if (req.method === 'DELETE' && url.pathname === '/api/branding/logo') {
     if (!isAdmin || context.apiToken) return send(res, 403, {error:'Administrator session required.'});
