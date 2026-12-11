@@ -53,8 +53,8 @@ For disposable development data only, an explicitly opted-in owner can run:
 bash scripts/lds-cluster.sh /absolute/private/namespace live-serve /absolute/private/namespace/mount.sock
 ```
 This holds the same exclusive state lock as snapshot-serve. It exposes a private
-newline-delimited JSON protocol, not a writable FUSE mount. The existing native
-Rust client rejects this service. The read-only snapshot service is unchanged.
+newline-delimited JSON protocol. The native client rejects this service unless
+started with explicit write opt-in. The read-only snapshot service is unchanged.
 
 Supported mutations: exclusive create/mkdir, byte-range write (canonical base64,
 128 KiB per request), truncate (64 MiB maximum file), unlink, empty rmdir and
@@ -65,3 +65,18 @@ only after chunk quorum and WAL publication; a failed response from a disconnect
 client is not proof that the operation did not commit. Read and inspect the
 namespace before retrying an uncertain operation. This is not POSIX open-handle
 semantics, a production filesystem, or replicated metadata HA.
+
+
+## Experimental writable Linux mount
+
+With test data only, run `scripts/lds-cluster.sh STATE live-serve SOCKET`
+for the configured namespace, then run
+`lds-mount --experimental-write SOCKET MOUNTPOINT` as the same user.
+Use a private, empty mount directory. The native client requires explicit
+write opt-in and refuses to use a snapshot service in this mode. Do not mount
+the same live socket twice or issue other mutations through it while mounted.
+
+This implements owner-only file and directory creation, reads, synchronous
+bounded writes and truncation. It does not implement append mode, rename or unlink through FUSE, POSIX
+timestamp/mode ownership changes, or metadata failover. Unmount
+before stopping the live service. The read-only snapshot command is unchanged.
