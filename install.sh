@@ -101,6 +101,12 @@ if [[ ! -c /dev/fuse ]]; then
   fi
 fi
 
+# Keep any unrelated NAS update usable if the optional native package is
+# unavailable. Never install an unverified executable or overwrite an old one.
+if ! bash "${INSTALL_DIRECTORY}/scripts/install-lds-mount-client.sh" "$LIGHTNAS_ARCH"; then
+  echo '      LDS: Native client could not be installed; existing client, if present, was preserved.' >&2
+fi
+
 # Every architecture runs the same full application and runtime API contract.
 echo "[2/6] Selecting native Node.js >=22 runtime..."
 LIGHTNAS_ARCH="${LIGHTNAS_ARCH}" bash "${INSTALL_DIRECTORY}/scripts/install-node-runtime.sh"
@@ -678,6 +684,29 @@ WantedBy=multi-user.target
 EOF
 
 install -d -m 0755 /etc/systemd/journald.conf.d
+# Isolate FUSE from the web service's NoNewPrivileges sandbox. Only the
+# fixed local host-agent action can start this unit; it is not auto-enabled.
+cat >/etc/systemd/system/lightnas-lds-live.service <<EOF
+[Unit]
+Description=LightNAS experimental writable LDS mount
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=lightnas
+Group=lightnas
+EnvironmentFile=-/etc/lightnas/runtime.env
+EnvironmentFile=/run/lightnas-lds-live-request.env
+RuntimeDirectory=lightnas-lds-live
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/bin/bash ${INSTALL_DIRECTORY}/scripts/lds-live-mount.sh
+KillMode=mixed
+TimeoutStopSec=25
+EOF
+
 cat >/etc/systemd/journald.conf.d/lightnas-limits.conf <<'EOF'
 [Journal]
 SystemMaxUse=128M

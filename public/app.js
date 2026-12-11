@@ -1005,6 +1005,7 @@ function ldsView() {
   const admin = state.overview.appliance.role === 'administrator';
   return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
     ${admin ? '<section class="panel"><h2>Cluster setup &amp; health</h2><div id="lds-cluster" aria-live="polite">Checking cluster…</div></section>' : ''}
+    ${admin ? '<section class="panel"><h2>Writable mount (experimental)</h2><div id="lds-live-mount" aria-live="polite"></div></section>' : ''}
     <section class="panel"><h2>Native filesystem</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>`;
 }
 
@@ -1027,7 +1028,7 @@ async function loadLdsCluster(target) {
     target.innerHTML = `<p><strong>${escapeHtml(cluster.cluster)}</strong> · ${ready ? 'Namespace initialized' : 'Namespace not initialized'}</p>
       <p>${Number(cluster.reachable)} of ${peers.length} replicas reachable. Writes require at least ${Number(cluster.required)} replicas. This check verifies connectivity and certificate identity, not data integrity.</p>
       <div class="storage-list">${peers.map(peer => `<article class="storage-row"><div><h3>${escapeHtml(peer.id)}</h3><p>Failure domain: ${escapeHtml(peer.domain)}</p></div><span>${peer.reachable ? 'Authenticated · ' + Number(peer.latencyMs) + ' ms' : 'Unreachable or authentication failed'}</span></article>`).join('')}</div>
-      ${ready ? '<p class="muted">The namespace has a single metadata owner. Automatic failover is not available. Writable mounts are experimental and are not started from this window.</p>' :
+      ${ready ? '<p class="muted">The namespace has a single metadata owner. Automatic metadata failover is not available.</p>' :
         cluster.canInitialize ? '<form id="lds-initialize"><p>Creates a new LDS metadata namespace in the configured directory. No disks are formatted or enrolled.</p><label><input name="confirmed" type="checkbox" required> Initialize this LDS namespace</label> <button class="primary" type="submit">Initialize namespace</button></form>' :
         '<p>Bring all configured replicas online, then refresh to continue setup.</p>'}`;
     const form = target.querySelector('#lds-initialize');
@@ -1053,6 +1054,45 @@ async function loadLdsCluster(target) {
   }
 }
 
+async function loadLdsLiveMount(target) {
+  if (!target) return;
+  try {
+    const mount = await request('/api/lds/mount');
+    if (!target.isConnected) return;
+    const mounted = mount.state === 'mounted';
+    const details = mounted ? 'Mounted at ' + mount.mountPoint
+      : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
+      : !mount.available ? 'The native client, mount service, or Linux FUSE device is unavailable.'
+      : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
+      : 'Ready to mount the initialized namespace for testing.';
+    target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
+      ? `<form id="lds-mount-action"><label><input type="checkbox" name="confirmed" required> ${mounted ? 'Files are closed and I want to unmount' : 'Use only disposable test data on this experimental mount'}</label> <button class="primary" type="submit">${mounted ? 'Unmount LDS' : 'Mount LDS'}</button></form>` : ''}`;
+    const form = target.querySelector('#lds-mount-action');
+    if (!form) return;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!form.elements.confirmed.checked) return;
+      const button = form.querySelector('button');
+      const refresh = $('#lds-refresh');
+      button.disabled = true;
+      if (refresh) refresh.disabled = true;
+      try {
+        await request('/api/lds/mount', {method:'POST', body:JSON.stringify({
+          operation:mounted ? 'unmount' : 'mount', confirm:true, binding:mount.binding
+        })});
+        await loadLdsStatus($('#lds-status'));
+      } catch (error) {
+        if (target.isConnected) toast(error.message);
+      } finally {
+        if (button.isConnected) button.disabled = false;
+        if (refresh?.isConnected) refresh.disabled = false;
+      }
+    };
+  } catch (error) {
+    if (target.isConnected) target.textContent = 'Unable to check managed LDS mount: ' + error.message;
+  }
+}
+
 async function loadLdsStatus(target) {
   if (!target) return;
   const refresh = $('#lds-refresh');
@@ -1061,7 +1101,7 @@ async function loadLdsStatus(target) {
     refresh.onclick = () => loadLdsStatus(target);
   }
   target.textContent = 'Checking LDS status…';
-  const clusterCheck = loadLdsCluster($('#lds-cluster'));
+  const clusterCheck = Promise.all([loadLdsCluster($('#lds-cluster')), loadLdsLiveMount($('#lds-live-mount'))]);
   try {
     const status = await request('/api/lds/status');
     if (!target.isConnected) return;

@@ -1,4 +1,5 @@
 import {ldsStatus} from './lds-status.mjs';
+import {localLdsLiveMount} from './local-host.mjs';
 import {createLdsManagement} from './lds-management.mjs';
 import {RuntimeCreateJobs} from './runtime-create-jobs.mjs';
 import {executeVerifiedWorkloadRestore} from './migration-restore-pipeline.mjs';
@@ -2624,6 +2625,24 @@ async function api(req, res, url) {
       return send(res,400,{error:'Run the LDS setup checks and confirm initialization.'});
     const result = await ldsManagement.init(input.binding);
     return send(res,result.status,result.error ? {error:result.error} : result.cluster);
+  }
+  if (url.pathname === '/api/lds/mount' && ['GET', 'POST'].includes(req.method)) {
+    if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    if (req.method === 'GET') {
+      const [mount, cluster] = await Promise.all([localLdsLiveMount(), ldsManagement.status()]);
+      const canMount = mount.available && mount.state === 'unmounted' &&
+        cluster.phase === 'initialized' && cluster.reachable >= cluster.required;
+      return send(res,200,{...mount,canMount,binding:canMount ? cluster.binding : undefined});
+    }
+    const input = await bodyJson(req);
+    if (!['mount','unmount'].includes(input.operation) || input.confirm !== true)
+      return send(res,400,{error:'Confirm the LDS mount operation.'});
+    if (input.operation === 'mount') {
+      const cluster = await ldsManagement.status();
+      if (cluster.phase !== 'initialized' || cluster.reachable < cluster.required || input.binding !== cluster.binding)
+        return send(res,409,{error:'Refresh LDS: the initialized cluster and write quorum must be available.'});
+    }
+    return send(res,200,await localLdsLiveMount(input.operation,input.binding));
   }
   if (req.method === 'GET' && url.pathname === '/api/lds/status') {
     if (!requirePermission(res, permissions, 'storage.view')) return;

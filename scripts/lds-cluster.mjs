@@ -63,7 +63,9 @@ try{
      case 'snapshots': count(0);print(await ns.listSnapshots());break;
      case 'snapshot-serve': case 'live-serve': {
        const writable=command==='live-serve';
-       count(writable?1:2);
+       if (writable && args.length === 2) {
+         if (args[1] !== binding) throw Error('LDS namespace changed before mounting');
+       } else count(writable?1:2);
        const [snapshot,socketPath]=writable?[null,args[0]]:args;
        if(!writable){
          if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(snapshot))throw Error('invalid snapshot name');

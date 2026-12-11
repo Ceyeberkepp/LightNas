@@ -39,6 +39,12 @@ test('LightNAS 0.12 setup and owner APIs', async context => {
   assert.ok(overview.appliance.permissions.includes('vms.manage'));
   assert.ok(overview.appliance.permissions.includes('network.manage'));
 
+  const mountPath = `${base}/api/lds/mount`;
+  assert.equal((await apiFetch(mountPath)).status,401);
+  for (const [input, expected] of [[{operation:'mount'},400],[{operation:'mount',confirm:true,binding:'0'.repeat(64)},409]]) {
+    response = await apiFetch(mountPath,{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(input)});
+    assert.equal(response.status,expected);
+  }
   const clusterPath = `${base}/api/lds/cluster`;
   response = await apiFetch(clusterPath);
   assert.equal(response.status, 401);
@@ -100,6 +106,7 @@ test('LightNAS 0.12 setup and owner APIs', async context => {
   });
   assert.equal(response.status, 200);
   const readerCookie = response.headers.get('set-cookie').split(';')[0];
+  assert.equal((await apiFetch(mountPath,{headers:{Cookie:readerCookie}})).status,403);
   response = await apiFetch(clusterPath, { headers: { Cookie: readerCookie } });
   assert.equal(response.status, 403);
   response = await apiFetch(clusterPath, {
