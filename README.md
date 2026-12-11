@@ -27,6 +27,8 @@ For the NAS edition:
 - **[LightNAS Support Guide](docs/LIGHTNAS-SUPPORT-GUIDE.md)** — how the NAS edition works, services, storage, apps, LXC, VMs, noVNC, networking, updates, performance and support triage.
 - **[LightNAS Knowledge Base](docs/kb/lightnas/README.md)** — installation/update, slow UI, noVNC, Windows VM performance, storage visibility, App Store, container networking, service startup, backups, file performance and support-data collection.
 
+See [product positioning, pricing, and hardware compatibility](docs/PRODUCT-POSITIONING.md) for our product direction, current qualification and comparison approach.
+
 ## Platform design targets
 
 LightNAS is being designed around a **2 GB RAM / 35 GB system-storage minimum**
