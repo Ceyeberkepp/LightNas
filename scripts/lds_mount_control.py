@@ -16,7 +16,7 @@ LOCK = threading.Lock()
 
 
 def mounted():
-    for row in Path("/proc/self/mountinfo").read_text().splitlines():
+    for row in Path("/proc/1/mountinfo").read_text().splitlines():
         local, sep, remote = row.partition(" - ")
         left, right = local.split(), remote.split()
         if not sep or len(left) < 6 or left[4] != TARGET:
@@ -88,7 +88,11 @@ def change(data):
             raise RuntimeError("LDS mount did not appear. Check the LDS service journal.")
         if current["state"] == "mounted":
             try:
-                command("/usr/sbin/runuser", "-u", "lightnas", "--", "/usr/bin/fusermount3", "-u", TARGET)
+                # The host agent uses PrivateTmp and has a separate mount namespace.
+                # PID 1 starts a fixed helper in the same namespace as the mount.
+                command("/usr/bin/systemd-run", "--quiet", "--wait", "--collect",
+                        "--unit=lightnas-lds-live-unmount", "--uid=lightnas", "--gid=lightnas",
+                        "--property=TimeoutStartSec=10s", "--", "/usr/bin/fusermount3", "-u", TARGET)
             except subprocess.SubprocessError as exc:
                 raise RuntimeError("LDS remains mounted. Close open files and retry unmounting.") from exc
             if mounted() != "unmounted":

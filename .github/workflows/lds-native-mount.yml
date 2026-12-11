@@ -3,6 +3,11 @@ on:
   pull_request:
     paths:
       - 'native/lds-mount/**'
+      - 'install.sh'
+      - 'scripts/install-lds-mount-client.sh'
+      - 'scripts/lds-live-mount.sh'
+      - 'scripts/lds_mount_control.py'
+      - 'test/lds-managed-linux-smoke.py'
       - 'src/lds-mount-*.mjs'
       - 'src/lds-namespace.mjs'
       - 'src/lds-chunk-store.mjs'
@@ -45,3 +50,12 @@ jobs:
             exit 1
           fi
           LDS_MOUNT_KERNEL=1 LDS_MOUNT_BINARY="$PWD/native/lds-mount/target/release/lds-mount" node --test test/lds-snapshot-service.test.mjs test/lds-cluster-runtime.test.mjs
+      - name: Exercise one-click client with the real appliance mount unit
+        run: |
+          ! getent passwd lightnas
+          sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin lightnas
+          stage="$(sudo mktemp -d /opt/lightnas-lds-smoke.XXXXXX)"
+          trap 'sudo rm -rf -- "$stage"' EXIT
+          sudo chmod 0755 "$stage"
+          sudo cp -a install.sh scripts src test native "$stage/"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /usr/bin/python3 "$stage/test/lds-managed-linux-smoke.py" "$(command -v node)"

@@ -24,6 +24,8 @@ class MountControlTest(unittest.TestCase):
         with patch.object(lds, "mounted", side_effect=["mounted", "unmounted", "unmounted"]), \
                 patch.object(lds, "ready", return_value=True), patch.object(lds, "command", return_value="loaded") as cmd:
             self.assertEqual(lds.change({"operation": "unmount"})["state"], "unmounted")
+            self.assertEqual(cmd.call_args_list[1].args[0], "/usr/bin/systemd-run")
+            self.assertIn("--uid=lightnas", cmd.call_args_list[1].args)
             self.assertEqual(cmd.call_args_list[1].args[-3:], ("/usr/bin/fusermount3", "-u", lds.TARGET))
             self.assertEqual(cmd.call_args_list[2].args, ("/usr/bin/systemctl", "stop", lds.UNIT))
 
