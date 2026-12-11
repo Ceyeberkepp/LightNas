@@ -108,3 +108,16 @@ test('LDS FUSE tools ship in both installers and match the booted ISO kernel', a
     }).status, expected);
   }
 });
+
+test('ISO stages the locked native LDS executable and checks it in the guest', async () => {
+  const [builder, workflow, packageScript, vm] = await Promise.all([
+    'iso/build.sh', '.github/workflows/build-iso.yml',
+    'scripts/build-lds-mount-package.sh', 'test/iso-qemu-install.py',
+  ].map(path => readFile(new URL('../' + path, import.meta.url), 'utf8')));
+  assert.match(packageScript, /cargo test --locked/);
+  assert.match(packageScript, /cargo build --release --locked/);
+  assert.match(packageScript, /x86_64-unknown-linux-musl/);
+  assert.match(workflow, /build-lds-mount-package\.sh[\s\S]+sudo env[^\n]+iso\/build\.sh/);
+  assert.match(builder, /includes\.chroot\/usr\/local\/bin\/lds-mount/);
+  assert.match(vm, /\/usr\/local\/bin\/lds-mount --version/);
+});

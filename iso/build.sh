@@ -14,6 +14,14 @@ CONTROL_CENTER_PROFILE="$(realpath -m "${LIGHTNAS_CONTROL_CENTER_PROFILE:-${REPO
   exit 1
 }
 
+# Build/test the client as an unprivileged build user before invoking this
+# root-only image assembler. No compiler or registry access in the live image.
+LDS_MOUNT_BINARY="${REPO_ROOT}/dist/lds-native/lds-mount"
+if [[ ! -f "$LDS_MOUNT_BINARY" || -L "$LDS_MOUNT_BINARY" || ! -x "$LDS_MOUNT_BINARY" ]]; then
+  echo 'Missing staged amd64 LDS client. Run bash scripts/build-lds-mount-package.sh as a build user.' >&2
+  exit 1
+fi
+
 BUILD_PACKAGES=(live-build debootstrap xorriso squashfs-tools rsync dosfstools mtools isolinux syslinux-common grub-pc-bin grub-efi-amd64-bin librsvg2-bin)
 missing_build_tools=0
 for tool in lb debootstrap xorriso unsquashfs rsvg-convert; do
@@ -415,6 +423,7 @@ INPUT
 #
 echo 'zfs' >config/includes.chroot/etc/modules-load.d/zfs.conf
 printf 'fuse\n' >config/includes.chroot/etc/modules-load.d/lightnas-fuse.conf
+install -Dm0755 -o root -g root "$LDS_MOUNT_BINARY" config/includes.chroot/usr/local/bin/lds-mount
 
 #
 # Include LightNAS application code.
@@ -1240,6 +1249,10 @@ done
 echo "Using packaged LightNAS kernel: $matched_kernel"
 # Qualify FUSE against the same kernel we will actually boot. Accept a module
 # or built-in kernel support, and require the FUSE userspace helper in the image.
+if ! grep -Eq '/usr/local/bin/lds-mount$' "$MODULE_LIST"; then
+  echo "ERROR: native LDS mount client is missing from the LightNAS filesystem." >&2
+  exit 1
+fi
 if ! grep -Eq '/usr/bin/fusermount3$' "$MODULE_LIST"; then
   echo "ERROR: fusermount3 is missing from the LightNAS filesystem." >&2
   exit 1
