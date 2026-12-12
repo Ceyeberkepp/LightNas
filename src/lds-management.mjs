@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { loadClusterConfig, privateFile } from './lds-cluster-config.mjs';
+import { ldsWriteQuorum } from './lds-replica-set.mjs';
 import { LdsRemoteStore } from './lds-transport.mjs';
 
 const run = promisify(execFile);
@@ -57,7 +58,7 @@ export function createLdsManagement({
     return {
       phase: wal ? 'initialized' : 'ready-to-configure',
       cluster: cluster.config.cluster, peers, reachable,
-      required: Math.floor(peers.length / 2) + 1,
+      required: ldsWriteQuorum(peers.length),
       canInitialize: !wal && reachable === peers.length,
       binding: cluster.binding
     };
