@@ -92,11 +92,11 @@ install_missing_packages \
 # own kernel module; an LXC guest cannot grant itself access to the device.
 if [[ ! -c /dev/fuse ]]; then
   if command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; then
-    echo "      LDS: FUSE tools installed; container host must expose /dev/fuse."
+    echo "      LDS: FUSE tools installed; this container must receive /dev/fuse from its host. For Proxmox, use the LightNAS Proxmox installer on the host."
   else
     modprobe fuse >/dev/null 2>&1 || true
     if [[ ! -c /dev/fuse ]]; then
-      echo "      LDS: FUSE tools installed; the running kernel has no visible /dev/fuse."
+      echo "      LDS: FUSE tools installed; the running kernel has no visible /dev/fuse. Native LDS mounts will be unavailable until the kernel supplies the device."
     fi
   fi
 fi
