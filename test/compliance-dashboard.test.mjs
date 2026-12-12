@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {dashboardComplianceSummary} from '../public/compliance-dashboard.js';
+import {dashboardComplianceSummary, workloadStatusRing} from '../public/compliance-dashboard.js';
 import {readFile} from 'node:fs/promises';
 
 test('host evidence counts never turn guest inventory into compliance results',()=>{
@@ -28,4 +28,19 @@ test('dashboard renders an admin-only compliance summary in place of onboarding'
   assert.match(panel,/Storage needs attention/);
   assert.match(app,/\$\{dashboardCompliancePanel\(\)\}/);
   assert.doesNotMatch(app,/Getting things done/);
+});
+
+
+test('each status ring uses the same inventory denominator and can contain both workload types',()=>{
+  assert.deepEqual(workloadStatusRing(5,10,100),{vm:5,container:10,total:15,vmPct:5,containerPct:10});
+  assert.deepEqual(workloadStatusRing(7,null,null),{vm:7,container:null,total:null,vmPct:0,containerPct:0});
+  assert.deepEqual(workloadStatusRing(null,null,100),{vm:null,container:null,total:null,vmPct:0,containerPct:0});
+});
+
+test('markup has a ring for each status and one workload color key',async()=>{
+  const app=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
+  const render=app.slice(app.indexOf('function dashboardComplianceContent'),app.indexOf('function dashboardCompliancePanel'));
+  for(const status of ['Passed','Failed','Needs review']) assert.ok(render.includes("chart('"+status+"'"));
+  assert.match(render,/ln-compliance-key/);
+  assert.match(render,/stroke-dashoffset/);
 });

@@ -1,4 +1,4 @@
-import {dashboardComplianceSummary} from './compliance-dashboard.js';
+import {dashboardComplianceSummary, workloadStatusRing} from './compliance-dashboard.js';
 import {complianceProfiles} from './compliance-profiles.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
@@ -616,22 +616,30 @@ document.addEventListener('lightnas-shares-updated', async () => {
 
 function dashboardComplianceContent(report, inventoryReady = true) {
   const {hasChecks,tally,vmUnassessed,containerUnassessed} = dashboardComplianceSummary(report, state.runtimes);
-  const chart = (label, number, kind) => {
-    const review = number === null ? (inventoryReady ? 'Unavailable' : 'Checking…') : number;
+  const inventoryTotal = vmUnassessed === null || containerUnassessed === null ? null : vmUnassessed + containerUnassessed;
+  const chart = (label, vm, container) => {
+    const {vmPct, containerPct, total} = workloadStatusRing(vm, container, inventoryTotal);
     return `<article class="ln-compliance-workload">
       <h3>${label}</h3>
+      <div class="ln-compliance-counts"><span class="ln-compliance-vm" aria-label="VMs: ${vm ?? 'unassessed'}">${vm ?? '—'}</span>
+        <span class="ln-compliance-ct" aria-label="Containers: ${container ?? 'unassessed'}">${container ?? '—'}</span></div>
       <div class="ln-compliance-ring" aria-hidden="true">
-        <svg viewBox="0 0 120 120" focusable="false"><circle class="${number > 0 ? 'ln-compliance-' + kind : 'ln-compliance-ring-empty'}" cx="60" cy="60" r="52"/></svg>
-        <div><b>${number ?? '—'}</b><small>need review</small></div>
+        <svg viewBox="0 0 120 120" focusable="false"><g transform="rotate(-90 60 60)">
+          <circle class="ln-compliance-ring-empty" cx="60" cy="60" r="52"/>
+          ${vmPct ? `<circle class="ln-compliance-vm" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${vmPct} ${100-vmPct}"/>` : ''}
+          ${containerPct ? `<circle class="ln-compliance-ct" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${containerPct} ${100-containerPct}" stroke-dashoffset="${-vmPct}"/>` : ''}
+        </g></svg><div><b>${total ?? '—'}</b></div>
       </div>
-      <dl class="ln-compliance-guests"><div><dt>Passed</dt><dd>—</dd></div><div><dt>Failed</dt><dd>—</dd></div><div><dt>Needs review</dt><dd>${review}</dd></div></dl>
     </article>`;
   };
   const host = hasChecks
     ? `Appliance only: ${tally.observed} observed · ${tally.gap} gaps · ${tally.review} need review.`
     : 'Appliance evidence unavailable.';
-  return `<div class="ln-compliance-dashboard-grid">${chart('Virtual machines',vmUnassessed,'vm')}${chart('System containers',containerUnassessed,'ct')}</div>
-    <p class="muted">No guest assessments recorded. Host checks do not count as guest passes.</p><p class="muted">${host}</p>`;
+  return `<div class="ln-compliance-dashboard-grid">
+      ${chart('Passed',null,null)}${chart('Failed',null,null)}${chart('Needs review',vmUnassessed,containerUnassessed)}
+    </div>
+    <div class="ln-compliance-key" aria-label="Workload colors"><span><i class="ln-compliance-vm" aria-hidden="true"></i> VMs</span><span><i class="ln-compliance-ct" aria-hidden="true"></i> Containers</span></div>
+    <p class="muted">${!inventoryReady ? 'Checking workload inventory. ' : ''}${inventoryReady && inventoryTotal === null ? 'Some workload inventory is unavailable. ' : ''}No guest assessments recorded. Host checks do not count as guest passes.</p><p class="muted">${host}</p>`;
 }
 
 function dashboardCompliancePanel() {
