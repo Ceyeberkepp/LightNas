@@ -1,0 +1,32 @@
+.ln-lds-workspace,.ln-lds-replicas { display:grid; gap:14px; }
+.ln-lds-workspace .panel { min-width:0; }
+.ln-lds-overview { display:grid; grid-template-columns:minmax(10rem,1fr) minmax(0,2.2fr); gap:12px; margin:12px 0 18px; }
+.ln-lds-health,.ln-lds-metric { min-width:0; padding:14px; border:1px solid var(--line); border-radius:10px; background:var(--panel-2); overflow-wrap:anywhere; }
+.ln-lds-health { display:grid; align-content:start; gap:8px; border-inline-start:3px solid var(--line-strong); }
+.ln-lds-health[data-tone="success"] { border-inline-start-color:var(--accent); }
+.ln-lds-health[data-tone="warning"] { border-inline-start-color:var(--warning); }
+.ln-lds-health[data-tone="danger"] { border-inline-start-color:var(--danger); }
+.ln-lds-health p,.ln-lds-replicas h3,.ln-lds-replicas p { margin:0; }
+.ln-lds-health strong { font-size:1.45rem; }
+.ln-lds-kicker { display:block; font-size:.74rem; font-weight:700; letter-spacing:.045em; text-transform:uppercase; color:var(--muted); }
+.ln-lds-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.ln-lds-metric { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.ln-lds-metric strong { display:block; margin:.28rem 0; font-size:1.06rem; }
+.ln-lds-ring { flex:none; width:42px; height:42px; fill:none; stroke-width:5; }
+.ln-lds-ring-track { stroke:var(--line-strong); }
+.ln-lds-ring-value { stroke:var(--accent); }
+.ln-lds-ring-value[data-tone="warning"] { stroke:var(--warning); }
+.ln-lds-ring-value[data-tone="danger"] { stroke:var(--danger); }
+.ln-lds-table-scroll { overflow:auto; }
+.ln-lds-table-scroll table { width:100%; border-collapse:collapse; text-align:start; }
+.ln-lds-table-scroll th,.ln-lds-table-scroll td { text-align:start; padding:.68rem .5rem; border-bottom:1px solid var(--line); }
+.ln-lds-table-scroll td:last-child { white-space:nowrap; }
+.ln-lds-badge { display:inline-block; padding:.22em .65em; border-radius:999px; border:1px solid var(--line-strong); background:var(--panel); font-size:.8rem; font-weight:650; }
+.ln-lds-badge[data-tone="success"] { border-color:var(--accent); }
+.ln-lds-badge[data-tone="warning"] { border-color:var(--warning); }
+.ln-lds-badge[data-tone="danger"] { border-color:var(--danger); }
+.ln-lds-runtime { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,23rem),1fr)); gap:14px; }
+.ln-lds-runtime h3,.ln-lds-runtime p { overflow-wrap:anywhere; }
+.ln-lds-setup form,.ln-lds-runtime form { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
+@media (max-width:1120px) { .ln-lds-overview { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:560px) { .ln-lds-metrics { grid-template-columns:minmax(0,1fr); } }
