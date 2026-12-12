@@ -618,10 +618,10 @@ function guidedWorkflowPanel() {
     runtimeError:state.runtimeError, canView
   });
   if (!cards.length && !warnings.length) return '';
-  return `<section class="panel ln-guided-workflows" aria-label="Getting things done">
-    <div class="panel-head"><div><h2>Getting things done</h2><p class="muted">Start here or jump directly to any existing workspace.</p></div></div>
-    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><button type="button" class="secondary" data-view-link="storage">Review storage</button></div>` : ''}
-    <div class="ln-guided-grid">${cards.map(card => `<article class="ln-guided-card"><div><h3>${escapeHtml(card.title)}</h3><small>${escapeHtml(card.status)}</small></div><p>${escapeHtml(card.description)}</p><button class="secondary" type="button" data-view-link="${card.view}">${escapeHtml(card.action)} <span aria-hidden="true">→</span></button></article>`).join('')}</div>
+  return `<section class="panel ln-guided-workflows" aria-labelledby="ln-dashboard-workspaces-title">
+    <div class="panel-head"><div><h2 id="ln-dashboard-workspaces-title">Your workspaces</h2><p class="muted">See what’s ready and jump back into your work.</p></div></div>
+    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><a class="ln-guided-warning-link" href="#storage">Review storage <span aria-hidden="true">→</span></a></div>` : ''}
+    <div class="ln-guided-grid">${cards.map(card => `<a class="ln-guided-card" href="#${escapeHtml(card.view)}"><div><h3>${escapeHtml(card.action)}</h3><small>${escapeHtml(card.status)}</small></div><p>${escapeHtml(card.description)}</p><span class="ln-guided-card-arrow" aria-hidden="true">→</span></a>`).join('')}</div>
   </section>`;
 }
 
