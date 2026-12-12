@@ -1,3 +1,4 @@
+import {makeComplianceDocumentation, makeComplianceAIBrief} from './compliance-documentation.js';
 import {dashboardComplianceSummary, workloadStatusRing} from './compliance-dashboard.js';
 import {complianceProfiles} from './compliance-profiles.js';
 import {setProfileImageSource} from './profile-image-source.js';
@@ -2794,19 +2795,30 @@ function bindComplianceScan() {
       const label = {observed:'Observed', gap:'Gap', 'not-verified':'Not verified', 'manual-review':'Manual review'};
       target.innerHTML = `<h3>${escapeHtml(report.title)}</h3><p>${escapeHtml(report.scope)}</p>
         <div class="storage-list">${report.checks.map(check => `<article class="storage-row"><div><h3>${escapeHtml(check.title)}</h3><p>${escapeHtml(check.evidence)}</p>${check.reference ? `<p class="muted">Control reference: ${escapeHtml(check.reference)}</p>` : ''}${complianceFindingActions(check)}</div><span>${escapeHtml(label[check.result] || 'Not verified')}</span></article>`).join('')}</div>`;
-      const download = document.createElement('button');
-      download.type = 'button';
-      download.className = 'secondary';
-      download.textContent = 'Download evidence JSON';
-      download.addEventListener('click', () => {
-        const url = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'lightnas-evidence-' + report.profile + '.json';
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url),1000);
-      });
-      target.append(download);
+      const downloadActions = document.createElement('div');
+      downloadActions.className = 'admin-center-row-actions';
+      function addDownload(label, suffix, format, makeContent) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary';
+        button.textContent = label;
+        button.addEventListener('click', () => {
+          const url = URL.createObjectURL(new Blob([makeContent()], {type:format}));
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'lightnas-' + report.profile + '-' + suffix;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url),1000);
+        });
+        downloadActions.append(button);
+      }
+      addDownload('Download evidence JSON','evidence.json','application/json',() => JSON.stringify(report,null,2));
+      addDownload('Download audit draft','audit-draft.md','text/markdown',() => makeComplianceDocumentation(report));
+      addDownload('Download AI drafting brief','ai-brief.txt','text/plain',() => makeComplianceAIBrief(report));
+      const note = document.createElement('p');
+      note.className = 'muted';
+      note.textContent = 'Drafts stay on this device. Review the brief before sharing it with any AI service.';
+      target.append(downloadActions,note);
     } catch (error) {
       if (target.isConnected) target.textContent = 'Unable to read appliance evidence: ' + error.message;
     } finally {
