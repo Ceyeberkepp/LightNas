@@ -28,5 +28,7 @@
 .ln-lds-runtime { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,23rem),1fr)); gap:14px; }
 .ln-lds-runtime h3,.ln-lds-runtime p { overflow-wrap:anywhere; }
 .ln-lds-setup form,.ln-lds-runtime form { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
+.ln-lds-setup form label,.ln-lds-runtime form label { display:inline-flex; align-items:center; gap:.55rem; margin:0 .6rem .45rem 0; }
+.ln-lds-workspace form input[type="checkbox"] { width:auto; flex:none; margin:0; }
 @media (max-width:1120px) { .ln-lds-overview { grid-template-columns:minmax(0,1fr); } }
 @media (max-width:560px) { .ln-lds-metrics { grid-template-columns:minmax(0,1fr); } }
