@@ -1,3 +1,4 @@
+import {complianceProfiles} from './compliance-profiles.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
@@ -2633,6 +2634,7 @@ const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['settings', 'Settings & security'],
   ['analytics', 'Analytics'],
   ['capabilities', 'Capabilities'],
+  ['compliance', 'Compliance'],
   ['integrations', 'Integrations'],
   ['migration', 'Migration Center']
 ]);
@@ -2717,6 +2719,54 @@ function adminGeneralPanel() {
     </section>`;
 }
 
+function adminCompliancePanel() {
+  return `<section class="panel" aria-labelledby="ln-readiness-title">
+    <div class="panel-head"><div><span class="eyebrow">LOCAL EVIDENCE</span><h2 id="ln-readiness-title">Compliance readiness</h2>
+    <p class="muted">Check observable settings on this appliance. A result is not certification or a complete audit.</p></div></div>
+    <form data-compliance-scan class="settings-form">
+      <label>Profile<select name="profile">${Object.entries(complianceProfiles).map(([id, profile]) => `<option value="${escapeHtml(id)}">${escapeHtml(profile.label)}</option>`).join('')}</select></label>
+      <button class="primary" type="submit">Run read-only checks</button>
+    </form>
+    <div data-compliance-results aria-live="polite"></div>
+  </section>`;
+}
+
+function bindComplianceScan() {
+  const form = $('[data-compliance-scan]');
+  const target = $('[data-compliance-results]');
+  if (!form || !target) return;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    target.textContent = 'Checking local appliance evidence…';
+    try {
+      const report = await request('/api/admin/compliance?profile=' + encodeURIComponent(form.elements.profile.value));
+      if (!target.isConnected) return;
+      const label = {observed:'Observed', gap:'Gap', 'not-verified':'Not verified', 'manual-review':'Manual review'};
+      target.innerHTML = `<h3>${escapeHtml(report.title)}</h3><p>${escapeHtml(report.scope)}</p>
+        <div class="storage-list">${report.checks.map(check => `<article class="storage-row"><div><h3>${escapeHtml(check.title)}</h3><p>${escapeHtml(check.evidence)}</p></div><span>${escapeHtml(label[check.result] || 'Not verified')}</span></article>`).join('')}</div>`;
+      const download = document.createElement('button');
+      download.type = 'button';
+      download.className = 'secondary';
+      download.textContent = 'Download evidence JSON';
+      download.addEventListener('click', () => {
+        const url = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'lightnas-evidence-' + report.profile + '.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url),1000);
+      });
+      target.append(download);
+    } catch (error) {
+      if (target.isConnected) target.textContent = 'Unable to read appliance evidence: ' + error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 function adminView() {
   const validSections = new Set(ADMIN_CENTER_SECTIONS.filter(([id]) => adminCenterSectionAllowed(id)).map(([id]) => id));
   const section = validSections.has(state.adminSection) ? state.adminSection : 'general';
@@ -2730,6 +2780,7 @@ function adminView() {
   if (section === 'settings') panel = adminEmbeddedView(settingsView());
   if (section === 'analytics') panel = adminEmbeddedView(analyticsView());
   if (section === 'capabilities') panel = adminEmbeddedView(capabilitiesView());
+  if (section === 'compliance') panel = adminCompliancePanel();
   if (section === 'integrations') panel = adminEmbeddedView(integrationsView());
   if (section === 'migration') panel = '<section class="panel"><h2>Migration Center</h2><p>Transfer from Proxmox, VMware, TrueNAS or Red Hat using guided discovery and compatibility checks.</p><button class="primary" type="button" data-open-migration-wizard>Open transfer wizard</button></section>';
 
@@ -3200,6 +3251,7 @@ function openMigrationWizardWindow() {
   dialog.showModal();
 }
 function bindViewActions() {
+  bindComplianceScan();
   document.querySelectorAll('#content [data-open-migration-wizard]').forEach(button => button.addEventListener('click', openMigrationWizardWindow));
   document.querySelectorAll('#content [data-admin-section]').forEach(button => button.addEventListener('click', () => {
     const next = button.dataset.adminSection;
