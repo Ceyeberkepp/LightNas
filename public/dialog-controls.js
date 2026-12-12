@@ -450,6 +450,14 @@ function wizardOption(value, label, selected = false) {
   return `<option value="${dialogEsc(value)}" ${selected ? 'selected' : ''}>${dialogEsc(label)}</option>`;
 }
 
+function preferredVmFirmware({windows, brandedAvailable, previousChoice}) {
+  if (windows) return 'uefi';
+  // Keep an explicit legacy or standard UEFI choice across installer changes.
+  if (previousChoice === 'bios' || previousChoice === 'uefi' ||
+      (previousChoice === 'uefi-lightnas' && brandedAvailable)) return previousChoice;
+  return brandedAvailable ? 'uefi-lightnas' : 'bios';
+}
+
 function looksLikeWindowsMedia(value) {
   const text = String(value || '').toLowerCase();
   return /(?:windows|win[-_. ]?(?:10|11)|win10|win11|windows10|windows11|windows[_ -]?server)/i.test(text);
@@ -542,7 +550,7 @@ async function showRuntimeWizard(kind) {
             <label>VLAN tag (optional)<input name="vlanTag" type="number" min="1" max="4094"></label>
             <label>MAC address (optional)<input name="macAddress" placeholder="02:00:00:00:00:10" pattern="[A-Fa-f0-9]{2}(:[A-Fa-f0-9]{2}){5}"></label>
           ` : `
-            <label>Firmware<select name="firmware"><option value="bios">BIOS / legacy</option><option value="uefi">UEFI</option>${runtime.brandedUefiAvailable?'<option value="uefi-lightnas">UEFI · LightNAS logo (no Secure Boot)</option>':''}</select></label>
+            <label>Firmware<select name="firmware"><option value="bios">BIOS / legacy</option><option value="uefi">Standard UEFI</option>${runtime.brandedUefiAvailable?'<option value="uefi-lightnas">UEFI · LightNAS logo (no Secure Boot)</option>':''}</select></label>
             <label>Disk controller<select name="diskBus"><option value="scsi">VirtIO SCSI · Linux/performance</option><option value="virtio">VirtIO block · Linux/performance</option><option value="sata">SATA · Windows/Linux installer compatible</option></select></label>
             <label>Network adapter<select name="networkModel"><option value="virtio">VirtIO · Linux/performance</option><option value="e1000">Intel E1000 · Windows compatible</option><option value="rtl8139">Realtek RTL8139</option></select></label>
             <p class="module-note" data-vm-guest-profile>LightNAS automatically selects Windows-compatible hardware when a Windows installer ISO is selected.</p>
@@ -649,6 +657,13 @@ async function showRuntimeWizard(kind) {
   }
 
   if (!isContainer && form.elements.iso) {
+    let genericFirmwareChoice = '';
+    let windowsProfileActive = false;
+    const firmware = form.elements.firmware;
+    const brandedOption = firmware.querySelector('[value="uefi-lightnas"]');
+    firmware.addEventListener('change', () => {
+      if (!windowsProfileActive) genericFirmwareChoice = firmware.value;
+    });
     const applyVmGuestProfile = () => {
       const selected = images.find(item => item.value === form.elements.iso.value);
       const media=selected?.label || form.elements.iso.value;
@@ -667,9 +682,11 @@ async function showRuntimeWizard(kind) {
         ? 'Unsupported test installations only: attaches a WinPE answer file that attempts TPM, Secure Boot and RAM check bypasses. No guarantee of updates or CPU compatibility.'
         : win11?'Windows 11 uses virtual TPM 2.0, Secure Boot-capable UEFI, and at least 4 GiB RAM, 2 vCPUs and 64 GiB disk.':'';
 
-      form.elements.firmware.value = windows ? 'uefi' : 'bios';
-      const brandedOption=form.elements.firmware.querySelector('[value="uefi-lightnas"]');
-      if(brandedOption)brandedOption.disabled=windows;
+      windowsProfileActive = windows;
+      if (brandedOption) brandedOption.disabled = windows;
+      firmware.value = preferredVmFirmware({
+        windows, brandedAvailable:Boolean(brandedOption), previousChoice:genericFirmwareChoice
+      });
       form.elements.diskBus.value = windows ? 'sata' : 'scsi';
       form.elements.networkModel.value = windows ? 'e1000' : 'virtio';
       const note = form.querySelector('[data-vm-guest-profile]');
