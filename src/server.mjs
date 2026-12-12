@@ -1232,6 +1232,7 @@ async function api(req, res, url) {
     const report = complianceReadiness(url.searchParams.get('profile') || '', {
       ownerMfa: enabledMfaMethods(account).length > 0,
       directTls: req.socket.encrypted === true,
+      negotiatedTls: req.socket.encrypted === true ? req.socket.getProtocol?.() : null,
       updateTrustConfigured: Boolean(process.env.LIGHTNAS_UPDATE_MANIFEST_URL?.trim() && process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE?.trim()),
       activityCount: Array.isArray(store.state.activity) ? store.state.activity.length : null,
       backupCount: Array.isArray(store.state.backupJobs) ? store.state.backupJobs.length : null
