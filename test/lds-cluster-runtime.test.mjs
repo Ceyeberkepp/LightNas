@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,copyFile,chmod,rm,truncate} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,copyFile,chmod,rm,truncate,appendFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawn,execFileSync} from 'node:child_process';
@@ -105,7 +105,7 @@ test('configured LDS cluster writes durable quorum, preserves old snapshots and 
   await stop(mount);
   assert.equal(await run('get',['/share/test']),'updated');
   const live=launch(dirs[3],'live-serve',[socket]);servers.push(live);await live.ready();
-  assert.deepEqual((await rpc({op:'info'})).result,{version:1,readOnly:false,snapshot:null});
+  assert.deepEqual((await rpc({op:'info'})).result,{version:1,readOnly:false,snapshot:null,append:true});
   const health = await createLdsManagement({state:dirs[3]}).status();
   assert.equal(health.phase,'initialized');
   assert.equal(health.reachable,2,'web health still probes replicas while the live bridge owns metadata');
@@ -151,9 +151,14 @@ test('configured LDS cluster writes durable quorum, preserves old snapshots and 
     assert.deepEqual(await readFile(file),input);
     await truncate(file,7);
     assert.equal((await readFile(file)).toString(),'ZZZZZZZ');
+    await appendFile(file,'-end');
+    await appendFile(join(point,'testdir','created-by-append'),'fresh');
+    assert.equal((await readFile(file)).toString(),'ZZZZZZZ-end');
+    assert.equal((await readFile(join(point,'testdir','created-by-append'))).toString(),'fresh');
     for(const i of [1,2]) await stop(servers[i]);
     await assert.rejects(writeFile(file,'X',{flag:'r+'}),{code:'EIO'});
-    assert.equal((await readFile(file)).toString(),'ZZZZZZZ');
+    await assert.rejects(appendFile(file,'Y'),{code:'EIO'});
+    assert.equal((await readFile(file)).toString(),'ZZZZZZZ-end');
    }finally{
     const info=await readFile('/proc/self/mountinfo','utf8');
     if(info.split('\n').some(line=>line.includes(' '+point+' ')&&line.includes(' lds-live '))){
@@ -165,7 +170,7 @@ test('configured LDS cluster writes durable quorum, preserves old snapshots and 
   }
   await stop(live);
   assert.equal((await run('get',['/share/live'])),payload.toString());
-  if(process.env.LDS_MOUNT_KERNEL === '1') assert.equal(await run('get',['/testdir/file']),'ZZZZZZZ');
+  if(process.env.LDS_MOUNT_KERNEL === '1') assert.equal(await run('get',['/testdir/file']),'ZZZZZZZ-end');
   assert.equal(await run('snapshot-get',['before','/share/test']),'original');
   await config(3,{mode:'namespace',peers:peers.map(p=>({...p,domain:p.domain+'-changed'}))});
   await run('get',['/share/test'],undefined,false);
