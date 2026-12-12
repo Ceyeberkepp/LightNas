@@ -1104,7 +1104,7 @@ async function loadLdsLiveMount(target) {
     const mounted = mount.state === 'mounted';
     const details = mounted ? 'Mounted at ' + mount.mountPoint
       : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
-      : !mount.available ? 'The native client, mount service, or Linux FUSE device is unavailable.'
+      : !mount.available ? (mount.reason || 'The native client, mount service, or Linux FUSE device is unavailable.')
       : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
       : 'Ready to mount the initialized namespace for testing.';
     target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
