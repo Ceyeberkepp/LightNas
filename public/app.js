@@ -2669,13 +2669,13 @@ function settingsView() {
 }
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
+  ['compliance', 'Compliance'],
   ['users', 'Users & groups'],
   ['permissions', 'Permissions'],
   ['smtp', 'Email / SMTP'],
   ['settings', 'Settings & security'],
   ['analytics', 'Analytics'],
   ['capabilities', 'Capabilities'],
-  ['compliance', 'Compliance'],
   ['integrations', 'Integrations'],
   ['migration', 'Migration Center']
 ]);
@@ -2729,6 +2729,7 @@ function adminGeneralPanel() {
 
       <div class="admin-center-section">
         <h3>Appliance and services</h3>
+        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', 'Run read-only checks and export local evidence.', adminAction('compliance','Open compliance')) : ''}
         ${adminCenterRow('Settings & security', `${appliance.deviceName || 'LightNAS'} · ${appliance.timezone || 'UTC'}`, adminAction('settings','Open settings'))}
         ${adminCenterRow('Email / SMTP', 'Configure outbound email delivery and notification relay settings.', adminAction('smtp','Configure SMTP'))}
         ${adminCenterRow('Integrations', 'Identity providers, API automation, webhooks, runtimes, and external services.', adminAction('integrations','Open integrations'))}
