@@ -92,11 +92,10 @@ and the configured identity of each replica without writing test data. When all
 replicas pass, it allows one-time namespace initialization instead of the CLI
 `init` command. The check does not certify disk durability, data integrity, or
 metadata availability. No disks, other storage pools, or datasets are modified.
+
 ## Mount prerequisites
 
-The Debian/Ubuntu one-click installer and the LightNAS ISO package `fuse3`.
-The ISO includes and loads the FUSE kernel support. This does not initialize
-a cluster, mount a namespace, or install the experimental writable client.
+The Debian/Ubuntu one-click installer installs `fuse3`. It does not initialize a cluster or mount a namespace.
 
 A Proxmox LXC guest shares the host kernel. Installing `fuse3` inside the
 guest does not expose `/dev/fuse`: the Proxmox administrator must enable

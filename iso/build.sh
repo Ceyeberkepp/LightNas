@@ -307,7 +307,6 @@ ffmpeg
 imagemagick
 qrencode
 acl
-fuse3
 novnc
 iproute2
 nftables
@@ -414,7 +413,6 @@ INPUT
 # Make ZFS available for normal LightNAS boots.
 #
 echo 'zfs' >config/includes.chroot/etc/modules-load.d/zfs.conf
-printf 'fuse\n' >config/includes.chroot/etc/modules-load.d/lightnas-fuse.conf
 
 #
 # Include LightNAS application code.
@@ -1238,29 +1236,6 @@ done
   exit 1
 }
 echo "Using packaged LightNAS kernel: $matched_kernel"
-# Qualify FUSE against the same kernel we will actually boot. Accept a module
-# or built-in kernel support, and require the FUSE userspace helper in the image.
-if ! grep -Eq '/usr/bin/fusermount3$' "$MODULE_LIST"; then
-  echo "ERROR: fusermount3 is missing from the LightNAS filesystem." >&2
-  exit 1
-fi
-if ! awk -v path="/${matched_kernel}/kernel/fs/fuse/" '
-  index($0, path) && $0 ~ /\/fuse\.ko(\.(xz|zst|gz))?$/ { found = 1 }
-  END { exit !found }
-' "$MODULE_LIST"; then
-  fuse_builtin=""
-  for prefix in usr/lib lib; do
-    fuse_builtin="$(unsquashfs -cat "$SQUASHFS" "$prefix/modules/$matched_kernel/modules.builtin" 2>/dev/null)" || continue
-    if grep -Eq '(^|/)fs/fuse/fuse\.ko$' <<<"$fuse_builtin"; then break; fi
-    fuse_builtin=""
-  done
-  if ! grep -Eq '(^|/)fs/fuse/fuse\.ko$' <<<"$fuse_builtin"; then
-    echo "ERROR: FUSE is unavailable in the packaged kernel $matched_kernel." >&2
-    exit 1
-  fi
-fi
-echo "FUSE userspace and packaged-kernel support verified."
-
 SYNC_TEMP="$(mktemp -d)"
 trap 'rm -f "$MODULE_LIST"; rm -rf "$SYNC_TEMP"' EXIT
 for part in vmlinuz initrd.img; do
