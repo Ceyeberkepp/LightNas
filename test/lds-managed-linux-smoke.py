@@ -2,7 +2,6 @@
 import json
 import os
 import pwd
-import re
 import socket
 import stat
 import subprocess
@@ -112,9 +111,7 @@ def fixture():
 
             runtime_config.parent.mkdir(mode=0o755, exist_ok=True)
             runtime_config.write_text(f"LIGHTNAS_LDS_STATE_DIR={state}\nPATH={env['PATH']}\n")
-            body = re.search(r'cat >/etc/systemd/system/lightnas-lds-live.service <<EOF\n(.*?)\nEOF',
-                             (ROOT / "install.sh").read_text(), re.S).group(1)
-            unit.write_text(body.replace("${INSTALL_DIRECTORY}", str(ROOT))+"\n")
+            run("/bin/bash", str(ROOT / "scripts/setup-lds-managed-mount.sh"), "--install-unit")
             run("systemctl", "daemon-reload")
             assert json.loads(controller("mount", binding).stdout)["state"] == "mounted"
             target = Path(control.TARGET)
