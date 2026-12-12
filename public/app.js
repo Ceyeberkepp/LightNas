@@ -1051,7 +1051,7 @@ function ldsView() {
     <section class="panel"><h2>Native filesystem</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>`;
 }
 
-async function loadLdsCluster(target) {
+async function loadLdsCluster(target, mountTarget) {
   if (!target) return;
   try {
     const cluster = await request('/api/lds/cluster');
@@ -1083,7 +1083,9 @@ async function loadLdsCluster(target) {
       if (refresh) refresh.disabled = true;
       try {
         await request('/api/lds/cluster', { method:'POST', body:JSON.stringify({ confirm:true, binding:cluster.binding }) });
-        await loadLdsCluster(target);
+        if (target.isConnected) {
+          await Promise.all([loadLdsCluster(target, mountTarget), loadLdsLiveMount(mountTarget)]);
+        }
       } catch (error) {
         if (target.isConnected) toast(error.message);
       } finally {
@@ -1096,11 +1098,16 @@ async function loadLdsCluster(target) {
   }
 }
 
+const ldsMountRequests = new WeakMap();
+
 async function loadLdsLiveMount(target) {
-  if (!target) return;
+  if (!target?.isConnected) return;
+  const current = {};
+  ldsMountRequests.set(target, current);
+  const isCurrent = () => target.isConnected && ldsMountRequests.get(target) === current;
   try {
     const mount = await request('/api/lds/mount');
-    if (!target.isConnected) return;
+    if (!isCurrent()) return;
     const mounted = mount.state === 'mounted';
     const details = mounted ? 'Mounted at ' + mount.mountPoint
       : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
@@ -1131,7 +1138,7 @@ async function loadLdsLiveMount(target) {
       }
     };
   } catch (error) {
-    if (target.isConnected) target.textContent = 'Unable to check managed LDS mount: ' + error.message;
+    if (isCurrent()) target.textContent = 'Unable to check managed LDS mount: ' + error.message;
   }
 }
 
@@ -1143,7 +1150,8 @@ async function loadLdsStatus(target) {
     refresh.onclick = () => loadLdsStatus(target);
   }
   target.textContent = 'Checking LDS status…';
-  const clusterCheck = Promise.all([loadLdsCluster($('#lds-cluster')), loadLdsLiveMount($('#lds-live-mount'))]);
+  const mountTarget = $('#lds-live-mount');
+  const clusterCheck = Promise.all([loadLdsCluster($('#lds-cluster'), mountTarget), loadLdsLiveMount(mountTarget)]);
   try {
     const status = await request('/api/lds/status');
     if (!target.isConnected) return;
