@@ -1,0 +1,23 @@
+.ln-support-workspace { display:grid; gap:14px; }
+.ln-support-workspace [hidden] { display:none !important; }
+.ln-support-queue { display:grid; grid-template-columns:minmax(0,2.1fr) minmax(14rem,1fr); gap:1px; border:1px solid var(--line); border-radius:12px; background:var(--line); overflow:hidden; }
+.ln-support-list,.ln-support-detail,.ln-support-compose,.ln-support-guides { padding:1rem; background:var(--panel); min-width:0; }
+.ln-support-compose,.ln-support-guides { border:1px solid var(--line); border-radius:12px; }
+.ln-support-toolbar,.ln-support-filters { display:flex; gap:.65rem; flex-wrap:wrap; align-items:end; }
+.ln-support-toolbar { justify-content:flex-end; }
+.ln-support-filters label { display:grid; gap:.3rem; font-size:.82rem; font-weight:600; }
+.ln-support-filters label:first-child { flex:1; min-width:12rem; }
+.ln-support-filters input,.ln-support-filters select { min-height:38px; width:100%; }
+.ln-support-table-scroll { overflow:auto; }
+.ln-support-queue table { width:100%; border-collapse:collapse; font-size:.88rem; }
+.ln-support-queue th,.ln-support-queue td { padding:.65rem .5rem; text-align:left; border-bottom:1px solid var(--line); }
+.ln-support-queue td:not(:first-child) { white-space:nowrap; }
+.ln-support-queue td button { background:transparent; border:0; color:var(--text); padding:.3rem; text-align:left; font-weight:650; overflow-wrap:anywhere; }
+.ln-support-queue td button[aria-pressed="true"] { background:var(--panel-2); border-radius:6px; text-decoration:underline; }
+.ln-support-detail h3,.ln-support-id { overflow-wrap:anywhere; }
+.ln-support-detail dl div { margin:.7rem 0; } .ln-support-detail dd { margin:.2rem 0 0; }
+.ln-support-detail dt,.ln-support-kicker { font-weight:650; font-size:.76rem; text-transform:uppercase; letter-spacing:.055em; }
+.ln-support-status { display:inline-block; padding:.22rem .5rem; border-radius:999px; background:var(--panel-2); border:1px solid var(--line); text-transform:capitalize; }
+.ln-support-status[data-tone="done"],.ln-support-status[data-tone="active"] { border-color:var(--accent); }
+.ln-support-guides pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:28rem; overflow:auto; }
+@media (max-width:940px) { .ln-support-queue { grid-template-columns:minmax(0,1fr); } }
