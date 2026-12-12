@@ -47,9 +47,23 @@ test('only verified unexpired receipts with explicit support grant a server-side
   assert.equal(await module.supportAuthorization({instanceId:'a'}),valid.payload+'.'+valid.signature);
   const status=await module.licenseStatus({instanceId:'a',version:'0.12.0'});
   assert.equal(status.supportAvailable,true);assert.equal('signature' in status,false);
-  const community=await set({edition:'community'});
+  const community=await set({edition:'community',features:{support:true,priority_support:true,premium_support:true,distributed_lds:true,live_migration:true,compliance_assessments:true,remote_assistance:true}});
   assert.equal(await module.supportAuthorization({instanceId:'a'}),community.payload+'.'+community.signature);
-  assert.equal((await module.licenseStatus({instanceId:'a'})).supportAvailable,true);
+  const communityStatus=await module.licenseStatus({instanceId:'a'});
+  assert.equal(communityStatus.edition,'community');
+  assert.equal(communityStatus.communityUse,true);
+  assert.equal(communityStatus.enterpriseUseAllowed,false);
+  assert.equal(communityStatus.productionAllowed,false);
+  assert.equal(communityStatus.supportAvailable,true);
+  assert.deepEqual(communityStatus.features,{support:true,priority_support:true,premium_support:true});
+  await set({edition:'enterprise',features:{support:true,distributed_lds:true}});
+  const enterpriseStatus=await module.licenseStatus({instanceId:'a'});
+  assert.equal(enterpriseStatus.enterpriseUseAllowed,true);
+  assert.equal(enterpriseStatus.features.distributed_lds,true);
+  await set({edition:'community',features:{support:false,premium_support:true,live_migration:true}});
+  const unpaidStatus=await module.licenseStatus({instanceId:'a'});
+  assert.equal(unpaidStatus.supportAvailable,false);
+  assert.deepEqual(unpaidStatus.features,{});
   for(const overrides of [{edition:'community',features:{}},{features:{support:false}},{expiresAt:new Date(0).toISOString()},{instanceId:'b'},{expiresAt:null}]){
    await set(overrides);await assert.rejects(module.supportAuthorization({instanceId:'a'}),{status:403});
    assert.equal((await module.licenseStatus({instanceId:'a'})).supportAvailable,false);
