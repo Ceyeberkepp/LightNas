@@ -10,9 +10,12 @@ const publicKeyFile = String(process.env.LIGHTNAS_LICENSE_PUBLIC_KEY_FILE || '/e
 
 function validReceiptPayload(payload, instanceId) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
-  if (String(payload.instanceId || '') !== String(instanceId || '')) return false;
+  if (typeof instanceId !== 'string' || !instanceId.trim() || payload.instanceId !== instanceId) return false;
   if (!['community', 'pro', 'enterprise'].includes(String(payload.edition || ''))) return false;
-  if (payload.expiresAt && !Number.isFinite(Date.parse(payload.expiresAt))) return false;
+  if (payload.lifetime === true) return payload.edition === 'enterprise' && payload.expiresAt === null;
+  // Paid timed receipts must carry an explicit finite expiry; omission is not lifetime access.
+  if (payload.edition !== 'community' && (typeof payload.expiresAt !== 'string' || !payload.expiresAt.trim())) return false;
+  if (payload.expiresAt != null && (typeof payload.expiresAt !== 'string' || !Number.isFinite(Date.parse(payload.expiresAt)))) return false;
   return true;
 }
 
@@ -114,6 +117,7 @@ export async function licenseStatus({ instanceId, version }) {
     edition,
     verified: Boolean(payload),
     expiresAt: payload?.expiresAt || null,
+    lifetime: Boolean(payload?.lifetime === true),
     features: payload && payload.features && typeof payload.features === 'object' ? payload.features : {},
     serverConfigured: Boolean(licenseServer && verificationKey),
     instanceId,

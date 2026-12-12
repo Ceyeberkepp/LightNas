@@ -134,3 +134,20 @@ test('deadline remains active while the license response body stalls', async () 
     assert.equal((await status(ctx)).productionAllowed, false);
   } finally { globalThis.setTimeout = originalSetTimeout; }
 }));
+
+test('signed lifetime Enterprise license survives reload without an expiry', async () => fixture(async ctx => {
+  const receipt=ctx.makeReceipt({edition:'enterprise',lifetime:true,expiresAt:null,features:{saml_sso:true}});
+  globalThis.fetch=async()=>new Response(JSON.stringify(receipt),{status:200});
+  const result=await ctx.verifyLicense({licenseKey:'example-license-key',instanceId:'appliance-a',version:'0.12.0'});
+  assert.equal(result.lifetime,true);
+  assert.equal(result.enterpriseUseAllowed,true);
+  assert.equal(result.expiresAt,null);
+  const reloaded=await import(`../src/license.mjs?case=${++caseNumber}`);
+  assert.equal((await status(reloaded)).lifetime,true);
+  assert.equal((await reloaded.licenseStatus({instanceId:'other',version:'0.12.0'})).enterpriseUseAllowed,false);
+}));
+test('lifetime flag cannot turn a timed receipt into perpetual access',async()=>fixture(async ctx=>{
+  const receipt=ctx.makeReceipt({edition:'enterprise',lifetime:true});
+  await writeFile(ctx.receiptFile,JSON.stringify(receipt));
+  assert.equal((await status(ctx)).enterpriseUseAllowed,false);
+}));
