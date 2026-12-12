@@ -128,13 +128,23 @@ export async function licenseStatus({ instanceId, version }) {
   }
   const edition = payload ? payload.edition : 'community';
   const paidProduction = Boolean(payload && ['pro', 'enterprise'].includes(edition));
+  const supportAvailable = hasPaidSupport(payload);
+  // Community receipts are a support add-on, never an Enterprise feature source.
+  const receiptFeatures = payload?.features;
+  const features = edition === 'community'
+    ? (supportAvailable ? {
+      support: true,
+      ...(receiptFeatures.priority_support === true ? { priority_support: true } : {}),
+      ...(receiptFeatures.premium_support === true ? { premium_support: true } : {})
+    } : {})
+    : (receiptFeatures && typeof receiptFeatures === 'object' && !Array.isArray(receiptFeatures) ? receiptFeatures : {});
   return {
     edition,
     verified: Boolean(payload),
     expiresAt: payload?.expiresAt || null,
-    features: payload && payload.features && typeof payload.features === 'object' ? payload.features : {},
+    features,
     serverConfigured: Boolean(licenseServer && verificationKey),
-    supportAvailable: hasPaidSupport(payload),
+    supportAvailable,
     instanceId,
     version,
     licenseName: 'LightNAS Development and Community Evaluation License',
