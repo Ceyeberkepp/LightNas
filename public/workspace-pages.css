@@ -280,11 +280,14 @@ dialog.ln-management-editor .form-error:not(:empty) {margin-top:12px;overflow-wr
 /* NAS task guidance: existing LightNAS colors, typography, and layout. */
 #content[data-current-view="home"] .ln-guided-workflows {margin-top:12px;padding:14px;}
 .ln-guided-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:10px;}
-.ln-guided-card {display:flex;flex-direction:column;gap:7px;min-width:0;padding:12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel-2);}
-.ln-guided-card h3 {margin:0;font-size:14px;}
-.ln-guided-card small {color:var(--muted);}
-.ln-guided-card p {margin:0;color:var(--muted);font-size:12px;flex:1;}
-.ln-guided-card button {align-self:flex-start;max-width:100%;white-space:normal;text-align:left;}
+.ln-guided-workflows .ln-guided-card {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px 12px;min-width:0;padding:13px;border:1px solid color-mix(in srgb,var(--accent) 24%,var(--line));border-radius:var(--radius);background:color-mix(in srgb,var(--accent) 5%,var(--panel));color:var(--text);text-decoration:none;}
+.ln-guided-workflows .ln-guided-card:hover {border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--panel));}
+.ln-guided-workflows :is(.ln-guided-card,.ln-guided-warning-link):focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
+.ln-guided-card h3 {margin:0 0 3px;font-size:14px;}
+.ln-guided-card small {color:var(--muted);overflow-wrap:anywhere;}
+.ln-guided-card p {grid-column:1 / -1;grid-row:2;margin:0;color:var(--muted);font-size:12px;}
+.ln-guided-card-arrow {grid-column:2;grid-row:1;color:color-mix(in srgb,var(--accent) 74%,var(--text));font-size:17px;font-weight:750;}
+.ln-guided-warning-link {display:inline-block;color:var(--text);text-underline-offset:3px;}
 .ln-guided-warning {border:1px solid var(--warning);border-radius:var(--radius);padding:10px;margin-bottom:12px;}
 .ln-guided-warning ul {margin:6px 0 10px;padding-left:20px;overflow-wrap:anywhere;}
 .share-addresses .ln-share-connect {display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;}
