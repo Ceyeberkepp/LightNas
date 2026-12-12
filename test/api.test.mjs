@@ -47,6 +47,12 @@ test('LightNAS 0.12 setup and owner APIs', async context => {
   const evidence = await check.json();
   assert.equal(evidence.profile,'hipaa');
   assert.equal(evidence.checks.find(c => c.id === 'transport').result,'not-verified');
+  assert.equal(evidence.checks.find(c => c.id === 'transport').reference,'45 CFR § 164.312(e)(1)');
+  const school = await apiFetch(`${base}/api/admin/compliance?profile=ferpa`,{headers:{Cookie:cookie}});
+  assert.equal(school.status,200);
+  const schoolEvidence = await school.json();
+  assert.ok(schoolEvidence.checks.some(c => c.id === 'ferpa-disclosure'));
+  assert.ok(schoolEvidence.checks.every(c => c.result === 'manual-review'));
   assert.equal((await apiFetch(`${base}/api/admin/compliance?profile=unknown`,{headers:{Cookie:cookie}})).status,400);
   const mountPath = `${base}/api/lds/mount`;
   assert.equal((await apiFetch(mountPath)).status,401);

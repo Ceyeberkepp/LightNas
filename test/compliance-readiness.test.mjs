@@ -21,7 +21,8 @@ test('appliance readiness reports explicit gaps and does not leak configuration 
   const checks=Object.fromEntries(report.checks.map(item=>[item.id,item]));
   assert.equal(checks['admin-mfa'].result,'gap');
   assert.equal(checks.transport.result,'not-verified');
-  assert.equal(checks['update-trust'].result,'observed');
+  assert.equal(checks['local-audit'].result,'observed');
+  assert.equal(checks['local-audit'].reference,'45 CFR § 164.312(b)');
   assert.match(checks['backup-config'].evidence,/restores were not tested/i);
   assert.equal(checks['rest-encryption'].result,'manual-review');
   assert.equal(report.assessedAt,'2026-01-01T00:00:00.000Z');
@@ -29,8 +30,21 @@ test('appliance readiness reports explicit gaps and does not leak configuration 
 });
 
 test('unavailable input stays not verified rather than pass or fail',()=>{
-  const report=complianceReadiness('soc2',{backupCount:-4,activityCount:'1'});
+  const report=complianceReadiness('baseline',{backupCount:-4,activityCount:'1'});
   for(const id of ['admin-mfa','local-audit','backup-config']){
     assert.equal(report.checks.find(check=>check.id===id).result,'not-verified');
   }
+});
+
+test('framework runs select relevant signals and never treat FERPA logs as disclosure proof', () => {
+  const evidence = {ownerMfa:false, directTls:true, activityCount:7, backupCount:1, updateTrustConfigured:true};
+  for (const id of ['gdpr','soc2','hipaa','fedramp','cmmc','iso27001','ferpa','publicsector']) {
+    const report = complianceReadiness(id,evidence);
+    assert.ok(report.checks.filter(check => check.reference && check.result === 'manual-review').length >= 2);
+    assert.equal(new Set(report.checks.map(check => check.id)).size,report.checks.length);
+  }
+  assert.ok(!complianceReadiness('gdpr',evidence).checks.some(check => check.id === 'local-audit'));
+  assert.ok(complianceReadiness('fedramp',evidence).checks.some(check => check.id === 'local-audit' && check.reference === 'AU-12'));
+  assert.ok(complianceReadiness('ferpa',evidence).checks.every(check => check.result === 'manual-review'));
+  assert.ok(complianceReadiness('publicsector',evidence).checks.every(check => check.result === 'manual-review'));
 });
