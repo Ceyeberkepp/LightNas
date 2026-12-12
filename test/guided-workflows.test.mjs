@@ -46,3 +46,19 @@ test('copyable addresses only include supplied protocols and preserve exact addr
   ]);
   assert.deepEqual(shareConnectionEntries({nfs:'nas:/srv/files'}),[['NFS','nas:/srv/files']]);
 });
+
+test('dashboard workspaces use branded links without changing their access model', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const [js, css] = await Promise.all([
+    readFile(new URL('../public/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../public/workspace-pages.css', import.meta.url), 'utf8')
+  ]);
+  const panel = js.slice(js.indexOf('function guidedWorkflowPanel'), js.indexOf('function homeView'));
+  assert.match(panel, /Your workspaces/);
+  assert.match(panel, /<a class="ln-guided-card" href="#/);
+  assert.doesNotMatch(panel, /class="secondary"/);
+  assert.match(panel, /Storage needs attention/);
+  assert.match(panel, /guidedWorkflowModel\(/);
+  assert.match(css, /\.ln-guided-workflows \.ln-guided-card[^{}]*\{[^}]*var\(--accent\)/);
+  assert.match(css, /\.ln-guided-card,\.ln-guided-warning-link\):focus-visible/);
+});
