@@ -35,6 +35,27 @@ const profileControls = Object.freeze({
   }
 });
 
+function managementTransportCheck({directTls, negotiatedTls}) {
+  // The TLS socket is authoritative for this request, not a proxy header.
+  const modern = negotiatedTls === 'TLSv1.2' || negotiatedTls === 'TLSv1.3';
+  const legacy = negotiatedTls === 'TLSv1' || negotiatedTls === 'TLSv1.1';
+  let result = 'not-verified';
+  let evidence = 'Direct TLS was not observed. Check TLS termination at your proxy or client separately.';
+  if (directTls === true) {
+    if (modern) {
+      result = 'observed';
+      evidence = `Live connection check: this request negotiated ${negotiatedTls} directly with LightNAS. Other clients, protocols, certificates and proxy settings were not tested.`;
+    } else if (legacy) {
+      result = 'gap';
+      evidence = `Live connection check: this request negotiated legacy ${negotiatedTls} directly with LightNAS. The appliance transport baseline is TLS 1.2 or newer.`;
+    } else {
+      evidence = 'Direct TLS was present but its negotiated version could not be verified.';
+    }
+  }
+  return {id:'transport', title:'Management transport on this request',
+    method:'live-connection', result, evidence};
+}
+
 // These are local point-in-time observations, not attestations or a full
 // framework crosswalk. Do not inspect files, accounts, keys, or event payloads.
 export function complianceReadiness(id, evidence, clock = () => new Date()) {
@@ -52,10 +73,7 @@ export function complianceReadiness(id, evidence, clock = () => new Date()) {
         result:evidence.ownerMfa === true ? 'observed' : evidence.ownerMfa === false ? 'gap' : 'not-verified',
         evidence:evidence.ownerMfa === true ? 'At least one supported MFA method is configured for the signed-in administrator.'
           : evidence.ownerMfa === false ? 'No supported MFA method is configured for the signed-in administrator.' : 'MFA state unavailable.'},
-      {id:'transport', title:'Management transport on this request',
-        result:evidence.directTls === true ? 'observed' : 'not-verified',
-        evidence:evidence.directTls === true ? 'This connection used TLS directly to LightNAS.'
-          : 'Direct TLS was not observed. Check TLS termination at your proxy or client separately.'},
+      managementTransportCheck(evidence),
       {id:'update-trust', title:'Signed-update settings',
         result:evidence.updateTrustConfigured === true ? 'observed' : 'not-verified',
         evidence:evidence.updateTrustConfigured === true ? 'Manifest and trust-anchor settings are present; signature validity and patch level were not tested.'
