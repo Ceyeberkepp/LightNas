@@ -1,4 +1,5 @@
 export const complianceProfiles = Object.freeze({
+  baseline: {label:'LightNAS appliance baseline',source:null,manual:'Review workload scope and applicable organization or contract requirements; no individual guest has been assessed.'},
   gdpr: {label:'GDPR security readiness',source:'https://eur-lex.europa.eu/eli/reg/2016/679/oj',manual:'Review data inventory, processing purpose, retention and rights handling for the actual deployment.'},
   soc2: {label:'SOC 2 readiness',source:'https://www.aicpa-cima.com/resources/landing/system-and-organization-controls-soc-suite-of-services',manual:'Define system scope and applicable Trust Services Criteria; gather evidence across the audit period.'},
   hipaa: {label:'HIPAA Security Rule readiness',source:'https://www.hhs.gov/hipaa/for-professionals/security/laws-regulations/index.html',manual:'Document the ePHI risk analysis, policies, applicable agreements and safeguards outside this appliance.'},

@@ -1,3 +1,4 @@
+import {dashboardComplianceSummary} from './compliance-dashboard.js';
 import {complianceProfiles} from './compliance-profiles.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
@@ -613,17 +614,49 @@ document.addEventListener('lightnas-shares-updated', async () => {
   catch (error) { toast('Share saved. Refresh to update the list: ' + error.message); }
 });
 
-function guidedWorkflowPanel() {
-  const {cards,warnings} = guidedWorkflowModel({
-    overview:state.overview, users:state.users, runtimes:state.runtimes,
-    runtimeError:state.runtimeError, canView
-  });
-  if (!cards.length && !warnings.length) return '';
-  return `<section class="panel ln-guided-workflows" aria-label="Getting things done">
-    <div class="panel-head"><div><h2>Getting things done</h2><p class="muted">Start here or jump directly to any existing workspace.</p></div></div>
-    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><button type="button" class="secondary" data-view-link="storage">Review storage</button></div>` : ''}
-    <div class="ln-guided-grid">${cards.map(card => `<article class="ln-guided-card"><div><h3>${escapeHtml(card.title)}</h3><small>${escapeHtml(card.status)}</small></div><p>${escapeHtml(card.description)}</p><button class="secondary" type="button" data-view-link="${card.view}">${escapeHtml(card.action)} <span aria-hidden="true">→</span></button></article>`).join('')}</div>
+function dashboardComplianceContent(report, inventoryReady = true) {
+  const {hasChecks,tally,vmUnassessed,containerUnassessed} = dashboardComplianceSummary(report, state.runtimes);
+  const chart = (label, number, kind) => {
+    const review = number === null ? (inventoryReady ? 'Unavailable' : 'Checking…') : number;
+    return `<article class="ln-compliance-workload">
+      <h3>${label}</h3>
+      <div class="ln-compliance-ring" aria-hidden="true">
+        <svg viewBox="0 0 120 120" focusable="false"><circle class="${number > 0 ? 'ln-compliance-' + kind : 'ln-compliance-ring-empty'}" cx="60" cy="60" r="52"/></svg>
+        <div><b>${number ?? '—'}</b><small>need review</small></div>
+      </div>
+      <dl class="ln-compliance-guests"><div><dt>Passed</dt><dd>—</dd></div><div><dt>Failed</dt><dd>—</dd></div><div><dt>Needs review</dt><dd>${review}</dd></div></dl>
+    </article>`;
+  };
+  const host = hasChecks
+    ? `Appliance only: ${tally.observed} observed · ${tally.gap} gaps · ${tally.review} need review.`
+    : 'Appliance evidence unavailable.';
+  return `<div class="ln-compliance-dashboard-grid">${chart('Virtual machines',vmUnassessed,'vm')}${chart('System containers',containerUnassessed,'ct')}</div>
+    <p class="muted">No guest assessments recorded. Host checks do not count as guest passes.</p><p class="muted">${host}</p>`;
+}
+
+function dashboardCompliancePanel() {
+  const {warnings} = guidedWorkflowModel({overview:state.overview,canView});
+  const canReview = state.overview?.appliance?.role === 'administrator';
+  if (!canReview && !warnings.length) return '';
+  return `<section class="panel ln-guided-workflows ln-compliance-dashboard" aria-labelledby="ln-dashboard-readiness-title">
+    <div class="panel-head"><div><h2 id="ln-dashboard-readiness-title">${canReview ? 'Compliance status' : 'Storage status'}</h2>
+    <p class="muted">${canReview ? 'Local evidence and workloads that still need assessment.' : 'Storage alerts for this appliance.'}</p></div>
+    ${canReview ? '<button class="panel-link" type="button" data-open-compliance-center>Open Compliance →</button>' : ''}</div>
+    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><a class="panel-link" href="#storage">Review storage →</a></div>` : ''}
+    ${canReview ? `<div data-dashboard-compliance aria-live="polite"><p class="muted">Checking local evidence…</p>${dashboardComplianceContent(null,false)}</div>` : ''}
   </section>`;
+}
+
+let dashboardComplianceRequest = null;
+async function loadDashboardCompliance(target) {
+  if (!target) return;
+  if (!dashboardComplianceRequest) {
+    dashboardComplianceRequest = request('/api/admin/compliance?profile=baseline')
+      .catch(() => null).finally(() => {dashboardComplianceRequest=null;});
+  }
+  const guestInventory = !state.runtimes && !state.runtimeError ? loadRuntimes() : Promise.resolve();
+  const [report] = await Promise.all([dashboardComplianceRequest, guestInventory]);
+  if (target.isConnected) target.innerHTML = dashboardComplianceContent(report);
 }
 
 function homeView() {
@@ -659,7 +692,7 @@ function homeView() {
       </article>
       <section class="overview-graph-panel"><nav class="overview-graph-tabs" aria-label="Performance graph">${graphButtons}</nav>${graph}</section>
     </section>
-    ${guidedWorkflowPanel()}
+    ${dashboardCompliancePanel()}
     <section class="dashboard-grid overview-bottom-grid">
       <article class="panel overview-compute-panel"><div class="panel-head"><div><h2>Installed compute</h2><p class="muted">Virtual machines, native containers, and App Store applications.</p></div><button class="panel-link" data-view-link="containers">Open compute</button></div>${overviewComputeInventory()}</article>
       <article class="panel"><div class="panel-head"><h2>Recent activity</h2></div><div class="activity-list">${activity.length ? activity.slice(0, 5).map(item => `<div class="activity"><span class="activity-icon">${item.type === 'setup' ? '✓' : '↗'}</span><div><b>${escapeHtml(item.message)}</b><time>${relativeTime(item.timestamp)}</time></div></div>`).join('') : '<p class="muted">No recent activity.</p>'}</div></article>
@@ -3191,6 +3224,7 @@ function render(view) {
   applyWorkspaceMode();
   bindViewActions();
   if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
+  if (state.view === 'home') void loadDashboardCompliance(content.querySelector('[data-dashboard-compliance]'));
   content.querySelectorAll('.ln-workspace-nav [aria-current="page"], .admin-center-nav-item.active').forEach(currentSection => {
     const nav = currentSection.parentElement;
     const itemRect = currentSection.getBoundingClientRect();
@@ -3252,6 +3286,12 @@ function openMigrationWizardWindow() {
 }
 function bindViewActions() {
   bindComplianceScan();
+  $('[data-open-compliance-center]')?.addEventListener('click', () => {
+    if (!adminCenterSectionAllowed('compliance')) return;
+    state.adminSection = 'compliance';
+    localStorage.setItem('lightnas-admin-section','compliance');
+    location.hash = 'admin';
+  });
   document.querySelectorAll('#content [data-open-migration-wizard]').forEach(button => button.addEventListener('click', openMigrationWizardWindow));
   document.querySelectorAll('#content [data-admin-section]').forEach(button => button.addEventListener('click', () => {
     const next = button.dataset.adminSection;

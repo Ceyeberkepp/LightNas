@@ -12,7 +12,7 @@ test('profiles produce distinct manual work and refuse unknown identifiers',()=>
     assert.match(report.scope,/No certification/);
     manuals.add(review.evidence);
   }
-  assert.equal(manuals.size,8);
+  assert.equal(manuals.size,Object.keys(complianceProfiles).length);
   assert.equal(complianceReadiness('__proto__',{}),null);
 });
 
