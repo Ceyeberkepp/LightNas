@@ -39,14 +39,22 @@ terminal.open(terminalElement);
 const fit = () => {
   try { fitAddon.fit(); } catch {}
 };
-requestAnimationFrame(() => { fit(); terminal.focus(); });
 let fitFrame = 0;
-const observer = new ResizeObserver(() => {
+let focusAfterFit = false;
+function scheduleFit(focus = false) {
+  if (closing) return;
+  focusAfterFit ||= focus;
   if (fitFrame) return;
-  fitFrame = requestAnimationFrame(() => { fitFrame = 0; fit(); });
-});
-observer.observe(terminalElement);
-terminalElement.addEventListener('pointerdown', () => terminal.focus());
+  fitFrame = requestAnimationFrame(() => {
+    fitFrame = 0;
+    if (closing) return;
+    fit();
+    if (focusAfterFit) terminal.focus();
+    focusAfterFit = false;
+  });
+}
+const observer = new ResizeObserver(() => scheduleFit());
+terminalElement.addEventListener('pointerdown', () => { if (!closing) terminal.focus(); });
 
 const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 let socket = null;
@@ -124,12 +132,30 @@ function connect() {
   });
 }
 
-window.addEventListener('pagehide', () => {
+window.addEventListener('pagehide', event => {
   closing = true;
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
   observer.disconnect();
   if (fitFrame) cancelAnimationFrame(fitFrame);
-  socket?.close();
-  terminal.dispose();
+  fitFrame = 0;
+  focusAfterFit = false;
+  // A cached page can be restored with its JavaScript state intact. Close
+  // the session for now, but keep the Xterm instance and its scrollback.
+  const oldSocket = socket;
+  socket = null;
+  oldSocket?.close();
+  if (!event.persisted) terminal.dispose();
 });
+window.addEventListener('pageshow', event => {
+  if (!event.persisted || !closing) return;
+  closing = false;
+  attempts = 0;
+  observer.observe(terminalElement);
+  scheduleFit(true);
+  terminal.writeln('\r\n[Restoring terminal; opening a new shell session.]');
+  connect();
+});
+observer.observe(terminalElement);
+scheduleFit(true);
 connect();
