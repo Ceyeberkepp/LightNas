@@ -24,6 +24,8 @@ test('render updates every navigation item and reaches action binding', () => {
     homeView:()=>'<h1>Overview</h1>',
     applyWorkspaceMode(){},
     bindViewActions(){bound++;},
+    syncSupportNavigation(){},
+    loadSupportStatus(){},
     loadDashboardCompliance(target){
       assert.equal(bound, 1, 'navigation actions bind before loading compliance');
       assert.equal(target, complianceWidget);
