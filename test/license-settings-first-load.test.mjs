@@ -70,3 +70,33 @@ test('background settings lookup does not erase a key being typed',async()=>{
   assert.deepEqual(f.draws,[]);
   assert.equal(f.input.value,'typed-data');
 });
+
+test('submitting a license keeps Admin Center Settings selected', async () => {
+  const state={view:'admin',adminSection:'settings',software:{version:'test'}};
+  const rendered=[], messages=[];
+  const target={error:{textContent:'old error'},elements:{licenseKey:{value:'fixture-key'}},
+    reset(){this.elements.licenseKey.value='';}};
+  let submit=null;
+  const context=vm.createContext({
+    state,
+    $:selector=>selector==='[data-license-form]'
+      ? {addEventListener:(kind,fn)=>{assert.equal(kind,'submit');submit=fn;}}
+      : selector==='.form-error' ? target.error : {},
+    request:async (path,options)=>{
+      assert.equal(path,'/api/license/verify');
+      assert.equal(options.method,'POST');
+      return {edition:'enterprise',verified:true};
+    },
+    render:view=>rendered.push(view), toast:message=>messages.push(message)
+  });
+  const begin=app.indexOf("  $('[data-license-form]', $('#content'))?.addEventListener('submit'");
+  const end=app.indexOf("  $('[data-action=\"open-logs-modal\"]'",begin);
+  assert.ok(begin>=0 && end>begin);
+  vm.runInContext(source+app.slice(begin,end),context);
+  await submit({currentTarget:target,preventDefault(){}});
+  assert.equal(state.adminSection,'settings');
+  assert.deepEqual(rendered,['admin']);
+  assert.equal(state.license.verified,true);
+  assert.equal(target.elements.licenseKey.value,'');
+  assert.match(messages[0],/verified/);
+});
