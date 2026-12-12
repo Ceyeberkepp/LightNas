@@ -2764,13 +2764,19 @@ function adminGeneralPanel() {
 function adminCompliancePanel() {
   return `<section class="panel" aria-labelledby="ln-readiness-title">
     <div class="panel-head"><div><span class="eyebrow">LOCAL EVIDENCE</span><h2 id="ln-readiness-title">Compliance readiness</h2>
-    <p class="muted">Check observable settings on this appliance. A result is not certification or a complete audit.</p></div></div>
+    <p class="muted">Choose a profile to check relevant appliance settings and see which controls need more evidence. A result is not certification or a complete audit.</p></div></div>
     <form data-compliance-scan class="settings-form">
       <label>Profile<select name="profile">${Object.entries(complianceProfiles).map(([id, profile]) => `<option value="${escapeHtml(id)}">${escapeHtml(profile.label)}</option>`).join('')}</select></label>
       <button class="primary" type="submit">Run read-only checks</button>
     </form>
     <div data-compliance-results aria-live="polite"></div>
   </section>`;
+}
+
+function complianceFindingActions(check) {
+  const destinations = {mfa:['settings','Open security settings'],updates:['settings','Open update settings'],audit:['logs','Open logs'],backups:['backups','Open backups']};
+  const destination = Object.hasOwn(destinations,check.action) ? destinations[check.action] : null;
+  return `${check.nextStep ? `<p><strong>Next step:</strong> ${escapeHtml(check.nextStep)}</p>` : ''}${destination && canView(destination[0]) ? `<a class="panel-link" href="#${destination[0]}">${escapeHtml(destination[1])} →</a>` : ''}`;
 }
 
 function bindComplianceScan() {
@@ -2787,7 +2793,7 @@ function bindComplianceScan() {
       if (!target.isConnected) return;
       const label = {observed:'Observed', gap:'Gap', 'not-verified':'Not verified', 'manual-review':'Manual review'};
       target.innerHTML = `<h3>${escapeHtml(report.title)}</h3><p>${escapeHtml(report.scope)}</p>
-        <div class="storage-list">${report.checks.map(check => `<article class="storage-row"><div><h3>${escapeHtml(check.title)}</h3><p>${escapeHtml(check.evidence)}</p></div><span>${escapeHtml(label[check.result] || 'Not verified')}</span></article>`).join('')}</div>`;
+        <div class="storage-list">${report.checks.map(check => `<article class="storage-row"><div><h3>${escapeHtml(check.title)}</h3><p>${escapeHtml(check.evidence)}</p>${check.reference ? `<p class="muted">Control reference: ${escapeHtml(check.reference)}</p>` : ''}${complianceFindingActions(check)}</div><span>${escapeHtml(label[check.result] || 'Not verified')}</span></article>`).join('')}</div>`;
       const download = document.createElement('button');
       download.type = 'button';
       download.className = 'secondary';
