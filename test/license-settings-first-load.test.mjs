@@ -31,7 +31,8 @@ test('Admin Center shows verified edition and instance on first load without wai
   assert.equal(f.fields['[data-license-status="instance"]'].textContent,'fixture-instance');
   f.pending[1].resolve({version:'0.12.0'});
   await pending;
-  assert.deepEqual(f.draws,['admin']);
+  assert.deepEqual(f.draws,[]);
+  assert.equal(f.fields['[data-software-status="version"]'].textContent,'0.12.0');
 });
 
 test('failed license retrieval remains distinct from Community or unconfigured',async()=>{
@@ -42,7 +43,7 @@ test('failed license retrieval remains distinct from Community or unconfigured',
   await pending;
   assert.equal(f.fields['[data-license-status="edition"]'].textContent,'Unavailable');
   assert.equal(f.fields['[data-license-status="verification"]'].textContent,'Unavailable');
-  assert.deepEqual(f.draws,['settings']);
+  assert.deepEqual(f.draws,[]);
 });
 
 test('older responses never overwrite a newer check or redraw a different route',async()=>{
@@ -73,7 +74,7 @@ test('background settings lookup does not erase a key being typed',async()=>{
 
 test('submitting a license keeps Admin Center Settings selected', async () => {
   const state={view:'admin',adminSection:'settings',software:{version:'test'}};
-  const rendered=[], messages=[];
+  const rendered=[], messages=[], fields={};
   const target={error:{textContent:'old error'},elements:{licenseKey:{value:'fixture-key'}},
     reset(){this.elements.licenseKey.value='';}};
   let submit=null;
@@ -81,11 +82,16 @@ test('submitting a license keeps Admin Center Settings selected', async () => {
     state,
     $:selector=>selector==='[data-license-form]'
       ? {addEventListener:(kind,fn)=>{assert.equal(kind,'submit');submit=fn;}}
-      : selector==='.form-error' ? target.error : {},
+      : selector==='.form-error' ? target.error : fields[selector] ||= {},
     request:async (path,options)=>{
-      assert.equal(path,'/api/license/verify');
-      assert.equal(options.method,'POST');
-      return {edition:'enterprise',verified:true};
+      if (path === '/api/license/verify') {
+        assert.equal(options.method,'POST');
+        return {edition:'enterprise',verified:true};
+      }
+      if (path === '/api/license') return {edition:'enterprise',verified:true,instanceId:'test-instance'};
+      assert.equal(path,'/api/software');
+      return {version:'0.12.0'};
+
     },
     render:view=>rendered.push(view), toast:message=>messages.push(message)
   });
@@ -95,7 +101,10 @@ test('submitting a license keeps Admin Center Settings selected', async () => {
   vm.runInContext(source+app.slice(begin,end),context);
   await submit({currentTarget:target,preventDefault(){}});
   assert.equal(state.adminSection,'settings');
-  assert.deepEqual(rendered,['admin']);
+  await flush();
+  assert.deepEqual(rendered,[]);
+  assert.equal(fields['[data-license-status="verification"]'].textContent,'Verified');
+  assert.equal(fields['[data-license-status="instance"]'].textContent,'test-instance');
   assert.equal(state.license.verified,true);
   assert.equal(target.elements.licenseKey.value,'');
   assert.match(messages[0],/verified/);
