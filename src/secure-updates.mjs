@@ -101,7 +101,7 @@ export async function checkSignedUpdates({ currentVersion, edition = 'community'
       message: available
         ? 'Signed update available. Installation is locked until the verified package staging and rollback service is ready.'
         : 'No newer signed NAS release available.',
-      repository: url.origin, channel: selectedChannel, tier,
+      repository: url.origin, channel: selectedChannel, tier, metadataExpiresAt: p.expiresAt,
     };
   } catch (error) {
     return { updateAvailable: false, updateEnabled: false, checkStatus: 'error',

@@ -65,6 +65,7 @@ rsync -aHAX --numeric-ids --one-file-system --out-format="Copying %n" \
   --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' \
   --exclude='/run/*' --exclude='/tmp/*' --exclude='/mnt/*' \
   --exclude='/media/*' --exclude='/lost+found' \
+  --exclude='/var/lib/lightnas/state.json*' --exclude='/var/lib/lightnas/license-receipt.json*' \
   / "$target/" || die "Copying the LightNAS system to $root failed"
 echo "LIGHTNAS_STAGE:Filesystem copy completed. Configuring the installed system..."
 mkdir -p "$target"/{dev,proc,sys,run,tmp,mnt,media}

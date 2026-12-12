@@ -1,4 +1,6 @@
 import {ldsStatus} from './lds-status.mjs';
+import {localLdsLiveMount} from './local-host.mjs';
+import {createLdsManagement} from './lds-management.mjs';
 import {RuntimeCreateJobs} from './runtime-create-jobs.mjs';
 import {executeVerifiedWorkloadRestore} from './migration-restore-pipeline.mjs';
 import {preserveVerifiedApplication} from './migration-app-preserve.mjs';
@@ -67,6 +69,7 @@ import { featureGateState } from './feature-gates.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
 import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
+import { createUpdateCheckCache, UPDATE_CHECK_INTERVAL_MS } from './update-check-cache.mjs';
 import {
   qrCodeDataUrl, challenge as mfaChallenge, relyingParty,
   verifyRegistration, verifyAssertion,
@@ -84,6 +87,7 @@ import { ContainerPublisher } from './container-publish.mjs';
 import { discoverContainerApplication, probeContainerWebApplication } from './container-app-access.mjs';
 import { provisionNetworkShare, removeNetworkShare, publicShare, publicLibraryShare,publicManagedShare } from './network-shares.mjs';
 
+const ldsManagement = createLdsManagement();
 const root = fileURLToPath(new URL('..', import.meta.url));
 const publicRoot = join(root, 'public');
 const packageInfo = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
@@ -100,6 +104,18 @@ await store.load();
 if (store.state.config && !store.state.config.instanceId) {
   store.state.config.instanceId = randomUUID();
   await store.save();
+}
+const signedUpdateCache = createUpdateCheckCache({
+  check: checkSignedUpdates,
+  configured: () => Boolean(process.env.LIGHTNAS_UPDATE_MANIFEST_URL?.trim() && process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE?.trim()),
+});
+async function updateCheckContext(version = SOFTWARE_VERSION) {
+  const entitlement = await licenseStatus({ instanceId: store.state.config.instanceId, version });
+  return { currentVersion: version, edition: entitlement.edition, channel: 'stable' };
+}
+async function refreshSignedUpdates() {
+  if (!store.state.config || !process.env.LIGHTNAS_UPDATE_MANIFEST_URL?.trim() || !process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE?.trim()) return;
+  await signedUpdateCache.refresh(await updateCheckContext());
 }
 const runtimeCreateJobs=new RuntimeCreateJobs({
   create:(kind,input,progress)=>kind==='container'?createContainer(input,progress):createVm(input),
@@ -2460,6 +2476,7 @@ async function api(req, res, url) {
     const result = await verifyLicense({ licenseKey: input.licenseKey, instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION });
     store.addActivity('license', `LightNAS ${result.edition} license was verified.`, 'success');
     await store.save();
+    void refreshSignedUpdates().catch(() => {});
     return send(res, 200, result);
   }
 
@@ -2470,7 +2487,7 @@ async function api(req, res, url) {
     const status=await licenseStatus({instanceId,version:SOFTWARE_VERSION});
     if (req.method==='GET' && url.pathname==='/api/support/status')
       return send(res,200,{available:status.supportAvailable,expiresAt:status.expiresAt,configured:Boolean(supportEndpoint()),guides:status.supportAvailable?SUPPORT_GUIDES:[]});
-    if (!status.supportAvailable) return send(res,403,{error:'A valid paid license with support is required.'});
+    if (!status.supportAvailable) return send(res,403,{error:'A valid support entitlement is required.'});
     if (req.method==='GET' && url.pathname.startsWith('/api/support/guides/'))
       return send(res,200,await supportGuide(url.pathname.slice('/api/support/guides/'.length)));
     if (url.pathname==='/api/support/tickets' && ['GET','POST'].includes(req.method))
@@ -2482,12 +2499,12 @@ async function api(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/software') {
     if (!isAdmin && !permissions.includes('system.view') && !hasPermission(permissions, 'settings.software.view') && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software settings permission is required.' });
     const local = await localSoftwareStatus(false);
+    const context = await updateCheckContext(local.version);
     const status = url.searchParams.get('check') === '1'
-      ? await checkSignedUpdates({
-          currentVersion: local.version,
-          edition: (await licenseStatus({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION })).edition,
-        })
-      : {};
+      ? await signedUpdateCache.refresh(context)
+      : signedUpdateCache.status(context);
+    // A new setup or newly activated tier gets a check without blocking the UI.
+    if (status.checkStatus === 'pending') void signedUpdateCache.refresh(context).catch(() => {});
     return send(res, 200, { ...local, ...status });
   }
   if (req.method === 'POST' && url.pathname === '/api/software/update') {
@@ -2616,6 +2633,33 @@ async function api(req, res, url) {
         ...store.state.shares.map(share => publicShare(share, system?.network?.primaryIpv4 || String(req.headers.host || '').split(':')[0] || 'lightnas'))
       ], activity: store.state.activity.slice(0, 8)
     });
+  }
+  if (url.pathname === '/api/lds/cluster' && ['GET', 'POST'].includes(req.method)) {
+    if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    if (req.method === 'GET') return send(res,200,await ldsManagement.status());
+    const input = await bodyJson(req);
+    if (input.confirm !== true || typeof input.binding !== 'string' || !/^[0-9a-f]{64}$/.test(input.binding))
+      return send(res,400,{error:'Run the LDS setup checks and confirm initialization.'});
+    const result = await ldsManagement.init(input.binding);
+    return send(res,result.status,result.error ? {error:result.error} : result.cluster);
+  }
+  if (url.pathname === '/api/lds/mount' && ['GET', 'POST'].includes(req.method)) {
+    if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    if (req.method === 'GET') {
+      const [mount, cluster] = await Promise.all([localLdsLiveMount(), ldsManagement.status()]);
+      const canMount = mount.available && mount.state === 'unmounted' &&
+        cluster.phase === 'initialized' && cluster.reachable >= cluster.required;
+      return send(res,200,{...mount,canMount,binding:canMount ? cluster.binding : undefined});
+    }
+    const input = await bodyJson(req);
+    if (!['mount','unmount'].includes(input.operation) || input.confirm !== true)
+      return send(res,400,{error:'Confirm the LDS mount operation.'});
+    if (input.operation === 'mount') {
+      const cluster = await ldsManagement.status();
+      if (cluster.phase !== 'initialized' || cluster.reachable < cluster.required || input.binding !== cluster.binding)
+        return send(res,409,{error:'Refresh LDS: the initialized cluster and write quorum must be available.'});
+    }
+    return send(res,200,await localLdsLiveMount(input.operation,input.binding));
   }
   if (req.method === 'GET' && url.pathname === '/api/lds/status') {
     if (!requirePermission(res, permissions, 'storage.view')) return;
@@ -3271,5 +3315,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     timer.unref?.();
     const runtimeTimer = setTimeout(() => getRuntimeInventoryCached(true).catch(() => null), 500);
     runtimeTimer.unref?.();
+    // Discovery only: never download or install an update automatically.
+    const poll = () => void refreshSignedUpdates().catch(() => {});
+    setTimeout(poll, 1000).unref();
+    setInterval(poll, UPDATE_CHECK_INTERVAL_MS).unref();
   });
 }

@@ -24,6 +24,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/repository-protection.mjs
+      - name: Require publisher Control Center provisioning
+        run: |
+          target=$(mktemp -d)
+          trap 'rm -rf -- "$target"' EXIT
+          python3 scripts/provision-control-center.py --required --profile config/control-center.json --target "$target"
       - name: Install production dependencies
         run: npm install --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Run full application tests and platform contract

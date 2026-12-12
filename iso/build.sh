@@ -7,6 +7,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUTPUT="${1:-${REPO_ROOT}/dist/LightNAS-amd64.iso}"
 BUILD_DIR="${LIGHTNAS_ISO_BUILD_DIR:-${REPO_ROOT}/.iso-build}"
 LIGHTNAS_ISO_CLEAN="${LIGHTNAS_ISO_CLEAN:-1}"
+CONTROL_CENTER_PROFILE="$(realpath -m "${LIGHTNAS_CONTROL_CENTER_PROFILE:-${REPO_ROOT}/config/control-center.json}")"
 
 [[ "${EUID}" -eq 0 ]] || {
   echo 'Run as root on a Debian/Ubuntu build machine.' >&2
@@ -423,6 +424,15 @@ cp -a \
   "${REPO_ROOT}/package.json" \
   config/includes.chroot/opt/lightnas/
 
+# Stage only public trust anchors, not a license receipt, private key or identity.
+cc_required=()
+[[ "${LIGHTNAS_REQUIRE_CONTROL_CENTER:-0}" != 1 && -z "${LIGHTNAS_CONTROL_CENTER_PROFILE:-}" ]] || cc_required+=(--required)
+python3 "${REPO_ROOT}/scripts/provision-control-center.py" --profile "$CONTROL_CENTER_PROFILE" \
+  --target "$PWD/config/includes.chroot" "${cc_required[@]}"
+# Include the local troubleshooting guides with the offline appliance.
+mkdir -p config/includes.chroot/opt/lightnas/docs/kb
+cp -a "${REPO_ROOT}/docs/kb/lightnas" config/includes.chroot/opt/lightnas/docs/kb/
+
 if [[ -f "${REPO_ROOT}/package-lock.json" ]]; then
   cp "${REPO_ROOT}/package-lock.json" config/includes.chroot/opt/lightnas/
 fi
@@ -554,7 +564,9 @@ After=network-online.target
 Type=simple
 User=root
 Group=root
+EnvironmentFile=-/etc/lightnas/control-center-defaults.env
 EnvironmentFile=-/etc/lightnas/runtime.env
+EnvironmentFile=-/etc/lightnas/license.env
 Environment=LIGHTNAS_HOST_SOCKET=/run/lightnas/host-agent.sock
 ExecStart=/usr/bin/python3 /opt/lightnas/scripts/lightnas-host-agent.py
 Restart=on-failure
@@ -583,7 +595,9 @@ After=network-online.target lightnas-host-agent.service
 User=lightnas
 Group=lightnas
 WorkingDirectory=/opt/lightnas
+EnvironmentFile=-/etc/lightnas/control-center-defaults.env
 EnvironmentFile=-/etc/lightnas/runtime.env
+EnvironmentFile=-/etc/lightnas/license.env
 Environment=LIGHTNAS_HOST_SOCKET=/run/lightnas/host-agent.sock
 Environment=NODE_ENV=production
 Environment=NODE_OPTIONS=--max-old-space-size=256

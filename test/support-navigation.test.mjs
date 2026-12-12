@@ -11,25 +11,36 @@ test('Support is a hidden standalone sidebar link immediately below Admin Center
  assert.match(app,/state\.view === 'support' \? supportPanel\(\)/);
  assert.match(app,/if\(state\.view==='support'\)refreshSupportTickets/);
 });
-test('paid support navigation checks receipt entitlement and expiry before administrator override',()=>{
+test('authorized Community users see a locked item and signed support unlocks tickets',()=>{
  const canView=app.slice(app.indexOf('function canView('),app.indexOf('function hexRgb('));
- const support=app.slice(app.indexOf('function supportPermission('),app.indexOf('async function loadSupportStatus('));
+ const support=app.slice(app.indexOf('function supportPermission('),app.indexOf('async function refreshSupportTickets('));
+ const staticHelpers=support.slice(0,support.indexOf('async function loadSupportStatus('));
+ const panel=support.slice(support.indexOf('function supportPanel()'));
  let hidden=true;
+ const lock={hidden:true};
+ const link={dataset:{},classList:{toggle:(_,v)=>{hidden=v;}},setAttribute(){},querySelector:()=>lock};
  const context=vm.createContext({state:{overview:{appliance:{role:'administrator'}}},supportStatus:null,
-  featureEnabled:()=>true,$:()=>({classList:{toggle:(_,v)=>{hidden=v;}}})});
- vm.runInContext(canView+support,context);
+  featureEnabled:()=>true,$:()=>link,pageHead:()=>''});
+ vm.runInContext(canView+staticHelpers+panel,context);
  const check=()=>vm.runInContext("canView('support')",context);
- assert.equal(check(),false);
- context.supportStatus={available:true,expiresAt:new Date(Date.now()+60000).toISOString()};
+ const refresh=()=>vm.runInContext('syncSupportNavigation()',context);
+ const page=()=>vm.runInContext('supportPanel()',context);
  assert.equal(check(),true);
- vm.runInContext('syncSupportNavigation()',context);assert.equal(hidden,false);
- context.state.overview.appliance={role:'user',permissions:['nav.admin']};
+ assert.equal(refresh(),false);
+ assert.equal(hidden,false);
+ assert.equal(lock.hidden,false);
+ assert.doesNotMatch(page(),/data-support-ticket/);
+ context.supportStatus={available:true,expiresAt:new Date(Date.now()+60000).toISOString(),configured:true};
+ assert.equal(refresh(),true);
+ assert.equal(lock.hidden,true);
+ assert.match(page(),/data-support-ticket/);
+ context.state.overview.appliance={role:'user',permissions:['nav.admin','nav.support']};
  assert.equal(check(),false);
+ refresh();assert.equal(hidden,true);
  context.state.overview.appliance.permissions.push('settings.software.manage');
  assert.equal(check(),true);
  context.supportStatus.expiresAt=new Date(0).toISOString();
- assert.equal(check(),false);
- vm.runInContext('syncSupportNavigation()',context);assert.equal(hidden,true);
- context.state.overview.appliance={role:'administrator'};
- assert.equal(check(),false);
+ assert.equal(refresh(),false);
+ assert.equal(hidden,false);
+ assert.doesNotMatch(page(),/data-support-ticket/);
 });

@@ -99,8 +99,7 @@ async function readBoundedLicenseResponse(response, signal) {
 }
 
 function hasPaidSupport(payload) {
-  return Boolean(payload && ['pro','enterprise'].includes(payload.edition) &&
-    payload.features?.support === true && payload.expiresAt &&
+  return Boolean(payload && payload.features?.support === true && payload.expiresAt &&
     Date.parse(payload.expiresAt) > Date.now());
 }
 
@@ -113,7 +112,7 @@ export async function supportAuthorization({instanceId}) {
     if (!hasPaidSupport(payload)) throw Error('support not entitled');
     return receipt.payload+'.'+receipt.signature;
   } catch {
-    throw Object.assign(Error('A valid paid license with support is required.'),{status:403});
+    throw Object.assign(Error('A valid support entitlement is required.'),{status:403});
   }
 }
 

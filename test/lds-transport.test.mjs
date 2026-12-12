@@ -20,7 +20,7 @@ test('authenticated replica round trip, allowlist rejection and deadline', async
  const tls=async n=>({ca:await read('ca.crt'),cert:await read(n+'.crt'),key:await read(n+'.key')});
  const client=await tls('client');
  const chunks=new Map();
- const store={async put(b){const id=createHash('sha256').update(b).digest('hex');chunks.set(id,b);return id},async get(id){if(id==='0'.repeat(64))return new Promise(()=>{});return chunks.get(id)}};
+ const store={async put(b){const id=createHash('sha256').update(b).digest('hex');chunks.set(id,b);return id},async get(id){if(id==='0'.repeat(64))return new Promise(()=>{});if(!chunks.has(id))throw Object.assign(Error('missing'),{code:'ENOENT'});return chunks.get(id)}};
  const server=createReplicaServer({store,tls:await tls('server'),allowedFingerprints:[new X509Certificate(client.cert).fingerprint256],timeoutMs:2000});
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,resolve)});
  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections()}));
@@ -36,8 +36,10 @@ test('authenticated replica round trip, allowlist rejection and deadline', async
  await assert.rejects(wrong.get(id),/pin mismatch/);
  const denied=new LdsRemoteStore({url,tls:await tls('other'),fingerprint});
  await assert.rejects(denied.get(id),/403/);
+ chunks.delete(id);
+ await assert.rejects(remote.get(id),{code:'ENOENT'});
  chunks.set(id,Buffer.from('corrupt'));
- await assert.rejects(remote.get(id),/500/);
+ await assert.rejects(remote.get(id),{code:'LDS_CHECKSUM_MISMATCH'});
  const bounded=new LdsRemoteStore({url,tls:client,fingerprint,timeoutMs:200});
  await assert.rejects(bounded.get('0'.repeat(64)),/deadline/);
 });

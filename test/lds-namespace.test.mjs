@@ -173,3 +173,40 @@ test('failed chunk publication preserves previous inode across reopen', async ()
     assert.equal((await ns.read('/a')).toString(),'original');
   } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
 });
+
+test('exclusive creation and no-replace rename preserve existing data under concurrent requests and reopen', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-exclusive-'));
+  let ns;
+  try {
+    const chunks = await new LdsChunkStore(root).init();
+    const path = join(root,'exclusive.wal');
+    ns = await openNamespace(path,chunks);
+    const attempts = await Promise.allSettled(Array.from({length:8},()=>ns.create('/new')));
+    const successes = attempts.filter(result=>result.status==='fulfilled');
+    assert.equal(successes.length,1);
+    assert.equal(attempts.filter(result=>result.status==='rejected' && result.reason.code==='EEXIST').length,7);
+    const id = successes[0].value.id;
+    assert.equal((await ns.stat('/new')).size,0);
+    await ns.writeRange('/new',0,Buffer.from('keep'));
+    await assert.rejects(ns.create('/new'),{code:'EEXIST'});
+    await ns.mkdir('/dir');
+    await assert.rejects(ns.create('/dir'),{code:'EEXIST'});
+    await assert.rejects(ns.create('/missing/file'),{code:'ENOENT'});
+    await ns.write('/other',Buffer.from('other'));
+    await assert.rejects(ns.rename('/new','/other',{noReplace:true}),{code:'EEXIST'});
+    assert.equal((await ns.read('/other')).toString(),'other');
+    assert.equal((await ns.read('/new')).toString(),'keep');
+    const races=await Promise.allSettled([
+      ns.rename('/new','/target',{noReplace:true}),
+      ns.rename('/other','/target',{noReplace:true})
+    ]);
+    assert.equal(races[0].status,'fulfilled');
+    assert.equal(races[1].reason.code,'EEXIST');
+    await ns.close();
+    ns=await openNamespace(path,chunks);
+    assert.equal((await ns.stat('/target')).id,id);
+    assert.equal((await ns.read('/target')).toString(),'keep');
+    assert.equal((await ns.read('/other')).toString(),'other');
+    await assert.rejects(ns.stat('/new'),{code:'ENOENT'});
+  } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
+});

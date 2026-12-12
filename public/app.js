@@ -418,7 +418,7 @@ async function showConsole() {
   window.LightNASOverview = state.overview;
   captureOverviewMetrics();
   const { appliance } = state.overview;
-  await loadSupportStatus(true);
+  void loadSupportStatus(true);
   restoreMobileFilesCache(appliance.username);
   restoreCommunityCatalogCache(appliance.username);
   $('#mini-name').textContent = appliance.deviceNameVisible && appliance.deviceName ? appliance.deviceName : 'Online';
@@ -462,7 +462,8 @@ async function showConsole() {
   clearInterval(overviewTimer);
   overviewTimer = setInterval(async () => {
     if ($('#console').classList.contains('hidden')) return;
-    syncSupportNavigation();
+    const supportUnlocked=syncSupportNavigation();
+    if (!supportUnlocked && state.view==='support' && $('[data-support-ticket]', $('#content'))) render('support');
     void loadSupportStatus();
     if (state.view !== 'home') return;
     try {
@@ -1008,11 +1009,95 @@ function storageView() {
 }
 
 function ldsView() {
+  const admin = state.overview.appliance.role === 'administrator';
   return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
-    <section class="panel"><div class="panel-head"><div><h2>Filesystem and cluster readiness</h2><p class="muted">Observed status; no storage is modified by this page.</p></div></div><div id="lds-status" aria-live="polite">Checking LDS status…</div></section>
-    <section class="panel"><div class="panel-head"><div><h2>Detected attached volumes</h2><p class="muted">These are existing storage volumes, not LDS pools. Capacity may be unverified inside a container.</p></div></div>
-    <div id="lds-volumes" class="storage-list" aria-live="polite">Checking attached volumes…</div></section>
-    <section class="panel"><h2>LDS pool and replication management</h2><p>Not yet available. Creating pools, assigning devices, starting replication and enabling native write mounts require the LDS runtime integration. Existing volumes are not automatically enrolled.</p></section>`;
+    ${admin ? '<section class="panel"><h2>Cluster setup &amp; health</h2><div id="lds-cluster" aria-live="polite">Checking cluster…</div></section>' : ''}
+    ${admin ? '<section class="panel"><h2>Writable mount (experimental)</h2><div id="lds-live-mount" aria-live="polite"></div></section>' : ''}
+    <section class="panel"><h2>Native filesystem</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>`;
+}
+
+async function loadLdsCluster(target) {
+  if (!target) return;
+  try {
+    const cluster = await request('/api/lds/cluster');
+    if (!target.isConnected) return;
+    const messages = {
+      unconfigured: 'No LDS cluster is connected. Set LIGHTNAS_LDS_STATE_DIR in the LightNAS service to the private namespace directory, then restart the service.',
+      'invalid-config': 'The LDS namespace configuration or certificate files could not be loaded. Check the directory, file ownership and permissions.',
+      'binding-error': 'The LDS configuration no longer matches the saved namespace. No changes were made. Restore the matching configuration or plan a migration.'
+    };
+    if (messages[cluster.phase]) {
+      target.textContent = messages[cluster.phase];
+      return;
+    }
+    const ready = cluster.phase === 'initialized';
+    const peers = Array.isArray(cluster.peers) ? cluster.peers : [];
+    target.innerHTML = `<p><strong>${escapeHtml(cluster.cluster)}</strong> · ${ready ? 'Namespace initialized' : 'Namespace not initialized'}</p>
+      <p>${Number(cluster.reachable)} of ${peers.length} replicas reachable. Writes require at least ${Number(cluster.required)} replicas. This check verifies connectivity and certificate identity, not data integrity.</p>
+      <div class="storage-list">${peers.map(peer => `<article class="storage-row"><div><h3>${escapeHtml(peer.id)}</h3><p>Failure domain: ${escapeHtml(peer.domain)}</p></div><span>${peer.reachable ? 'Authenticated · ' + Number(peer.latencyMs) + ' ms' : 'Unreachable or authentication failed'}</span></article>`).join('')}</div>
+      ${ready ? '<p class="muted">The namespace has a single metadata owner. Automatic metadata failover is not available.</p>' :
+        cluster.canInitialize ? '<form id="lds-initialize"><p>Creates a new LDS metadata namespace in the configured directory. No disks are formatted or enrolled.</p><label><input name="confirmed" type="checkbox" required> Initialize this LDS namespace</label> <button class="primary" type="submit">Initialize namespace</button></form>' :
+        '<p>Bring all configured replicas online, then refresh to continue setup.</p>'}`;
+    const form = target.querySelector('#lds-initialize');
+    if (form) form.onsubmit = async event => {
+      event.preventDefault();
+      if (!form.elements.confirmed.checked) return;
+      const button = form.querySelector('button');
+      const refresh = $('#lds-refresh');
+      button.disabled = true;
+      if (refresh) refresh.disabled = true;
+      try {
+        await request('/api/lds/cluster', { method:'POST', body:JSON.stringify({ confirm:true, binding:cluster.binding }) });
+        await loadLdsCluster(target);
+      } catch (error) {
+        if (target.isConnected) toast(error.message);
+      } finally {
+        if (button.isConnected) button.disabled = false;
+        if (refresh?.isConnected) refresh.disabled = false;
+      }
+    };
+  } catch (error) {
+    if (target.isConnected) target.textContent = 'Unable to check LDS cluster: ' + error.message;
+  }
+}
+
+async function loadLdsLiveMount(target) {
+  if (!target) return;
+  try {
+    const mount = await request('/api/lds/mount');
+    if (!target.isConnected) return;
+    const mounted = mount.state === 'mounted';
+    const details = mounted ? 'Mounted at ' + mount.mountPoint
+      : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
+      : !mount.available ? 'The native client, mount service, or Linux FUSE device is unavailable.'
+      : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
+      : 'Ready to mount the initialized namespace for testing.';
+    target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
+      ? `<form id="lds-mount-action"><label><input type="checkbox" name="confirmed" required> ${mounted ? 'Files are closed and I want to unmount' : 'Use only disposable test data on this experimental mount'}</label> <button class="primary" type="submit">${mounted ? 'Unmount LDS' : 'Mount LDS'}</button></form>` : ''}`;
+    const form = target.querySelector('#lds-mount-action');
+    if (!form) return;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!form.elements.confirmed.checked) return;
+      const button = form.querySelector('button');
+      const refresh = $('#lds-refresh');
+      button.disabled = true;
+      if (refresh) refresh.disabled = true;
+      try {
+        await request('/api/lds/mount', {method:'POST', body:JSON.stringify({
+          operation:mounted ? 'unmount' : 'mount', confirm:true, binding:mount.binding
+        })});
+        await loadLdsStatus($('#lds-status'));
+      } catch (error) {
+        if (target.isConnected) toast(error.message);
+      } finally {
+        if (button.isConnected) button.disabled = false;
+        if (refresh?.isConnected) refresh.disabled = false;
+      }
+    };
+  } catch (error) {
+    if (target.isConnected) target.textContent = 'Unable to check managed LDS mount: ' + error.message;
+  }
 }
 
 async function loadLdsStatus(target) {
@@ -1023,26 +1108,22 @@ async function loadLdsStatus(target) {
     refresh.onclick = () => loadLdsStatus(target);
   }
   target.textContent = 'Checking LDS status…';
-  const volumeTarget = $('#lds-volumes');
-  if (volumeTarget) volumeTarget.textContent = 'Checking attached volumes…';
+  const clusterCheck = Promise.all([loadLdsCluster($('#lds-cluster')), loadLdsLiveMount($('#lds-live-mount'))]);
   try {
     const status = await request('/api/lds/status');
     if (!target.isConnected) return;
     const fuse = {present:'Detected (mount permission not verified)', absent:'Not detected', 'not-device':'Not a character device', unknown:'Unknown'}[status.fuseDevice] || 'Unknown';
     const mounts = Array.isArray(status.mounts) ? status.mounts : [];
-    const volumes = Array.isArray(status.attachedVolumes) ? status.attachedVolumes : [];
-    if (volumeTarget?.isConnected) volumeTarget.innerHTML = status.volumeInventoryAvailable
-      ? (volumes.map(volume => `<article class="storage-row"><div><h3>${escapeHtml(volume.mountPoint || volume.device || 'Volume')}</h3><p>${escapeHtml(volume.type || 'Filesystem')} · ${escapeHtml(volume.capacitySource || 'Capacity source unknown')}</p></div><span>${bytes(volume.totalBytes)} total · ${bytes(volume.availableBytes)} free</span></article>`).join('') || '<p class="muted">No attached data volumes reported.</p>')
-      : '<p class="muted">Volume inventory unavailable.</p>';
+    const mountLabel = mount => mount.mode === 'live'
+      ? (mount.readOnly ? 'Read-only live namespace' : 'Writable live namespace (experimental)')
+      : (mount.readOnly ? 'Read-only snapshot' : 'Unexpected writable snapshot');
     target.innerHTML = `<div class="storage-list"><article class="storage-row"><div><h3>Linux FUSE device</h3><p>${escapeHtml(fuse)}</p></div></article>
-      <article class="storage-row"><div><h3>Observed LDS snapshot mounts</h3><p>${status.mountInventoryAvailable ? mounts.length + ' in the appliance service mount namespace' : 'Mount inventory unavailable'}</p></div></article>
-      ${mounts.map(mount => `<article class="storage-row"><div><h3>${escapeHtml(mount.mountPoint)}</h3><p>${mount.readOnly ? 'Read-only' : 'Unexpected writable mount'}</p></div></article>`).join('')}
-      <article class="storage-row"><div><h3>Native writable filesystem</h3><p>Not integrated</p></div></article>
-      <article class="storage-row"><div><h3>Distributed replication management</h3><p>Not integrated</p></div></article></div>`;
+      <article class="storage-row"><div><h3>Observed LDS mounts</h3><p>${status.mountInventoryAvailable ? mounts.length + ' in the appliance service mount namespace' : 'Mount inventory unavailable'}</p></div></article>
+      ${mounts.map(mount => `<article class="storage-row"><div><h3>${escapeHtml(mount.mountPoint)}</h3><p>${mountLabel(mount)}</p></div></article>`).join('')}</div>`;
   } catch (error) {
     if (target.isConnected) target.textContent = 'Unable to read LDS status: ' + error.message;
-    if (volumeTarget?.isConnected) volumeTarget.textContent = 'Volume inventory unavailable.';
   } finally {
+    await clusterCheck;
     if (refresh?.isConnected) refresh.disabled = false;
   }
 }
@@ -2421,6 +2502,7 @@ async function loadSoftwareAndLicense(check = false) {
     request(`/api/software${check ? '?check=1' : ''}`),
     request('/api/license')
   ]);
+  state.softwareLoadedAt = Date.now();
   state.software = software.status === 'fulfilled' ? software.value : {
     version: 'Unavailable', updateAvailable: false, updateEnabled: false,
     checkStatus: 'error', message: software.reason?.message || 'Could not read software status.'
@@ -2525,12 +2607,13 @@ function settingsView() {
       </form>` : ''}
 
       ${canSoftware ? `<section class="panel software-card settings-collapsible ${settingsSectionCollapsed('software') ? 'collapsed' : ''}" data-settings-section="software">
-        <div class="settings-card-head"><div><span class="eyebrow">SOFTWARE UPDATES & LICENSING</span><h2>LightNAS software updates and licensing</h2><p class="muted">NAS-only release status and Community, Premium or Enterprise licensing. Updates require a configured signed release repository.</p></div>${settingsCollapseButton('software','LightNAS version and updates')}</div>
+        <div class="settings-card-head"><div><span class="eyebrow">SOFTWARE UPDATES & LICENSING</span><h2>LightNAS software updates and licensing</h2><p class="muted">NAS-only release status and Community, Premium or Enterprise licensing. Checks for signed releases every 15 minutes when connected to the update repository. Installation is separate.</p></div>${settingsCollapseButton('software','LightNAS version and updates')}</div>
         <div class="settings-section-body" ${settingsSectionCollapsed('software') ? 'hidden' : ''}>
         <div class="manager-summary software-summary">
           <div><span>Version</span><b>${escapeHtml(state.software?.version || 'Loading…')}</b></div>
           <div><span>Channel</span><b>${escapeHtml(state.software?.channel || 'stable')}</b></div>
-          <div><span>Update</span><b>${state.software?.checkStatus === 'not_configured' ? 'Repository not configured' : state.software?.checkStatus === 'error' ? 'Unavailable' : state.software?.updateAvailable ? 'Available' : state.software ? 'No update available' : 'Loading…'}</b></div>
+          <div><span>Update</span><b>${state.software?.checkStatus === 'not_configured' ? 'Repository not configured' : state.software?.checkStatus === 'error' ? 'Unavailable' : state.software?.checkStatus === 'pending' ? 'Waiting for verification' : state.software?.updateAvailable ? 'Available' : state.software ? 'No update available' : 'Loading…'}</b></div>
+          <div><span>Last update check</span><b>${escapeHtml(state.software?.checkedAt ? new Date(state.software.checkedAt).toLocaleString() : 'Not checked yet')}</b></div>
           <div><span>Edition</span><b>${escapeHtml(state.license?.edition === 'community' ? 'Community' : (state.license?.edition || 'Community'))}</b></div>
           <div><span>License verification</span><b>${state.license?.statusError ? 'Unavailable' : state.license?.verified ? 'Verified' : state.license?.serverConfigured ? 'Not activated' : 'Server not configured'}</b></div>
           <div><span>Instance ID</span><b class="mono">${escapeHtml(state.license?.instanceId || '—')}</b></div>
@@ -3188,7 +3271,7 @@ function render(view) {
       queueMicrotask(() => loadCommunityCatalog(false).catch(() => null));
     }
   }
-  if ((state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings')) && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license)) loadSoftwareAndLicense();
+  if ((state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings')) && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license || Date.now() - (state.softwareLoadedAt || 0) >= 60000)) loadSoftwareAndLicense();
 
   if (state.view === 'containers') {
     const needContainers = !state.runtimes?.containers && !state.containerError;
@@ -3290,10 +3373,12 @@ function bindViewActions() {
     try {
       state.license = await request('/api/license/verify', { method:'POST', body:JSON.stringify({ licenseKey:form.elements.licenseKey.value }) });
       form.reset();
+      const activatedEdition = state.license.edition;
+      state.software = null;
       resetSupportStatus();
-      await loadSupportStatus(true);
-      render(state.view);
-      toast(`LightNAS ${state.license.edition} edition verified.`);
+      void loadSupportStatus(true);
+      if (form.isConnected) render(state.view);
+      toast(`LightNAS ${activatedEdition} edition verified.`);
     } catch (problem) { error.textContent = problem.message; }
   });
   $('[data-action="open-logs-modal"]', $('#content'))?.addEventListener('click', async () => { if (state.logs === null) { try { state.logs = (await request('/api/logs?limit=500')).logs || []; } catch (error) { toast(error.message); return; } } openLogsModal(); });

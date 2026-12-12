@@ -29,7 +29,7 @@ test('all common issue links point to bundled guides and path traversal is rejec
  for(const guide of SUPPORT_GUIDES)assert.match((await supportGuide(guide.id)).content,/^# KB-/);
  await assert.rejects(supportGuide('../../etc/passwd'),{status:404});
 });
-test('only verified unexpired paid receipts with explicit support grant a server-side credential',async()=>{
+test('only verified unexpired receipts with explicit support grant a server-side credential',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'support-receipt-'));
  const receiptFile=join(dir,'receipt.json');
  const keys=generateKeyPairSync('ed25519');
@@ -47,7 +47,10 @@ test('only verified unexpired paid receipts with explicit support grant a server
   assert.equal(await module.supportAuthorization({instanceId:'a'}),valid.payload+'.'+valid.signature);
   const status=await module.licenseStatus({instanceId:'a',version:'0.12.0'});
   assert.equal(status.supportAvailable,true);assert.equal('signature' in status,false);
-  for(const overrides of [{edition:'community'},{features:{support:false}},{expiresAt:new Date(0).toISOString()},{instanceId:'b'},{expiresAt:null}]){
+  const community=await set({edition:'community'});
+  assert.equal(await module.supportAuthorization({instanceId:'a'}),community.payload+'.'+community.signature);
+  assert.equal((await module.licenseStatus({instanceId:'a'})).supportAvailable,true);
+  for(const overrides of [{edition:'community',features:{}},{features:{support:false}},{expiresAt:new Date(0).toISOString()},{instanceId:'b'},{expiresAt:null}]){
    await set(overrides);await assert.rejects(module.supportAuthorization({instanceId:'a'}),{status:403});
    assert.equal((await module.licenseStatus({instanceId:'a'})).supportAvailable,false);
   }
