@@ -48,3 +48,16 @@ test('framework runs select relevant signals and never treat FERPA logs as discl
   assert.ok(complianceReadiness('ferpa',evidence).checks.every(check => check.result === 'manual-review'));
   assert.ok(complianceReadiness('publicsector',evidence).checks.every(check => check.result === 'manual-review'));
 });
+
+test('fix guidance is read-only and a draft backup plan never counts as protection', () => {
+  const report = complianceReadiness('hipaa',{ownerMfa:false,backupCount:3});
+  const checks = Object.fromEntries(report.checks.map(c => [c.id,c]));
+  assert.equal(checks['admin-mfa'].action,'mfa');
+  assert.match(checks['admin-mfa'].nextStep,/enroll a passkey/i);
+  assert.equal(checks['backup-config'].result,'not-verified');
+  assert.equal(checks['backup-config'].action,'backups');
+  assert.match(checks['backup-config'].nextStep,/test a restore/);
+  assert.equal(checks.transport.action,null);
+  assert.match(checks['hipaa-risk'].nextStep,/risk analysis/);
+  assert.equal(complianceReadiness('hipaa',{ownerMfa:true}).checks[0].action,undefined);
+});

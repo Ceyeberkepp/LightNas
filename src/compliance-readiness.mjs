@@ -65,20 +65,32 @@ export function complianceReadiness(id, evidence, clock = () => new Date()) {
         evidence:activityCount > 0 ? 'Local activity records exist. Retention, completeness and tamper resistance were not checked.'
           : 'No local activity evidence was observed.'},
       {id:'backup-config', title:'Backup and recovery evidence',
-        result:backupCount > 0 ? 'observed' : 'not-verified',
-        evidence:backupCount > 0 ? 'One or more backup plans are configured. Successful runs and restores were not tested.'
+        result:'not-verified',
+        evidence:backupCount > 0 ? 'Legacy draft backup plans exist, but these plans do not execute backups; restores were not tested.'
           : 'No local backup plan was observed. Check for external protection.'},
       {id:'profile-evidence', title:'Framework-specific evidence',result:'manual-review',evidence:profile.manual},
       {id:'rest-encryption', title:'Storage encryption and key handling',result:'manual-review',
         evidence:'Validate encryption for each dataset and backup, key custody, recovery and provider responsibilities.'}
     ]
   };
+  const nextSteps = {
+    'admin-mfa': {action:'mfa', text:'In Settings & security, enroll a passkey or authenticator for this administrator, then rerun the check.'},
+    transport: {text:'Verify the appliance or reverse proxy serves HTTPS with a valid certificate. If TLS ends at the proxy, document that connection separately; this check only sees direct TLS.'},
+    'update-trust': {action:'updates', text:'Configure the signed release source and trusted public key, then use Check for updates to verify the signed manifest. Check patch status separately.'},
+    'local-audit': {action:'audit', text:'Review appliance logs and confirm your required events, retention and any external logging destination.'},
+    'backup-config': {action:'backups', text:'Use a backup workflow that creates a separate recovery copy, test a restore, and retain the run and restore records. Saving a legacy draft plan is not a backup.'},
+    'rest-encryption': {text:'Identify protected datasets and backup copies, document key custody, then test recovery on non-production data.'}
+  };
+  report.checks = report.checks.map(check => {
+    const next = Object.hasOwn(nextSteps,check.id) ? nextSteps[check.id] : null;
+    return next && check.result !== 'observed' ? {...check, nextStep:next.text, action:next.action ?? null} : check;
+  });
   const mapping = profileControls[id];
   if (!mapping) return report;
   const baseline = new Map(report.checks.map(check => [check.id, check]));
   report.checks = [
     ...mapping.observations.map(([key, reference]) => ({...baseline.get(key),reference})),
-    ...mapping.manual.map(([id,title,reference,evidence]) => ({id,title,reference,evidence,result:'manual-review'})),
+    ...mapping.manual.map(([id,title,reference,evidence]) => ({id,title,reference,evidence:'Requires evidence outside this appliance.',nextStep:evidence,result:'manual-review'})),
     baseline.get('profile-evidence'),
     ...(['gdpr','hipaa','fedramp','cmmc','iso27001'].includes(id) ? [baseline.get('rest-encryption')] : [])
   ];
