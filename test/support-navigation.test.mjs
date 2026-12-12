@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
+import {supportQueueMarkup} from '../public/support-workspace.js';
 
 const html=await readFile(new URL('../public/index.html',import.meta.url),'utf8');
 const app=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
-test('Support is a hidden standalone sidebar link immediately below Admin Center',()=>{
+test('Support starts as a standalone sidebar link immediately below Admin Center',()=>{
  assert.match(html,/<a class="foot-admin" href="#admin" data-view="admin">[^<]*<span>[^<]*<\/span>Admin Center<\/a>\s*<a class="foot-admin hidden" href="#support" data-view="support">/);
  assert.doesNotMatch(app.slice(app.indexOf('const ADMIN_CENTER_SECTIONS'),app.indexOf('function adminCenterSectionAllowed')),/\['support'/);
  assert.match(app,/state\.view === 'support' \? supportPanel\(\)/);
@@ -20,7 +21,7 @@ test('authorized Community users see a locked item and signed support unlocks ti
  const lock={hidden:true};
  const link={dataset:{},classList:{toggle:(_,v)=>{hidden=v;}},setAttribute(){},querySelector:()=>lock};
  const context=vm.createContext({state:{overview:{appliance:{role:'administrator'}}},supportStatus:null,
-  featureEnabled:()=>true,$:()=>link,pageHead:()=>''});
+  featureEnabled:()=>true,$:()=>link,pageHead:()=>'',supportQueueMarkup});
  vm.runInContext(canView+staticHelpers+panel,context);
  const check=()=>vm.runInContext("canView('support')",context);
  const refresh=()=>vm.runInContext('syncSupportNavigation()',context);

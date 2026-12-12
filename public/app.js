@@ -1,3 +1,4 @@
+import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
@@ -2691,39 +2692,40 @@ async function loadSupportStatus(force=false){
 function supportPanel(){
   if(!supportAvailable())return `${pageHead('Support','LightNAS technical support and troubleshooting.')}<section class="admin-center-panel"><div class="admin-center-section"><h3>🔒 Support Center</h3><p>Support is available with a purchased Community support plan or an Enterprise license. Your core NAS features remain available.</p><p>After purchasing a plan, verify your updated license under Software updates and licensing. Support access will unlock automatically when the signed entitlement is confirmed.</p><a class="secondary" href="#admin">Open Admin Center</a></div></section>`;
   const guides=supportStatus?.guides||[];
-  return `${pageHead('Support', 'LightNAS technical support and troubleshooting.') }<section class="admin-center-panel">
-    <div class="admin-center-panel-head"><div><h2>Support Center</h2><p>Paid LightNAS support · Connect with the LightNAS Control Center.</p></div></div>
-    <div class="admin-center-section"><h3>Create a support ticket</h3>
-      ${supportStatus?.configured?'':'<p class="module-note">Control Center ticket service is not configured. Contact your administrator.</p>'}
+  const configured=supportStatus?.configured===true;
+  return `${pageHead('Support','Manage LightNAS tickets and find troubleshooting guides.')}
+  <section class="ln-support-workspace">
+    ${configured?'':'<p class="module-note">Control Center ticket service is not configured.</p>'}
+    <div class="ln-support-toolbar">
+      <button class="secondary" type="button" data-support-refresh ${configured?'':'disabled'}>Refresh tickets</button>
+      <button class="primary" type="button" data-support-compose aria-controls="support-composer" aria-expanded="false" ${configured?'':'disabled'}>New ticket</button>
+    </div>
+    <div data-support-result role="status"></div>
+    <section class="ln-support-compose" id="support-composer" hidden aria-label="New support ticket"><h2>New ticket</h2>
       <form data-support-ticket class="settings-form">
         <label>Subject<input required name="subject" maxlength="200" placeholder="Brief description of the issue"></label>
         <label>Severity<select name="severity"><option value="3">3 — General question</option><option value="5">5 — Function degraded</option><option value="7">7 — Major service disruption</option><option value="10">10 — Critical outage</option></select></label>
         <label>Description<textarea name="description" required maxlength="10000" rows="5" placeholder="What happened, when, and what you expected"></textarea></label>
-        <p class="module-note">Your description is sent to LightNAS Support. Do not include passwords, API keys, license keys, private data or unredacted logs.</p>
+        <p class="module-note">Your description is sent to LightNAS Support. Do not include credentials, private data or unredacted logs.</p>
         <label><input type="checkbox" name="allowAi"> Allow AI troubleshooting for this ticket (optional)</label>
-        <button class="primary" type="submit" ${supportStatus?.configured?'':'disabled'}>Create ticket</button>
-        <div data-support-result role="status"></div>
+        <button class="primary" type="submit">Create ticket</button>
       </form>
-    </div>
-    <div class="admin-center-section"><h3>Recent tickets</h3>
-      <button class="secondary" type="button" data-support-refresh>Refresh tickets</button>
-      <div data-support-tickets aria-live="polite">Loading tickets…</div>
-    </div>
-    <div class="admin-center-section"><h3>Common issues · Quick fixes</h3>
+    </section>
+    ${supportQueueMarkup()}
+    <section class="ln-support-guides"><h2>Troubleshooting guides</h2>
       ${guides.map(g=>adminCenterRow(g.title,g.description,`<button class="secondary" type="button" data-support-guide="${escapeHtml(g.id)}">Open guide</button>`)).join('')}
-      <pre data-support-guide-content hidden style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:440px;overflow:auto"></pre>
-    </div>
+      <pre data-support-guide-content hidden></pre>
+    </section>
   </section>`;
 }
-async function refreshSupportTickets(target){
+const supportQueues=new WeakMap();
+async function refreshSupportTickets(target,preferred){
   if(!target)return;
-  target.textContent='Loading tickets…';
-  try{
-    const result=await request('/api/support/tickets');
-    if(!target.isConnected)return;
-    target.innerHTML=result.tickets.length?result.tickets.map(t=>adminCenterRow(t.subject,
-      `Severity ${t.severity} · ${t.status.replaceAll('_',' ')} · ${t.id}`)).join(''):'<p>No support tickets yet.</p>';
-  }catch(error){target.textContent=error.message;}
+  let queue=supportQueues.get(target);
+  if(!queue){queue=createSupportQueue(target);supportQueues.set(target,queue);}
+  await queue.refresh(()=>supportStatus?.configured
+    ? request('/api/support/tickets')
+    : Promise.reject(new Error('Connect Control Center to load tickets.')),preferred);
 }
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
@@ -3304,18 +3306,30 @@ function openMigrationWizardWindow() {
 }
 function bindViewActions() {
   const supportForm=$('[data-support-ticket]', $('#content'));
+  const compose=$('[data-support-compose]', $('#content'));
+  const composer=$('#support-composer', $('#content'));
+  const setComposer=open=>{
+    if(!composer||!compose)return;
+    composer.hidden=!open;
+    compose.setAttribute('aria-expanded',String(open));
+    if(open)supportForm?.elements.subject.focus();
+    else compose.focus();
+  };
+  compose?.addEventListener('click',()=>setComposer(composer.hidden));
   supportForm?.addEventListener('submit',async event=>{
     event.preventDefault();
     const button=supportForm.querySelector('button[type=submit]');
-    const result=supportForm.querySelector('[data-support-result]');
+    const result=$('[data-support-result]', $('#content'));
     button.disabled=true;result.textContent='Submitting…';
     try {
       const ticket=await request('/api/support/tickets',{method:'POST',body:JSON.stringify({
         subject:supportForm.elements.subject.value,description:supportForm.elements.description.value,
         severity:Number(supportForm.elements.severity.value),allowAi:supportForm.elements.allowAi.checked})});
+      if(!supportForm.isConnected)return;
       supportForm.reset();result.textContent='Ticket created: '+ticket.id;
-      refreshSupportTickets($('[data-support-tickets]', $('#content')));
-    }catch(error){result.textContent=error.message;}
+      setComposer(false);
+      await refreshSupportTickets($('[data-support-tickets]', $('#content')),ticket.id);
+    }catch(error){if(result.isConnected)result.textContent=error.message;}
     finally{button.disabled=false;}
   });
   $('[data-support-refresh]', $('#content'))?.addEventListener('click',()=>refreshSupportTickets($('[data-support-tickets]', $('#content'))));
