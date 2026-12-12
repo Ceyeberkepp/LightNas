@@ -1,3 +1,5 @@
+import {dashboardComplianceSummary, workloadStatusRing} from './compliance-dashboard.js';
+import {complianceProfiles} from './compliance-profiles.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
@@ -612,17 +614,57 @@ document.addEventListener('lightnas-shares-updated', async () => {
   catch (error) { toast('Share saved. Refresh to update the list: ' + error.message); }
 });
 
-function guidedWorkflowPanel() {
-  const {cards,warnings} = guidedWorkflowModel({
-    overview:state.overview, users:state.users, runtimes:state.runtimes,
-    runtimeError:state.runtimeError, canView
-  });
-  if (!cards.length && !warnings.length) return '';
-  return `<section class="panel ln-guided-workflows" aria-label="Getting things done">
-    <div class="panel-head"><div><h2>Getting things done</h2><p class="muted">Start here or jump directly to any existing workspace.</p></div></div>
-    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><button type="button" class="secondary" data-view-link="storage">Review storage</button></div>` : ''}
-    <div class="ln-guided-grid">${cards.map(card => `<article class="ln-guided-card"><div><h3>${escapeHtml(card.title)}</h3><small>${escapeHtml(card.status)}</small></div><p>${escapeHtml(card.description)}</p><button class="secondary" type="button" data-view-link="${card.view}">${escapeHtml(card.action)} <span aria-hidden="true">→</span></button></article>`).join('')}</div>
+function dashboardComplianceContent(report, inventoryReady = true) {
+  const {hasChecks,tally,vmUnassessed,containerUnassessed} = dashboardComplianceSummary(report, state.runtimes);
+  const inventoryTotal = vmUnassessed === null || containerUnassessed === null ? null : vmUnassessed + containerUnassessed;
+  const chart = (label, vm, container) => {
+    const {vmPct, containerPct, total} = workloadStatusRing(vm, container, inventoryTotal);
+    return `<article class="ln-compliance-workload">
+      <h3>${label}</h3>
+      <div class="ln-compliance-counts"><span class="ln-compliance-vm" aria-label="VMs: ${vm ?? 'unassessed'}">${vm ?? '—'}</span>
+        <span class="ln-compliance-ct" aria-label="Containers: ${container ?? 'unassessed'}">${container ?? '—'}</span></div>
+      <div class="ln-compliance-ring" aria-hidden="true">
+        <svg viewBox="0 0 120 120" focusable="false"><g transform="rotate(-90 60 60)">
+          <circle class="ln-compliance-ring-empty" cx="60" cy="60" r="52"/>
+          ${vmPct ? `<circle class="ln-compliance-vm" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${vmPct} ${100-vmPct}"/>` : ''}
+          ${containerPct ? `<circle class="ln-compliance-ct" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${containerPct} ${100-containerPct}" stroke-dashoffset="${-vmPct}"/>` : ''}
+        </g></svg><div><b>${total ?? '—'}</b></div>
+      </div>
+    </article>`;
+  };
+  const host = hasChecks
+    ? `Appliance only: ${tally.observed} observed · ${tally.gap} gaps · ${tally.review} need review.`
+    : 'Appliance evidence unavailable.';
+  return `<div class="ln-compliance-dashboard-grid">
+      ${chart('Passed',null,null)}${chart('Failed',null,null)}${chart('Needs review',vmUnassessed,containerUnassessed)}
+    </div>
+    <div class="ln-compliance-key" aria-label="Workload colors"><span><i class="ln-compliance-vm" aria-hidden="true"></i> VMs</span><span><i class="ln-compliance-ct" aria-hidden="true"></i> Containers</span></div>
+    <p class="muted">${!inventoryReady ? 'Checking workload inventory. ' : ''}${inventoryReady && inventoryTotal === null ? 'Some workload inventory is unavailable. ' : ''}No guest assessments recorded. Host checks do not count as guest passes.</p><p class="muted">${host}</p>`;
+}
+
+function dashboardCompliancePanel() {
+  const {warnings} = guidedWorkflowModel({overview:state.overview,canView});
+  const canReview = state.overview?.appliance?.role === 'administrator';
+  if (!canReview && !warnings.length) return '';
+  return `<section class="panel ln-guided-workflows ln-compliance-dashboard" aria-labelledby="ln-dashboard-readiness-title">
+    <div class="panel-head"><div><h2 id="ln-dashboard-readiness-title">${canReview ? 'Compliance status' : 'Storage status'}</h2>
+    <p class="muted">${canReview ? 'Local evidence and workloads that still need assessment.' : 'Storage alerts for this appliance.'}</p></div>
+    ${canReview ? '<button class="panel-link" type="button" data-open-compliance-center>Open Compliance →</button>' : ''}</div>
+    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><a class="panel-link" href="#storage">Review storage →</a></div>` : ''}
+    ${canReview ? `<div data-dashboard-compliance aria-live="polite"><p class="muted">Checking local evidence…</p>${dashboardComplianceContent(null,false)}</div>` : ''}
   </section>`;
+}
+
+let dashboardComplianceRequest = null;
+async function loadDashboardCompliance(target) {
+  if (!target) return;
+  if (!dashboardComplianceRequest) {
+    dashboardComplianceRequest = request('/api/admin/compliance?profile=baseline')
+      .catch(() => null).finally(() => {dashboardComplianceRequest=null;});
+  }
+  const guestInventory = !state.runtimes && !state.runtimeError ? loadRuntimes() : Promise.resolve();
+  const [report] = await Promise.all([dashboardComplianceRequest, guestInventory]);
+  if (target.isConnected) target.innerHTML = dashboardComplianceContent(report);
 }
 
 function homeView() {
@@ -658,7 +700,7 @@ function homeView() {
       </article>
       <section class="overview-graph-panel"><nav class="overview-graph-tabs" aria-label="Performance graph">${graphButtons}</nav>${graph}</section>
     </section>
-    ${guidedWorkflowPanel()}
+    ${dashboardCompliancePanel()}
     <section class="dashboard-grid overview-bottom-grid">
       <article class="panel overview-compute-panel"><div class="panel-head"><div><h2>Installed compute</h2><p class="muted">Virtual machines, native containers, and App Store applications.</p></div><button class="panel-link" data-view-link="containers">Open compute</button></div>${overviewComputeInventory()}</article>
       <article class="panel"><div class="panel-head"><h2>Recent activity</h2></div><div class="activity-list">${activity.length ? activity.slice(0, 5).map(item => `<div class="activity"><span class="activity-icon">${item.type === 'setup' ? '✓' : '↗'}</span><div><b>${escapeHtml(item.message)}</b><time>${relativeTime(item.timestamp)}</time></div></div>`).join('') : '<p class="muted">No recent activity.</p>'}</div></article>
@@ -1062,7 +1104,7 @@ async function loadLdsLiveMount(target) {
     const mounted = mount.state === 'mounted';
     const details = mounted ? 'Mounted at ' + mount.mountPoint
       : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
-      : !mount.available ? 'The native client, mount service, or Linux FUSE device is unavailable.'
+      : !mount.available ? (mount.reason || 'The native client, mount service, or Linux FUSE device is unavailable.')
       : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
       : 'Ready to mount the initialized namespace for testing.';
     target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
@@ -2627,6 +2669,7 @@ function settingsView() {
 }
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
+  ['compliance', 'Compliance'],
   ['users', 'Users & groups'],
   ['permissions', 'Permissions'],
   ['smtp', 'Email / SMTP'],
@@ -2686,6 +2729,7 @@ function adminGeneralPanel() {
 
       <div class="admin-center-section">
         <h3>Appliance and services</h3>
+        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', 'Run read-only checks and export local evidence.', adminAction('compliance','Open compliance')) : ''}
         ${adminCenterRow('Settings & security', `${appliance.deviceName || 'LightNAS'} · ${appliance.timezone || 'UTC'}`, adminAction('settings','Open settings'))}
         ${adminCenterRow('Email / SMTP', 'Configure outbound email delivery and notification relay settings.', adminAction('smtp','Configure SMTP'))}
         ${adminCenterRow('Integrations', 'Identity providers, API automation, webhooks, runtimes, and external services.', adminAction('integrations','Open integrations'))}
@@ -2717,6 +2761,54 @@ function adminGeneralPanel() {
     </section>`;
 }
 
+function adminCompliancePanel() {
+  return `<section class="panel" aria-labelledby="ln-readiness-title">
+    <div class="panel-head"><div><span class="eyebrow">LOCAL EVIDENCE</span><h2 id="ln-readiness-title">Compliance readiness</h2>
+    <p class="muted">Check observable settings on this appliance. A result is not certification or a complete audit.</p></div></div>
+    <form data-compliance-scan class="settings-form">
+      <label>Profile<select name="profile">${Object.entries(complianceProfiles).map(([id, profile]) => `<option value="${escapeHtml(id)}">${escapeHtml(profile.label)}</option>`).join('')}</select></label>
+      <button class="primary" type="submit">Run read-only checks</button>
+    </form>
+    <div data-compliance-results aria-live="polite"></div>
+  </section>`;
+}
+
+function bindComplianceScan() {
+  const form = $('[data-compliance-scan]');
+  const target = $('[data-compliance-results]');
+  if (!form || !target) return;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    target.textContent = 'Checking local appliance evidence…';
+    try {
+      const report = await request('/api/admin/compliance?profile=' + encodeURIComponent(form.elements.profile.value));
+      if (!target.isConnected) return;
+      const label = {observed:'Observed', gap:'Gap', 'not-verified':'Not verified', 'manual-review':'Manual review'};
+      target.innerHTML = `<h3>${escapeHtml(report.title)}</h3><p>${escapeHtml(report.scope)}</p>
+        <div class="storage-list">${report.checks.map(check => `<article class="storage-row"><div><h3>${escapeHtml(check.title)}</h3><p>${escapeHtml(check.evidence)}</p></div><span>${escapeHtml(label[check.result] || 'Not verified')}</span></article>`).join('')}</div>`;
+      const download = document.createElement('button');
+      download.type = 'button';
+      download.className = 'secondary';
+      download.textContent = 'Download evidence JSON';
+      download.addEventListener('click', () => {
+        const url = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'lightnas-evidence-' + report.profile + '.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url),1000);
+      });
+      target.append(download);
+    } catch (error) {
+      if (target.isConnected) target.textContent = 'Unable to read appliance evidence: ' + error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 function adminView() {
   const validSections = new Set(ADMIN_CENTER_SECTIONS.filter(([id]) => adminCenterSectionAllowed(id)).map(([id]) => id));
   const section = validSections.has(state.adminSection) ? state.adminSection : 'general';
@@ -2730,6 +2822,7 @@ function adminView() {
   if (section === 'settings') panel = adminEmbeddedView(settingsView());
   if (section === 'analytics') panel = adminEmbeddedView(analyticsView());
   if (section === 'capabilities') panel = adminEmbeddedView(capabilitiesView());
+  if (section === 'compliance') panel = adminCompliancePanel();
   if (section === 'integrations') panel = adminEmbeddedView(integrationsView());
   if (section === 'migration') panel = '<section class="panel"><h2>Migration Center</h2><p>Transfer from Proxmox, VMware, TrueNAS or Red Hat using guided discovery and compatibility checks.</p><button class="primary" type="button" data-open-migration-wizard>Open transfer wizard</button></section>';
 
@@ -3140,6 +3233,7 @@ function render(view) {
   applyWorkspaceMode();
   bindViewActions();
   if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
+  if (state.view === 'home') void loadDashboardCompliance(content.querySelector('[data-dashboard-compliance]'));
   content.querySelectorAll('.ln-workspace-nav [aria-current="page"], .admin-center-nav-item.active').forEach(currentSection => {
     const nav = currentSection.parentElement;
     const itemRect = currentSection.getBoundingClientRect();
@@ -3200,6 +3294,13 @@ function openMigrationWizardWindow() {
   dialog.showModal();
 }
 function bindViewActions() {
+  bindComplianceScan();
+  $('[data-open-compliance-center]')?.addEventListener('click', () => {
+    if (!adminCenterSectionAllowed('compliance')) return;
+    state.adminSection = 'compliance';
+    localStorage.setItem('lightnas-admin-section','compliance');
+    location.hash = 'admin';
+  });
   document.querySelectorAll('#content [data-open-migration-wizard]').forEach(button => button.addEventListener('click', openMigrationWizardWindow));
   document.querySelectorAll('#content [data-admin-section]').forEach(button => button.addEventListener('click', () => {
     const next = button.dataset.adminSection;

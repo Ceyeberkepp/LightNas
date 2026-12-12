@@ -11,7 +11,10 @@ test('render updates every navigation item and reaches action binding', () => {
   const links = ['home','storage','files'].map(view=>({dataset:{view},classList:classes()}));
   const marker = {classList:classes(),closest:()=>({setAttribute(){}})};
   const content = {dataset:{},classList:classes(),focus(){},querySelectorAll(){return [];},innerHTML:''};
+  const complianceWidget = {};
+  content.querySelector = selector => selector === '[data-dashboard-compliance]' ? complianceWidget : null;
   let bound = 0;
+  let loadedCompliance = 0;
   const sandbox = vm.createContext({
     state:{view:'home',uiMode:'nas',runtimes:{docker:{},virtualization:{},catalog:[]}},
     window:{LIGHTNAS_PRODUCT_MODE:'nas'},
@@ -20,11 +23,17 @@ test('render updates every navigation item and reaches action binding', () => {
     canView:()=>true,
     homeView:()=>'<h1>Overview</h1>',
     applyWorkspaceMode(){},
-    bindViewActions(){bound++;}
+    bindViewActions(){bound++;},
+    loadDashboardCompliance(target){
+      assert.equal(bound, 1, 'navigation actions bind before loading compliance');
+      assert.equal(target, complianceWidget);
+      loadedCompliance++;
+    }
   });
   vm.runInContext(renderSource+';render("home");',sandbox);
   assert.equal(content.dataset.currentView,'home');
   assert.equal(content.innerHTML,'<h1>Overview</h1>');
+  assert.equal(loadedCompliance,1,'dashboard compliance loads after render');
   assert.equal(bound,1,'page controls must be bound after navigation updates');
   assert.equal(links[0].classList.values.get('active'),true);
   assert.equal(links[1].classList.values.get('active'),false);
