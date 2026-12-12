@@ -261,3 +261,8 @@ export async function localVmConsoleSocket(id) {
     socket.on('end', () => { if (!settled) fail(operationError('Local VM console closed before the session opened.')); });
   });
 }
+
+
+export async function localLdsLiveMount(operation, binding) {
+  return operation ? request('lds-mount-change', operation === 'mount' ? {operation,binding} : {operation}, 65000) : request('lds-mount-status', undefined, 8000);
+}

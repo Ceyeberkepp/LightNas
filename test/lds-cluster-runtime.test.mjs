@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,copyFile,chmod,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,copyFile,chmod,rm,truncate} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawn,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {createServer,createConnection} from 'node:net';
 import {X509Certificate} from 'node:crypto';
+
+import {ldsStatus} from '../src/lds-status.mjs';
+import {createLdsManagement} from '../src/lds-management.mjs';
 
 const script=resolve('scripts/lds-cluster.sh');
 async function freePort(){
@@ -95,10 +98,75 @@ test('configured LDS cluster writes durable quorum, preserves old snapshots and 
   if(process.env.LDS_MOUNT_BINARY){
    const probe=spawn(process.env.LDS_MOUNT_BINARY,[socket,'--probe'],{stdio:'inherit'});
    assert.equal((await once(probe,'exit'))[0],0);
+   const unsafe=spawn(process.env.LDS_MOUNT_BINARY,['--experimental-write',socket,'--probe'],{stdio:'ignore'});
+   assert.notEqual((await once(unsafe,'exit'))[0],0,'writable mode must reject snapshot service');
   }
   await run('put',['/share/test'],'blocked by mount owner',false);
   await stop(mount);
   assert.equal(await run('get',['/share/test']),'updated');
+  const live=launch(dirs[3],'live-serve',[socket]);servers.push(live);await live.ready();
+  assert.deepEqual((await rpc({op:'info'})).result,{version:1,readOnly:false,snapshot:null});
+  const health = await createLdsManagement({state:dirs[3]}).status();
+  assert.equal(health.phase,'initialized');
+  assert.equal(health.reachable,2,'web health still probes replicas while the live bridge owns metadata');
+  assert.equal(health.canInitialize,false);
+  const created=await rpc({op:'create',path:'/share/live'});
+  assert.equal(created.ok,true);
+  const id=created.result.id;
+  const payload=Buffer.alloc(128*1024,65);
+  assert.deepEqual(await rpc({op:'write',path:'/share/live',id,offset:0,data:payload.toString('base64')}),{ok:true,result:{length:payload.length}});
+  await stop(servers[1]);
+  assert.equal((await rpc({op:'write',path:'/share/live',id,offset:0,data:'Qg=='})).error,'EIO');
+  assert.equal(Buffer.from((await rpc({op:'read',path:'/share/live',id,offset:0,length:1})).result.data,'base64').toString(),'A');
+  await run('put',['/share/live'],'blocked by owner',false);
+  if(process.env.LDS_MOUNT_BINARY){
+   const probe=spawn(process.env.LDS_MOUNT_BINARY,[socket,'--probe'],{stdio:'ignore'});
+   assert.notEqual((await once(probe,'exit'))[0],0,'read-only native client must reject writable service');
+  }
+  if(process.env.LDS_MOUNT_BINARY) {
+   const probe=spawn(process.env.LDS_MOUNT_BINARY,['--experimental-write',socket,'--probe'],{stdio:'inherit'});
+   assert.equal((await once(probe,'exit'))[0],0,'explicit writable client can open live service');
+  }
+  if(process.env.LDS_MOUNT_KERNEL === '1') {
+   assert.ok(process.env.LDS_MOUNT_BINARY,'native binary required for kernel verification');
+   for(const i of [1,2]){servers[i]=launch(dirs[i],'serve');await servers[i].ready();}
+   const point=join(root,'live-mount');await mkdir(point);
+   const child=spawn(process.env.LDS_MOUNT_BINARY,['--experimental-write',socket,point],{stdio:'inherit'});
+   const done=once(child,'exit');
+   try{
+    let mounted=false;
+    for(let i=0;i<100&&child.exitCode===null;i++){
+     const info=await readFile('/proc/self/mountinfo','utf8');
+     if(info.split('\n').some(line=>line.includes(' '+point+' ')&&line.includes(' lds-live '))){mounted=true;break;}
+     await new Promise(r=>setTimeout(r,50));
+    }
+    assert.ok(mounted,'writable FUSE mount did not come up');
+    const inventory = await ldsStatus();
+    assert.equal(inventory.nativeWriteMount,'observed');
+    assert.ok(inventory.mounts.some(m => m.mountPoint === point && m.mode === 'live' && !m.readOnly));
+    await mkdir(join(point,'testdir'));
+    const file=join(point,'testdir','file');
+    const input=Buffer.alloc(128*1024+37,90);
+    await writeFile(file,input,{flag:'wx'});
+    assert.deepEqual(await readFile(file),input);
+    await truncate(file,7);
+    assert.equal((await readFile(file)).toString(),'ZZZZZZZ');
+    for(const i of [1,2]) await stop(servers[i]);
+    await assert.rejects(writeFile(file,'X',{flag:'r+'}),{code:'EIO'});
+    assert.equal((await readFile(file)).toString(),'ZZZZZZZ');
+   }finally{
+    const info=await readFile('/proc/self/mountinfo','utf8');
+    if(info.split('\n').some(line=>line.includes(' '+point+' ')&&line.includes(' lds-live '))){
+     execFileSync('fusermount3',['-u',point]);
+    }
+    if(child.exitCode===null) child.kill('SIGTERM');
+    await done;
+   }
+  }
+  await stop(live);
+  assert.equal((await run('get',['/share/live'])),payload.toString());
+  if(process.env.LDS_MOUNT_KERNEL === '1') assert.equal(await run('get',['/testdir/file']),'ZZZZZZZ');
+  assert.equal(await run('snapshot-get',['before','/share/test']),'original');
   await config(3,{mode:'namespace',peers:peers.map(p=>({...p,domain:p.domain+'-changed'}))});
   await run('get',['/share/test'],undefined,false);
  }finally{await Promise.all(servers.map(stop));await rm(root,{recursive:true,force:true});}

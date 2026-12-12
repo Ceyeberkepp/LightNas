@@ -86,7 +86,26 @@ python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${L
 echo "      Checking system requirements..."
 install_missing_packages \
   ca-certificates curl git gnupg python3 ffmpeg imagemagick qrencode acl novnc iproute2 nftables ufw samba openssh-server \
-  tar gzip xz-utils zstd util-linux udev smartmontools nfs-kernel-server nfs-common cifs-utils lvm2 open-iscsi e2fsprogs btrfs-progs openssl rsync rclone certbot python3-certbot-dns-cloudflare
+  tar gzip xz-utils zstd util-linux udev kmod fuse3 smartmontools nfs-kernel-server nfs-common cifs-utils lvm2 open-iscsi e2fsprogs btrfs-progs openssl rsync rclone certbot python3-certbot-dns-cloudflare
+
+# Install userspace tools everywhere. Only a real host or VM can load its
+# own kernel module; an LXC guest cannot grant itself access to the device.
+if [[ ! -c /dev/fuse ]]; then
+  if command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; then
+    echo "      LDS: FUSE tools installed; container host must expose /dev/fuse."
+  else
+    modprobe fuse >/dev/null 2>&1 || true
+    if [[ ! -c /dev/fuse ]]; then
+      echo "      LDS: FUSE tools installed; the running kernel has no visible /dev/fuse."
+    fi
+  fi
+fi
+
+# Keep any unrelated NAS update usable if the optional native package is
+# unavailable. Never install an unverified executable or overwrite an old one.
+if ! bash "${INSTALL_DIRECTORY}/scripts/install-lds-mount-client.sh" "$LIGHTNAS_ARCH"; then
+  echo '      LDS: Native client could not be installed; existing client, if present, was preserved.' >&2
+fi
 
 # Every architecture runs the same full application and runtime API contract.
 echo "[2/6] Selecting native Node.js >=22 runtime..."
@@ -665,6 +684,32 @@ WantedBy=multi-user.target
 EOF
 
 install -d -m 0755 /etc/systemd/journald.conf.d
+if ! bash "${INSTALL_DIRECTORY}/scripts/prepare-lds-mountpoint.sh"; then
+  echo '      LDS: Mount point not prepared; mounts remain unavailable until the directory is verified.' >&2
+fi
+# Isolate FUSE from the web service's NoNewPrivileges sandbox. Only the
+# fixed local host-agent action can start this unit; it is not auto-enabled.
+cat >/etc/systemd/system/lightnas-lds-live.service <<EOF
+[Unit]
+Description=LightNAS experimental writable LDS mount
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=lightnas
+Group=lightnas
+EnvironmentFile=-/etc/lightnas/runtime.env
+EnvironmentFile=/run/lightnas-lds-live-request.env
+RuntimeDirectory=lightnas-lds-live
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/bin/bash ${INSTALL_DIRECTORY}/scripts/lds-live-mount.sh
+KillMode=mixed
+TimeoutStopSec=25
+EOF
+
 cat >/etc/systemd/journald.conf.d/lightnas-limits.conf <<'EOF'
 [Journal]
 SystemMaxUse=128M

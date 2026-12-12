@@ -30,10 +30,17 @@ export async function openNamespace(path, chunks) {
   let tail = Promise.resolve(), closed = false, uncertain = false;
   const valid = name => {
     if (typeof name !== 'string' || !name.startsWith('/') || name === '/' ||
-        name.includes('\0') || name.split('/').slice(1).some(p => !p || p === '.' || p === '..'))
-      throw Error('invalid file path');
+        Buffer.from(name,'utf8').toString('utf8') !== name || Buffer.byteLength(name) > 4096 ||
+        name.includes('\0') || name.split('/').slice(1).some(p => !p || p === '.' || p === '..' || Buffer.byteLength(p) > 255))
+      throw fsError('EINVAL','invalid file path');
     return name;
   };
+  function requireIdentity(entry,expectedId) {
+    if (expectedId === undefined) return;
+    if (typeof expectedId !== 'string' || !expectedId || expectedId.length > 128)
+      throw fsError('EINVAL','invalid inode identity');
+    if (entry?.id !== expectedId) throw fsError('ESTALE','inode identity changed');
+  }
   function snapshotName(name) {
     if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name))
       throw fsError('EINVAL','invalid snapshot name');
@@ -178,10 +185,11 @@ export async function openNamespace(path, chunks) {
     }
     await commit({kind:'set',name,inode:{id:old.id,size,chunks:ids}});
   }
-  function listDirectory(name, fileMap = names, dirMap = dirs) {
+  function listDirectory(name, fileMap = names, dirMap = dirs, expectedId) {
     if (name !== '/') valid(name);
     if (fileMap.has(name)) throw fsError('ENOTDIR','path is a file');
     if (!dirMap.has(name)) throw fsError('ENOENT','directory not found');
+    requireIdentity(dirMap.get(name),expectedId);
     return [...dirMap.keys(),...fileMap.keys()].filter(p => p !== name && parent(p) === name)
       .sort().map(path => ({name:path.slice(path.lastIndexOf('/')+1),type:dirMap.has(path)?'directory':'file'}));
   }
@@ -213,8 +221,10 @@ export async function openNamespace(path, chunks) {
     snapshotRead: (snapshot,name) => serial(() => {
       const s = getSnapshot(snapshot); return read(name,s.names,s.dirs);
     }),
-    snapshotReadRange: (snapshot,name,offset,length) => serial(() => {
-      const s = getSnapshot(snapshot); return readRange(name,offset,length,s.names,s.dirs);
+    snapshotReadRange: (snapshot,name,offset,length,{expectedId}={}) => serial(() => {
+      const s = getSnapshot(snapshot);
+      requireIdentity(lookup(name,s.names,s.dirs),expectedId);
+      return readRange(name,offset,length,s.names,s.dirs);
     }),
     referencedChunks: () => serial(() => {
       const ids = new Set();
@@ -226,19 +236,27 @@ export async function openNamespace(path, chunks) {
     mkdir: name => serial(async () => {
       valid(name); requireParent(name);
       if (exists(name)) throw fsError('EEXIST','path already exists');
-      await commit({kind:'mkdir',name,id:randomUUID()});
+      const id=randomUUID();
+      await commit({kind:'mkdir',name,id});
+      return {id,type:'directory'};
     }),
-    readdir: name => serial(() => listDirectory(name)),
-    rmdir: name => serial(async () => {
+    readdir: (name,{expectedId}={}) => serial(() => listDirectory(name,names,dirs,expectedId)),
+    rmdir: (name,{expectedId}={}) => serial(async () => {
       if (name === '/') throw fsError('EBUSY','cannot remove root');
       valid(name);
       if (names.has(name)) throw fsError('ENOTDIR','path is a file');
       if (!dirs.has(name)) throw fsError('ENOENT','directory not found');
+      requireIdentity(dirs.get(name),expectedId);
       if (children(name).length) throw fsError('ENOTEMPTY','directory not empty');
       await commit({kind:'rmdir',name});
     }),
     read: name => serial(() => read(name)),
-    readRange: (name, offset, length) => serial(() => readRange(name, offset, length)),
+    readRange: (name, offset, length, {expectedId}={}) => serial(() => {
+      // Resolve and verify within the same serialized operation as the read.
+      // Never return a replacement file's bytes to a stale inode handle.
+      requireIdentity(lookup(name),expectedId);
+      return readRange(name, offset, length);
+    }),
     // Atomic exclusive create: check and publish under the same WAL serializer.
     // Unlike write(), this must never truncate an existing inode.
     create: name => serial(async () => {
@@ -254,13 +272,14 @@ export async function openNamespace(path, chunks) {
       const bytes = Buffer.from(data);
       return serial(() => replace(name,bytes));
     },
-    writeRange(name, offset, data) {
+    writeRange(name, offset, data, {expectedId}={}) {
       if (!(data instanceof Uint8Array)) return Promise.reject(TypeError('bytes required'));
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > 67108864 ||
           data.byteLength > 67108864 - offset) return Promise.reject(RangeError('invalid range'));
       const bytes = Buffer.from(data);
       return serial(async () => {
         const old = lookup(name);
+        requireIdentity(old,expectedId);
         if (!Number.isSafeInteger(offset) || offset < 0 || offset + bytes.length > 67108864)
           throw RangeError('invalid range');
         if (!bytes.length) return;
@@ -268,28 +287,37 @@ export async function openNamespace(path, chunks) {
         await resizeChunks(name, old, size, offset, bytes);
       });
     },
-    truncate: (name,size) => serial(async () => {
+    truncate: (name,size,{expectedId}={}) => serial(async () => {
       if (!Number.isSafeInteger(size) || size < 0 || size > 67108864) throw RangeError('invalid size');
-      await resizeChunks(name, lookup(name), size, 0, Buffer.alloc(0));
+      const old=lookup(name);
+      requireIdentity(old,expectedId);
+      if (old.size!==size) await resizeChunks(name, old, size, 0, Buffer.alloc(0));
     }),
-    rename: (name,to,{noReplace=false}={}) => serial(async () => {
+    rename: (name,to,{noReplace=false,expectedId}={}) => serial(async () => {
       if (typeof noReplace !== 'boolean') throw fsError('EINVAL','invalid rename option');
       valid(name); valid(to);
       if (!exists(name)) throw fsError('ENOENT','path not found');
+      requireIdentity(dirs.get(name)||names.get(name),expectedId);
       if (name === to) return;
       requireParent(to);
       if (noReplace && exists(to)) throw fsError('EEXIST','destination already exists');
       if (dirs.has(name)) {
         if (to.startsWith(name+'/')) throw fsError('EINVAL','cannot move directory inside itself');
         if (exists(to)) throw fsError('EEXIST','directory move requires unused destination');
+        // Validate every descendant before publishing the WAL transaction.
+        for (const map of [dirs,names]) {
+          for (const key of map.keys()) {
+            if (key === name || key.startsWith(name+'/')) valid(to+key.slice(name.length));
+          }
+        }
         await commit({kind:'move-directory',name,to});
       } else {
         if (dirs.has(to)) throw fsError('EISDIR','destination is a directory');
         await commit({kind:'rename',name,to});
       }
     }),
-    delete: name => serial(async () => {
-      lookup(name); await commit({kind:'delete',name});
+    delete: (name,{expectedId}={}) => serial(async () => {
+      requireIdentity(lookup(name),expectedId); await commit({kind:'delete',name});
     }),
     async close() { closed = true; await tail; await wal.close(); }
   };

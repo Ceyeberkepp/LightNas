@@ -1,16 +1,17 @@
 import {createServer} from 'node:net';
 import {lstat,chmod,unlink} from 'node:fs/promises';
 import {dirname,isAbsolute} from 'node:path';
-import {createLdsMountContract} from './lds-mount-contract.mjs';
+import {createLdsMountContract,LDS_MAX_WRITE} from './lds-mount-contract.mjs';
 
 const MAX_REQUEST=8192;
+const MAX_WRITABLE_REQUEST=MAX_REQUEST+Math.ceil(LDS_MAX_WRITE/3)*4;
 const MAX_RESPONSE=2*1024*1024;
-const errors=new Set(['EINVAL','ENOENT','EISDIR','ENOTDIR','EROFS','EBUSY','EIO']);
+const errors=new Set(['EINVAL','ENOENT','EISDIR','ENOTDIR','EROFS','EBUSY','EIO','ESTALE','EEXIST','ENOTEMPTY','ENOSPC']);
 
-// Local Unix socket bridge for the read-only mount contract. The owner of the
+// Local Unix socket bridge for the filesystem contract. The owner of the
 // private socket directory must also own the namespace exclusively. No TCP
-// listener, automatic storage provisioning, or writes to guest data.
-export async function serveLdsMount(namespace,{socketPath,snapshot=null}={}) {
+// listener, automatic storage provisioning, or implicit disk provisioning.
+export async function serveLdsMount(namespace,{socketPath,snapshot=null,writable=false}={}) {
  if(typeof socketPath!=='string'||!isAbsolute(socketPath)||Buffer.byteLength(socketPath)>100)
    throw Error('absolute Unix socket path required');
  const parent=await lstat(dirname(socketPath));
@@ -18,7 +19,7 @@ export async function serveLdsMount(namespace,{socketPath,snapshot=null}={}) {
    throw Error('socket parent must be a private directory owned by this user');
  try{await lstat(socketPath);throw Error('socket path already exists');}
  catch(e){if(e.code!=='ENOENT')throw e;}
- const dispatch=createLdsMountContract(namespace,{snapshot});
+ const dispatch=createLdsMountContract(namespace,{snapshot,writable});
  const sockets=new Set(),pending=new Set();
  let closing=false;
  const server=createServer(socket=>{
@@ -30,7 +31,7 @@ export async function serveLdsMount(namespace,{socketPath,snapshot=null}={}) {
    socket.on('error',()=>socket.destroy());
    socket.on('close',()=>{clearTimeout(timer);sockets.delete(socket);});
    socket.on('data',chunk=>{
-     if(closing||received||buffer.length+chunk.length>MAX_REQUEST){socket.destroy();return;}
+     if(closing||received||buffer.length+chunk.length>(writable?MAX_WRITABLE_REQUEST:MAX_REQUEST)){socket.destroy();return;}
      buffer=Buffer.concat([buffer,chunk]);
      const end=buffer.indexOf(10);
      if(end<0)return;
@@ -44,7 +45,7 @@ export async function serveLdsMount(namespace,{socketPath,snapshot=null}={}) {
          try{request=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer.subarray(0,end)));}
          catch{throw Object.assign(Error('invalid request'),{code:'EINVAL'});}
          response={ok:true,result:request?.op==='info'
-           ? {version:1,readOnly:true,snapshot}
+           ? {version:1,readOnly:!writable,snapshot}
            : await dispatch(request)};
        }catch(e){response={ok:false,error:errors.has(e.code)?e.code:'EIO'};}
        const line=JSON.stringify(response)+'\n';
