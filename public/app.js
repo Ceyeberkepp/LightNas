@@ -2490,22 +2490,57 @@ function aiView() {
 }
 
 
-async function loadSoftwareAndLicense(check = false) {
-  const [software, license] = await Promise.allSettled([
-    request(`/api/software${check ? '?check=1' : ''}`),
-    request('/api/license')
-  ]);
-  state.softwareLoadedAt = Date.now();
-  state.software = software.status === 'fulfilled' ? software.value : {
-    version: 'Unavailable', updateAvailable: false, updateEnabled: false,
-    checkStatus: 'error', message: software.reason?.message || 'Could not read software status.'
+function softwareSettingsVisible() {
+  return state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings');
+}
+
+function licenseSummary(license) {
+  if (!license) return { edition:'Loading…', verification:'Loading…', instance:'Loading…' };
+  return {
+    edition: license.statusError ? 'Unavailable' : license.edition === 'community' ? 'Community' : (license.edition || 'Community'),
+    verification: license.statusError ? 'Unavailable' : license.verified ? 'Verified' : license.serverConfigured ? 'Not activated' : 'Server not configured',
+    instance: license.instanceId || '—'
   };
-  state.license = license.status === 'fulfilled' ? license.value : {
-    edition: 'community', verified: false, serverConfigured: false,
-    statusError: license.reason?.message || 'License status unavailable.'
-  };
-  if (state.view === 'settings') render('settings');
-  if (check && software.status === 'rejected') throw software.reason;
+}
+
+function refreshVisibleLicenseSummary() {
+  if (!softwareSettingsVisible()) return;
+  const summary = licenseSummary(state.license);
+  for (const [key, value] of Object.entries(summary)) {
+    const field = $(`[data-license-status="${key}"]`);
+    if (field) field.textContent = value;
+  }
+}
+
+let softwareLicenseLoad = null;
+let softwareLicenseRevision = 0;
+function loadSoftwareAndLicense(check = false) {
+  if (!check && softwareLicenseLoad) return softwareLicenseLoad;
+  const revision = ++softwareLicenseRevision;
+  const licenseRequest = request('/api/license').then(
+    license => license,
+    error => ({statusError:error?.message || 'License status unavailable.'})
+  ).then(license => {
+    if (revision !== softwareLicenseRevision) return;
+    state.license = license;
+    refreshVisibleLicenseSummary();
+  });
+  const softwareRequest = request(`/api/software${check ? '?check=1' : ''}`);
+  const work = Promise.allSettled([softwareRequest,licenseRequest]).then(([software]) => {
+    if (revision !== softwareLicenseRevision) return;
+    state.softwareLoadedAt = Date.now();
+    state.software = software.status === 'fulfilled' ? software.value : {
+      version: 'Unavailable', updateAvailable: false, updateEnabled: false,
+      checkStatus: 'error', message: software.reason?.message || 'Could not read software status.'
+    };
+    // Refresh the current settings route, not just its standalone alias.
+    if (softwareSettingsVisible() && !$('[data-license-form] input')?.value) render(state.view);
+    if (check && software.status === 'rejected') throw software.reason;
+  }).finally(() => {
+    if (softwareLicenseLoad === work) softwareLicenseLoad = null;
+  });
+  softwareLicenseLoad = work;
+  return work;
 }
 
 function settingsSectionCollapsed(id) {
@@ -2539,6 +2574,7 @@ function settingsView() {
   const canSoftwareManage = settingsPermission('settings.software.manage');
   const canSoftware = settingsPermission('settings.software.view') || canSoftwareManage;
   const canMfa = settingsPermission('security.mfa.manage');
+  const displayedLicense = licenseSummary(state.license);
   return `${pageHead('Settings & security', 'Only the settings sections assigned to your account are shown.')}
     <nav class="lightnas-settings-tabs" aria-label="Settings tabs">
       <button type="button" class="secondary" data-settings-tab="general" aria-selected="true">General</button>
@@ -2607,9 +2643,9 @@ function settingsView() {
           <div><span>Channel</span><b>${escapeHtml(state.software?.channel || 'stable')}</b></div>
           <div><span>Update</span><b>${state.software?.checkStatus === 'not_configured' ? 'Repository not configured' : state.software?.checkStatus === 'error' ? 'Unavailable' : state.software?.checkStatus === 'pending' ? 'Waiting for verification' : state.software?.updateAvailable ? 'Available' : state.software ? 'No update available' : 'Loading…'}</b></div>
           <div><span>Last update check</span><b>${escapeHtml(state.software?.checkedAt ? new Date(state.software.checkedAt).toLocaleString() : 'Not checked yet')}</b></div>
-          <div><span>Edition</span><b>${escapeHtml(state.license?.edition === 'community' ? 'Community' : (state.license?.edition || 'Community'))}</b></div>
-          <div><span>License verification</span><b>${state.license?.statusError ? 'Unavailable' : state.license?.verified ? 'Verified' : state.license?.serverConfigured ? 'Not activated' : 'Server not configured'}</b></div>
-          <div><span>Instance ID</span><b class="mono">${escapeHtml(state.license?.instanceId || '—')}</b></div>
+          <div><span>Edition</span><b data-license-status="edition">${escapeHtml(displayedLicense.edition)}</b></div>
+          <div><span>License verification</span><b data-license-status="verification">${escapeHtml(displayedLicense.verification)}</b></div>
+          <div><span>Instance ID</span><b class="mono" data-license-status="instance">${escapeHtml(displayedLicense.instance)}</b></div>
         </div>
         <div class="head-actions software-actions">
           <button class="secondary" type="button" data-software-check>Check for updates</button>
@@ -3168,7 +3204,7 @@ function render(view) {
       queueMicrotask(() => loadCommunityCatalog(false).catch(() => null));
     }
   }
-  if ((state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings')) && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license || Date.now() - (state.softwareLoadedAt || 0) >= 60000)) loadSoftwareAndLicense();
+  if (softwareSettingsVisible() && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license || Date.now() - (state.softwareLoadedAt || 0) >= 60000)) loadSoftwareAndLicense();
 
   if (state.view === 'containers') {
     const needContainers = !state.runtimes?.containers && !state.containerError;
@@ -3247,8 +3283,10 @@ function bindViewActions() {
       state.license = await request('/api/license/verify', { method:'POST', body:JSON.stringify({ licenseKey:form.elements.licenseKey.value }) });
       form.reset();
       const activatedEdition = state.license.edition;
+      softwareLicenseRevision++;
+      softwareLicenseLoad = null;
       state.software = null;
-      render('settings');
+      if (softwareSettingsVisible()) render(state.view);
       toast(`LightNAS ${activatedEdition} edition verified.`);
     } catch (problem) { error.textContent = problem.message; }
   });
