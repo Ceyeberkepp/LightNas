@@ -210,3 +210,23 @@ test('exclusive creation and no-replace rename preserve existing data under conc
     await assert.rejects(ns.stat('/new'),{code:'ENOENT'});
   } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
 });
+
+test('replay rejects subtree moves whose descendant paths exceed the namespace limit', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-replay-subtree-'));
+  try {
+    const path = join(root,'namespace.wal');
+    const {openMetadataWal} = await import('../src/lds-metadata-wal.mjs');
+    const wal = await openMetadataWal(path);
+    try {
+      await wal.append({kind:'mkdir',name:'/a',id:'source'});
+      await wal.append({kind:'set',name:'/a/'+ 'x'.repeat(255),strict:true,inode:{id:'file',size:0,chunks:[]}});
+      let parent = '';
+      for(let i=0;i<15;i++){
+        parent += '/'+'p'.repeat(255);
+        await wal.append({kind:'mkdir',name:parent,id:'parent-'+i});
+      }
+      await wal.append({kind:'move-directory',name:'/a',to:parent+'/'+ 'q'.repeat(255)});
+    } finally { await wal.close(); }
+    await assert.rejects(openNamespace(path,{}),{code:'EINVAL'});
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
