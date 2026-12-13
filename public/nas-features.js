@@ -165,11 +165,13 @@ const openNativeS3Recovery=createNativeS3RecoveryFlow({
  },
  async chooseFile(files){
   if(!files.length){await nativeS3ReviewDialog('Native S3 recovery',[['Files','No files in this recovery point.']]);return;}
-  const input=await fieldsForm('Download a verified S3 file',[{name:'path',label:'File',options:files.map(file=>
-   [file.path,file.path+' · '+file.size+' bytes']),required:true}],{},
-   {description:'The file is verified before downloading. Existing appliance files are not changed.',submitLabel:'Download verified file'});
-  return input?.path;
+  const input=await fieldsForm('Verify or download an S3 file',[{name:'path',label:'File',options:files.map(file=>
+   [file.path,file.path+' · '+file.size+' bytes']),required:true},
+   {name:'mode',label:'Action',options:[['verify','Verify only'],['download','Download verified file']]}],{},
+   {description:'LightNAS verifies the entire file. Verify only sends no file to your browser.',submitLabel:'Continue'});
+  return input;
  },
+ showVerified:file=>nativeS3ReviewDialog('S3 file verified',[['File',file.path],['Bytes checked',String(file.size)]]),
  showEmpty:()=>nativeS3ReviewDialog('Native S3 recovery',[['Recovery points','None for the configured destination.']]),
  saveFile(blob,name){
   const url=URL.createObjectURL(blob);const link=document.createElement('a');

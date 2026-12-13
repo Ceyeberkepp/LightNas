@@ -3,7 +3,7 @@ import {
   getVerifiedS3BackupObject, normalizeS3BackupDestination, NATIVE_S3_OBJECT_LIMIT, putS3BackupObject,
 } from './s3-backup-destination.mjs';
 import {
-  encodeS3BackupManifest, readS3BackupManifest, reconstructS3BackupFile, S3_MANIFEST_FILE_LIMIT,
+  encodeS3BackupManifest, readS3BackupManifest, reconstructS3BackupFile, S3_MANIFEST_FILE_LIMIT, verifyS3BackupFile,
 } from './s3-backup-manifest.mjs';
 
 import {
@@ -82,6 +82,11 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
       const { point, bytes } = await readPoint(id);
       const { files } = readS3BackupManifest(bytes, point.manifest);
       return { id: point.id, createdAt: point.createdAt, files: files.map(({ path, size }) => ({ path, size })) };
+    },
+    async verifyFile({ id, path }) {
+      const { point, bytes } = await readPoint(id);
+      const { size } = await verifyS3BackupFile(bytes, point.manifest, path, readObject);
+      return { state: 'file-verified', id: point.id, path, size };
     },
     restore,
     async restoreToStaging({ id, path, name }) {

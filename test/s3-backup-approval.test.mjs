@@ -128,6 +128,15 @@ test('real LightNAS routes publish exactly the approved file to the host destina
     { id: point.id, createdAt: point.createdAt, files: [{ path: 'sample.txt', size: 11 }] });
   assert.equal((await post(recovery + 'download', { id: point.id, path: '/etc/shadow' }, owner)).status, 422);
   assert.equal((await post(recovery + 'download', { id: point.id, path: 'sample.txt', destination: '/tmp/unsafe' }, owner)).status, 400);
+  const verify = { id: point.id, path: 'sample.txt' };
+  assert.equal((await post(recovery + 'verify', verify, reader)).status, 403);
+  assert.equal((await post(recovery + 'verify', { ...verify, target: 'other' }, owner)).status, 400);
+  const beforeVerify = s3Calls.length;
+  const checked = await post(recovery + 'verify', verify, owner);
+  assert.equal(checked.status, 200);
+  assert.equal(checked.headers.get('content-disposition'), null);
+  assert.deepEqual(await checked.json(), { state: 'file-verified', ...verify, size: 11 });
+  assert.deepEqual(s3Calls.slice(beforeVerify), ['GET', 'GET']);
   const download = await post(recovery + 'download', { id: point.id, path: 'sample.txt' }, owner);
   assert.equal(download.status, 200);
   assert.equal(download.headers.get('cache-control'), 'no-store');
@@ -136,6 +145,7 @@ test('real LightNAS routes publish exactly the approved file to the host destina
   assert.equal(await download.text(), 'test backup');
   const manifestUrl = [...objects.keys()].find(url => url.endsWith('/' + point.manifest.sha256));
   objects.set(manifestUrl, Buffer.alloc(point.manifest.size, 65));
+  assert.equal((await post(recovery + 'verify', verify, owner)).status, 422);
   const corrupt = await post(recovery + 'download', { id: point.id, path: 'sample.txt' }, owner);
   assert.equal(corrupt.status, 422);
   assert.equal(corrupt.headers.get('content-disposition'), null);

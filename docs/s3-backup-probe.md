@@ -127,3 +127,9 @@ the actual HEAD, conditional PUT, and GET requests, including duplicate
 objects, and the test verifies the recovered bytes. The test requires the
 OpenSSL command-line tool; it does not establish compatibility with any
 production S3 provider.
+
+**Verify only** is an alternative to downloading in the recovery point
+file picker. LightNAS reads and checks the manifest and each object, then
+checks the assembled file digest incrementally. Only the verification
+result reaches the browser. This is a point-in-time integrity check, not
+a local restore or a guarantee of future availability.

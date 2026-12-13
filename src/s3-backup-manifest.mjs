@@ -78,12 +78,13 @@ export function readS3BackupManifest(bytes, receipt) {
 
 // This library returns only complete, verified bytes. It does not open a
 // restore destination, follow symlinks, or overwrite any filesystem paths.
-export async function reconstructS3BackupFile(manifestBytes, manifestReceipt, path, readObject) {
+async function inspectS3BackupFile(manifestBytes, manifestReceipt, path, readObject, collect) {
   const manifest = readS3BackupManifest(manifestBytes, manifestReceipt);
   s3BackupPathComponents(path);
   const file = manifest.files.find(entry => entry.path === path);
   if (!file) throw new Error('This file is not in the selected backup.');
-  const bytes = Buffer.alloc(file.size);
+  const bytes = collect ? Buffer.alloc(file.size) : null;
+  const whole = createHash('sha256');
   let offset = 0;
   for (const receipt of file.objects) {
     const candidate = await readObject(receipt);
@@ -92,9 +93,19 @@ export async function reconstructS3BackupFile(manifestBytes, manifestReceipt, pa
     }
     const chunk = Buffer.from(candidate);
     if (sha256(chunk) !== receipt.sha256) throw new Error('A backup object failed integrity verification.');
-    bytes.set(chunk, offset);
+    whole.update(chunk);
+    if (bytes) bytes.set(chunk, offset);
     offset += chunk.length;
   }
-  if (sha256(bytes) !== file.sha256) throw new Error('The restored file failed integrity verification.');
-  return bytes;
+  if (offset !== file.size || whole.digest('hex') !== file.sha256) throw new Error('The restored file failed integrity verification.');
+  return bytes ?? { size: file.size };
+}
+
+export function reconstructS3BackupFile(manifestBytes, manifestReceipt, path, readObject) {
+  return inspectS3BackupFile(manifestBytes, manifestReceipt, path, readObject, true);
+}
+
+// Read and discard each verified chunk. No assembled file stays in memory.
+export function verifyS3BackupFile(manifestBytes, manifestReceipt, path, readObject) {
+  return inspectS3BackupFile(manifestBytes, manifestReceipt, path, readObject, false);
 }
