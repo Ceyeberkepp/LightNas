@@ -42,3 +42,18 @@ test('retention target is not an observed count and copy jobs show no snapshot p
  const detail=vm.runInContext('backupTimingText(jobs.tasks[0])',context);
  assert.match(detail,/automatic pruning was deferred; 3 candidates were left in place/);
 });
+
+test('backup summary calls out failed and due jobs without double-counting or flagging disabled jobs', async()=>{
+ const context={document:{addEventListener:()=>{}},window:{},setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ const task=(enabled,status,scheduleState,lastSuccess)=>({enabled,runtime:{status},timing:{scheduleState,lastSuccess}});
+ context.jobs=[
+  task(true,'failed','due','2026-12-11T05:00:00Z'),
+  task(true,'failed','on-demand',null),
+  task(true,'succeeded','due','2026-12-11T03:00:00Z'),
+  task(true,'unknown','awaiting-scheduler',null),
+  task(false,'failed','due',null),
+ ];
+ assert.equal(vm.runInContext('backupAttentionSummary(jobs)',context),
+  '3 need attention · 2 latest attempts failed · 2 due · 2 with no recorded success · 1 awaiting scheduler');
+ assert.equal(vm.runInContext('backupAttentionSummary([])',context),'No enabled backup jobs.');
+});
