@@ -82,6 +82,7 @@ export async function openNamespace(path, chunks) {
       if (!dirs.has(op.name) || exists(op.to) || op.to.startsWith(op.name+'/')) throw Error('invalid directory move');
       for (const map of [dirs,names]) {
         const entries = [...map].filter(([key]) => key === op.name || key.startsWith(op.name+'/'));
+        for (const [key] of entries) valid(op.to+key.slice(op.name.length));
         for (const [key] of entries) map.delete(key);
         for (const [key,value] of entries) map.set(op.to+key.slice(op.name.length),value);
       }
