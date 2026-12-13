@@ -24,7 +24,7 @@ fn decode_response(line: &[u8]) -> Result<Value> {
             Some("EISDIR") => libc::EISDIR, Some("ENOTDIR") => libc::ENOTDIR,
             Some("EROFS") => libc::EROFS, Some("EBUSY") => libc::EBUSY,
             Some("ESTALE") => libc::ESTALE, Some("EEXIST") => libc::EEXIST,
-            Some("ENOSPC") => libc::ENOSPC, Some("ENOTEMPTY") => libc::ENOTEMPTY,
+            Some("ENOSPC") => libc::ENOSPC, Some("EFBIG") => libc::EFBIG, Some("ENOTEMPTY") => libc::ENOTEMPTY,
             _ => libc::EIO,
         }),
         None => Err(libc::EIO),
@@ -35,7 +35,7 @@ fn rpc(socket: &Path, request: Value) -> Result<Value> {
     let timeout = Some(Duration::from_secs(15));
     stream.set_read_timeout(timeout).map_err(|_| libc::EIO)?;
     stream.set_write_timeout(timeout).map_err(|_| libc::EIO)?;
-    let max_request = if request["op"] == "write" { 8192 + (MAX_WRITE as usize).div_ceil(3) * 4 } else { 8192 };
+    let max_request = if request["op"] == "write" || request["op"] == "append" { 8192 + (MAX_WRITE as usize).div_ceil(3) * 4 } else { 8192 };
     let mut bytes = serde_json::to_vec(&request).map_err(|_| libc::EIO)?;
     bytes.push(b'\n');
     if bytes.len() > max_request { return Err(libc::ENAMETOOLONG); }
@@ -82,9 +82,12 @@ fn validate_mode(info: &Value, writable: bool) -> Result<()> {
     Ok(())
 }
 
-fn write_request(path: &str, id: &str, offset: i64, data: &[u8]) -> Result<Value> {
-    let offset = u64::try_from(offset).map_err(|_| libc::EINVAL)?;
+fn write_request(path: &str, id: &str, offset: i64, data: &[u8], append: bool) -> Result<Value> {
     if data.len() > MAX_WRITE as usize { return Err(libc::EINVAL); }
+    if append {
+        return Ok(json!({"op":"append","path":path,"id":id,"data":STANDARD.encode(data)}));
+    }
+    let offset = u64::try_from(offset).map_err(|_| libc::EINVAL)?;
     if offset.checked_add(data.len() as u64).map_or(true, |end| end > MAX_FILE) {
         return Err(libc::EFBIG);
     }
@@ -94,6 +97,7 @@ fn write_request(path: &str, id: &str, offset: i64, data: &[u8]) -> Result<Value
 struct Mount {
     socket: PathBuf,
     writable: bool,
+    append_supported: bool,
     paths: HashMap<u64, (String, String)>, // kernel inode -> (path, LDS id)
     ids: HashMap<String, u64>,
     next: u64,
@@ -102,8 +106,10 @@ struct Mount {
 }
 impl Mount {
     fn new(socket: PathBuf, writable: bool) -> Result<Self> {
-        validate_mode(&rpc(&socket, json!({"op":"info"}))?, writable)?;
-        let mut fs = Self { socket, writable, paths: HashMap::new(), ids: HashMap::new(),
+        let info = rpc(&socket, json!({"op":"info"}))?;
+        validate_mode(&info, writable)?;
+        let append_supported = writable && info["append"].as_bool() == Some(true);
+        let mut fs = Self { socket, writable, append_supported, paths: HashMap::new(), ids: HashMap::new(),
             next: 1, uid: unsafe { libc::geteuid() }, gid: unsafe { libc::getegid() } };
         let root = fs.stat("/")?;
         if root.ino != 1 || root.kind != FileType::Directory { return Err(libc::EIO); }
@@ -204,7 +210,7 @@ impl Filesystem for Mount {
     }
     fn create(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, _: u32, _: u32,
         flags: i32, reply: ReplyCreate) {
-        if self.writable && flags & libc::O_APPEND != 0 { reply.error(libc::EOPNOTSUPP); return; }
+        if self.writable && !self.append_supported && flags & libc::O_APPEND != 0 { reply.error(libc::EOPNOTSUPP); return; }
         match self.create_entry(parent, name, false) {
             Ok(attr) => reply.created(self.ttl(), &attr, 0, attr.ino, DIRECT_IO),
             Err(e) => reply.error(e),
@@ -218,11 +224,13 @@ impl Filesystem for Mount {
         }
     }
     fn write(&mut self, _: &Request<'_>, ino: u64, fh: u64, offset: i64, data: &[u8],
-        _: u32, _: i32, _: Option<u64>, reply: ReplyWrite) {
+        _: u32, flags: i32, _: Option<u64>, reply: ReplyWrite) {
         let result = (|| {
             if !self.writable { return Err(libc::EROFS); }
             if fh != ino { return Err(libc::ESTALE); }
-            let response = rpc(&self.socket, write_request(&self.path(ino)?, self.inode_id(ino)?, offset, data)?)?;
+            let append = flags & libc::O_APPEND != 0;
+            if append && !self.append_supported { return Err(libc::EOPNOTSUPP); }
+            let response = rpc(&self.socket, write_request(&self.path(ino)?, self.inode_id(ino)?, offset, data, append)?)?;
             if response["length"].as_u64() != Some(data.len() as u64) { return Err(libc::EIO); }
             Ok(data.len() as u32)
         })();
@@ -272,7 +280,7 @@ impl Filesystem for Mount {
             reply.error(libc::EROFS); return;
         }
         let result = (|| {
-            if self.writable && flags & libc::O_APPEND != 0 { return Err(libc::EOPNOTSUPP); }
+            if self.writable && !self.append_supported && flags & libc::O_APPEND != 0 { return Err(libc::EOPNOTSUPP); }
             if self.checked_stat(ino)?.kind != FileType::RegularFile { return Err(libc::EISDIR); }
             if self.writable && flags & libc::O_TRUNC != 0 {
                 let response = rpc(&self.socket, json!({"op":"truncate","path":self.path(ino)?,
@@ -368,11 +376,14 @@ mod tests {
         assert_eq!(validate_mode(&live,false),Err(libc::EINVAL));
     }
     #[test] fn live_write_pins_identity_and_enforces_bounds() {
-        let r = write_request("/file","inode-1",4,b"abc").unwrap();
+        let r = write_request("/file","inode-1",4,b"abc",false).unwrap();
         assert_eq!(r,json!({"op":"write","path":"/file","id":"inode-1","offset":4,"data":"YWJj"}));
-        assert_eq!(write_request("/file","id",-1,b"a"),Err(libc::EINVAL));
-        assert_eq!(write_request("/file","id",MAX_FILE as i64,b"a"),Err(libc::EFBIG));
-        assert_eq!(write_request("/file","id",0,&vec![0;MAX_WRITE as usize+1]),Err(libc::EINVAL));
+        assert_eq!(write_request("/file","id",-1,b"a",false),Err(libc::EINVAL));
+        assert_eq!(write_request("/file","id",MAX_FILE as i64,b"a",false),Err(libc::EFBIG));
+        assert_eq!(write_request("/file","id",0,&vec![0;MAX_WRITE as usize+1],false),Err(libc::EINVAL));
+        assert_eq!(write_request("/file","id",42,b"a",true).unwrap(),
+            json!({"op":"append","path":"/file","id":"id","data":"YQ=="}));
+        assert_eq!(decode_response(br#"{"ok":false,"error":"EFBIG"}"#),Err(libc::EFBIG));
     }
 
 }
