@@ -86,3 +86,12 @@ operator-configured private staging directory. The name cannot contain
 directories, and an existing file or symlink is never replaced. The completed
 file is published atomically; failed integrity checks leave no staging file.
 This remains an internal operation, not a live restore-in-place control.
+
+An internal source reader can preview a single file under an
+operator-approved local source directory, then hand the reviewed bytes to
+the verified backup job. It uses relative paths and descriptor-bound reads,
+rejects symlinks, hard links, and other-device mounts, and refuses a file
+that changed or was replaced after the preview. Choose and protect the
+source mount layout on the host; same-device bind mounts are not detected
+by this check. A source revision is not an authorization token, and this
+path is not exposed to browser requests yet.

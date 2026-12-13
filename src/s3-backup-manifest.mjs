@@ -11,7 +11,7 @@ const exact = (object, keys) => object !== null && typeof object === 'object' &&
   Object.keys(object).length === keys.length && keys.every(key => Object.hasOwn(object, key));
 const badManifest = () => new TypeError('Invalid or unsupported native S3 backup manifest.');
 
-function verifyPath(path) {
+export function s3BackupPathComponents(path) {
   if (typeof path !== 'string' || !path.isWellFormed() || path.normalize('NFC') !== path || Buffer.byteLength(path) > 1024) {
     throw badManifest();
   }
@@ -29,7 +29,7 @@ function checkedManifest(value) {
   const files = Array.from(value.files, (file) => {
     if (!exact(file, ['path', 'size', 'sha256', 'objects']) || !isSize(file.size, S3_MANIFEST_FILE_LIMIT) ||
         !isDigest(file.sha256) || !Array.isArray(file.objects) || file.objects.length > 128) throw badManifest();
-    const components = verifyPath(file.path);
+    const components = s3BackupPathComponents(file.path);
     for (let depth = 1; depth <= components.length; depth++) {
       const spelling = components.slice(0, depth).join('/');
       const folded = spelling.toLowerCase().normalize('NFC');
@@ -80,7 +80,7 @@ export function readS3BackupManifest(bytes, receipt) {
 // restore destination, follow symlinks, or overwrite any filesystem paths.
 export async function reconstructS3BackupFile(manifestBytes, manifestReceipt, path, readObject) {
   const manifest = readS3BackupManifest(manifestBytes, manifestReceipt);
-  verifyPath(path);
+  s3BackupPathComponents(path);
   const file = manifest.files.find(entry => entry.path === path);
   if (!file) throw new Error('This file is not in the selected backup.');
   const bytes = Buffer.alloc(file.size);

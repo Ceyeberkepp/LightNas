@@ -1,0 +1,93 @@
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
+import { join } from 'node:path';
+import { assertPrivateBackupRoot } from './s3-backup-local-state.mjs';
+import { s3BackupPathComponents, S3_MANIFEST_FILE_LIMIT } from './s3-backup-manifest.mjs';
+
+const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+// Linux O_PATH (not exposed by Node on every supported architecture API).
+// A metadata-only descriptor must be proven regular before opening for IO.
+const linuxOPath = constants.O_PATH ?? 0o10000000;
+const big = { bigint: true };
+const at = (directory, component) => join('/proc/self/fd', String(directory.fd), component);
+const fingerprint = (path, stat) => createHash('sha256').update(JSON.stringify([
+  path, ...[stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String),
+])).digest('hex');
+const changed = () => new Error('The backup source changed. Review the source again.');
+
+function assertSource(stat, rootDevice) {
+  if (!stat.isFile() || stat.dev !== rootDevice || stat.nlink !== 1n) {
+    throw new Error('Choose a regular, unlinked source file on the configured filesystem.');
+  }
+  if (stat.size < 0n || stat.size > BigInt(S3_MANIFEST_FILE_LIMIT)) {
+    throw new Error('Selected source exceeds the native file job limit of 32 MiB.');
+  }
+}
+
+// The operator must choose an approved local data root and control its mount
+// configuration. A submitted path never chooses the root or crosses a symlink.
+// The fingerprint is a freshness check, not a substitute for authorization.
+export function createS3BackupSource(root) {
+  assertPrivateBackupRoot(root);
+  async function selected(path, task) {
+    const components = s3BackupPathComponents(path);
+    const handles = [];
+    try {
+      let parent = await open(root, directoryFlags);
+      handles.push(parent);
+      const rootDevice = (await parent.stat(big)).dev;
+      for (const component of components.slice(0, -1)) {
+        parent = await open(at(parent, component), directoryFlags);
+        handles.push(parent);
+        if ((await parent.stat(big)).dev !== rootDevice) throw new Error('A backup source cannot cross filesystems.');
+      }
+      const entry = at(parent, components.at(-1));
+      const pinned = await open(entry, linuxOPath | constants.O_NOFOLLOW);
+      handles.push(pinned);
+      const before = await pinned.stat(big);
+      assertSource(before, rootDevice);
+      const handle = await open('/proc/self/fd/' + pinned.fd, constants.O_RDONLY | constants.O_NONBLOCK);
+      handles.push(handle);
+      const stat = await handle.stat(big);
+      assertSource(stat, rootDevice);
+      const revision = fingerprint(path, stat);
+      if (revision !== fingerprint(path, before)) throw changed();
+      return await task({ handle, entry, size: Number(stat.size), revision, rootDevice });
+    } finally {
+      await Promise.allSettled(handles.reverse().map(handle => handle.close()));
+    }
+  }
+
+  async function readReviewed(path, expectedRevision) {
+    if (typeof expectedRevision !== 'string' || !/^[0-9a-f]{64}$/.test(expectedRevision)) {
+      throw new TypeError('A reviewed backup source revision is required.');
+    }
+    return selected(path, async ({ handle, entry, size, revision, rootDevice }) => {
+      if (revision !== expectedRevision) throw changed();
+      const bytes = Buffer.alloc(size);
+      let offset = 0;
+      while (offset < size) {
+        const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
+        if (!bytesRead) throw changed();
+        offset += bytesRead;
+      }
+      const extraByte = Buffer.alloc(1);
+      if ((await handle.read(extraByte, 0, 1, size)).bytesRead) throw changed();
+      const after = await handle.stat(big);
+      const named = await lstat(entry, big).catch(() => { throw changed(); });
+      assertSource(after, rootDevice);
+      if (!named.isFile() || fingerprint(path, after) !== revision || fingerprint(path, named) !== revision) throw changed();
+      return bytes;
+    });
+  }
+
+  return Object.freeze({
+    preview: path => selected(path, async ({ size, revision }) => ({ path, size, revision })),
+    readReviewed,
+    async backupReviewed(job, { path, revision }) {
+      const bytes = await readReviewed(path, revision);
+      return job.backup({ path, bytes });
+    },
+  });
+}
