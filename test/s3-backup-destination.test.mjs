@@ -96,3 +96,31 @@ test('does not reflect untrusted location or region headers', async () => {
   });
   assert.deepEqual(result, { state: 'unexpected-response' });
 });
+
+test('supports a self-hosted S3 service with shorter service credentials and no AWS account', async () => {
+  const compatible = { bucket: 'lab-backups', region: 'lab-local-1', prefix: 'appliance/backup', endpoint: 'https://untrusted.invalid' };
+  const result = await probeS3BackupDestination(compatible, { accessKeyId: 'lab-backup', secretAccessKey: 'fake-local-secret' }, {
+    now,
+    configuredEndpoint: 'https://objects.lab.example:9443/',
+    fetchImpl: async (url, options) => {
+      assert.equal(url, 'https://objects.lab.example:9443/lab-backups');
+      assert.equal(options.method, 'HEAD');
+      assert.equal(options.headers.host, 'objects.lab.example:9443');
+      assert.equal(options.redirect, 'manual');
+      assert.equal(options.headers['x-amz-expected-bucket-owner'], undefined);
+      assert.match(options.headers.authorization, /Credential=lab-backup\/20130524\/lab-local-1\/s3\/aws4_request,/);
+      return reply(200);
+    },
+  });
+  assert.deepEqual(result, { state: 'reachable', region: 'lab-local-1' });
+});
+
+test('rejects invalid configured endpoints and does not make an AWS ownership claim for an S3-compatible service', () => {
+  const { ownerAccountId, ...compatible } = destination;
+  for (const configuredEndpoint of ['http://objects.lab', 'https://user@objects.lab', 'https://objects.lab/tenant',
+    'https://objects.lab/tenant/..', 'https://objects.lab#fragment', 'https://objects.lab?x=1', 'https://objects.lab\\other']) {
+    assert.throws(() => normalizeS3BackupDestination(compatible, { configuredEndpoint }), /bare HTTPS origin/);
+  }
+  assert.throws(() => normalizeS3BackupDestination(destination, { configuredEndpoint: 'https://objects.lab' }), /owner checks are unavailable/);
+  assert.throws(() => normalizeS3BackupDestination({ ...compatible, endpoint: 'https://objects.lab' }), /expected 12-digit/);
+});
