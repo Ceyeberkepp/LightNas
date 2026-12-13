@@ -27,3 +27,54 @@ test('Proxmox login and per-server TrueNAS fingerprint approval are scoped',()=>
  assert.match(discovery,/peerPinned=true/);
  assert.match(discovery,/if\(!peerPinned\)return finish/);
 });
+
+test('network mappings remain proposals and cannot produce a ready-to-transfer state',async()=>{
+ const {planMigration}=await import('../src/migration-planner.mjs');
+ const input={source:'vmware',items:[{id:'net-1',name:'Storage VLAN',type:'network'}]};
+ const proposed=planMigration({...input,mappings:{'net-1':{target:'br-storage'}}});
+ assert.equal(proposed.steps[0].target,'br-storage');
+ assert.equal(proposed.steps[0].status,'needs-live-network-check');
+ assert.deepEqual(proposed.blockers,['net-1']);
+ assert.equal(proposed.migrationStarted,false);
+ assert.equal(proposed.steps[0].automaticCutover,false);
+ for(const target of ['br storage',['br-storage'],'/dev/eth0'])
+  assert.throws(()=>planMigration({...input,mappings:{'net-1':{target}}}),/valid destination/);
+ assert.equal(planMigration(input).steps[0].status,'needs-mapping');
+ assert.match(wizardJs,/data-network-mapping/);
+ assert.match(wizardJs,/Proposal only.*Verify VLANs/);
+ assert.match(wizardJs,/resetMigrationMappings\(\);inventory=result.items/);
+});
+
+test('operator proposal reaches the read-only planner and does not persist across new scans',async()=>{
+ const {runInContext,createContext}=await import('node:vm');
+ const {planMigration}=await import('../src/migration-planner.mjs');
+ const proposals=[], inputs=[], elements=new Map();
+ const get=id=>{
+  if(!elements.has(id))elements.set(id,{value:'',innerHTML:'',classList:{toggle(){}},
+   addEventListener(){},querySelectorAll:selector=>selector==='[data-network-mapping]'?inputs:[]});
+  return elements.get(id);
+ };
+ get('source').value='vmware';
+ const ctx=createContext({document:{getElementById:get},fetch:async (path,opts)=>{
+  assert.equal(path,'/api/migration/plan');
+  const request=JSON.parse(opts.body);proposals.push(request);
+  return {ok:true,json:async()=>planMigration(request)};
+ }});
+ runInContext(wizardJs,ctx);
+ runInContext("currentSelection=[{id:'net-1',name:'Storage VLAN',type:'network'}]",ctx);
+ await runInContext('checkMigrationMappings()',ctx);
+ assert.match(get('plan').innerHTML,/Proposed bridge or interface for Storage VLAN/);
+ inputs.push({value:' br-storage '});
+ await runInContext('checkMigrationMappings()',ctx);
+ assert.deepEqual(proposals.at(-1).mappings,{'net-1':{target:'br-storage'}});
+ assert.match(get('plan').innerHTML,/Needs live network check/);
+ inputs[0].value='';
+ await runInContext('checkMigrationMappings()',ctx);
+ assert.deepEqual(proposals.at(-1).mappings,{});
+ inputs[0].value='br-old';
+ await runInContext('checkMigrationMappings()',ctx);
+ runInContext('resetMigrationMappings()',ctx);
+ inputs.length=0;
+ await runInContext('checkMigrationMappings()',ctx);
+ assert.deepEqual(proposals.at(-1).mappings,{});
+});

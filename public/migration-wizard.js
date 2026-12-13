@@ -47,7 +47,7 @@ catch(error) {
  try {result=await post('/api/migration/inspect',data);}
  finally {delete data.otpToken;}
 }
-inventory=result.items||[];const counts=result.counts||{};const coverage=result.coverage||{};el('scan-status').textContent='Found '+(counts.vm||0)+' VMs, '+(counts.container||0)+' containers, '+(counts.app||0)+' apps. Coverage: '+Object.entries(coverage).map(([k,v])=>k+' '+v).join(' · ');if(!inventory.length)throw Error('Connected, but no migration objects were returned');el('transfer-network-settings').checked=false;el('results').innerHTML='<table><thead><tr><th>Select</th><th>Workload</th><th>Type</th></tr></thead><tbody>'+inventory.map((x,i)=>'<tr><td><input aria-label="Select '+esc(x.name)+'" type="checkbox" data-workload="'+i+'" checked></td><td>'+esc(x.name)+'</td><td>'+esc(x.type)+(x.type==='network'?' (optional)':'')+'</td></tr>').join('')+'</tbody></table>';el('connect-status').textContent=inventory.length+' objects found';show(2);}catch(e){el('connect-status').textContent=e.message;el('connect-status').className='danger'}finally{el('password').value='';el('token').value='';el('scan').disabled=false;}};
+resetMigrationMappings();inventory=result.items||[];const counts=result.counts||{};const coverage=result.coverage||{};el('scan-status').textContent='Found '+(counts.vm||0)+' VMs, '+(counts.container||0)+' containers, '+(counts.app||0)+' apps. Coverage: '+Object.entries(coverage).map(([k,v])=>k+' '+v).join(' · ');if(!inventory.length)throw Error('Connected, but no migration objects were returned');el('transfer-network-settings').checked=false;el('results').innerHTML='<table><thead><tr><th>Select</th><th>Workload</th><th>Type</th></tr></thead><tbody>'+inventory.map((x,i)=>'<tr><td><input aria-label="Select '+esc(x.name)+'" type="checkbox" data-workload="'+i+'" checked></td><td>'+esc(x.name)+'</td><td>'+esc(x.type)+(x.type==='network'?' (optional)':'')+'</td></tr>').join('')+'</tbody></table>';el('connect-status').textContent=inventory.length+' objects found';show(2);}catch(e){el('connect-status').textContent=e.message;el('connect-status').className='danger'}finally{el('password').value='';el('token').value='';el('scan').disabled=false;}};
 let currentSelection=[];
 let destinationPools=[];
 async function loadDestinationPools(){
@@ -63,6 +63,18 @@ function compatiblePools(type){
 }
 
 const mappingById=Object.create(null);
+const networkMappingById=Object.create(null);
+let renderedNetworkIds=[];
+function resetMigrationMappings(){
+ renderedNetworkIds=[];
+ for(const mappings of [mappingById,networkMappingById])
+  for(const key of Object.keys(mappings))delete mappings[key];
+}
+function networkMappingField(step){
+ return '<input type="text" data-network-mapping maxlength="32" autocomplete="off" aria-label="Proposed bridge or interface for '+
+  esc(step.name)+'" value="'+esc(networkMappingById[step.id]||'')+'" placeholder="e.g. br-storage">'+
+  '<span class="quiet">Proposal only. Verify VLANs, isolation and connectivity before cutover.</span>';
+}
 function autoMapDestinationPool(poolId){
  const pool=destinationPools.find(p=>p.id===poolId);
  if(!pool)throw Error('Selected destination pool is unavailable');
@@ -78,12 +90,13 @@ function autoMapDestinationPool(poolId){
 }
 
 function renderMigrationPlan(result){
+ renderedNetworkIds=result.steps.filter(step=>step.type==='network').map(step=>step.id);
  el('summary').textContent=result.steps.length+' selected · '+result.blockers.length+' compatibility blockers';
  el('plan').innerHTML='<table><thead><tr><th>Object</th><th>Type</th><th>Destination mapping</th><th>Status</th></tr></thead><tbody>'+
  result.steps.map((step,i)=>'<tr><td>'+esc(step.name)+'</td><td>'+esc(step.type)+'</td><td>'+
- (step.type==='app'?'Application-specific migration adapter required':step.type==='network'?'Network interface mapping requires a separate destination network check':
+ (step.type==='app'?'Application-specific migration adapter required':step.type==='network'?networkMappingField(step):
  '<select data-mapping-index="'+i+'" aria-label="Destination pool for '+esc(step.name)+'"><option value="">Select an available LightNAS pool</option>'+compatiblePools(step.type).map(pool=>'<option value="'+esc(pool.id)+'"'+(mappingById[step.id]===pool.id?' selected':'')+'>'+esc(pool.name)+' ('+esc(pool.provider)+', '+Math.floor((pool.availableBytes||0)/1073741824)+' GiB free)</option>').join('')+'</select>')+
- '</td><td>'+esc(step.status)+'</td></tr>').join('')+'</tbody></table>';
+ '</td><td>'+esc(step.status==='needs-live-network-check'?'Needs live network check':step.status)+'</td></tr>').join('')+'</tbody></table>';
  el('plan').querySelectorAll('[data-mapping-index]').forEach(select=>select.addEventListener('change',async()=>{
   const item=currentSelection[Number(select.dataset.mappingIndex)];
   if(!item)return;
@@ -95,12 +108,21 @@ function renderMigrationPlan(result){
 }
 async function checkMigrationMappings(){
  const inputs=[...el('plan').querySelectorAll('[data-mapping-index]')];
+ const networkInputs=[...el('plan').querySelectorAll('[data-network-mapping]')];
  for(const input of inputs){
   const item=currentSelection[Number(input.dataset.mappingIndex)];
   if(item && (input.value.trim() || !mappingById[item.id]))mappingById[item.id]=input.value.trim();
  }
+ for(const [index,input] of networkInputs.entries()){
+  const id=renderedNetworkIds[index];
+  if(id)networkMappingById[id]=input.value.trim();
+ }
  const mappings=Object.create(null);
  for(const item of currentSelection){
+  if(item.type==='network'){
+   if(networkMappingById[item.id])mappings[item.id]={target:networkMappingById[item.id]};
+   continue;
+  }
   if(mappingById[item.id]&&!compatiblePools(item.type).some(pool=>pool.id===mappingById[item.id]))throw Error('Destination pool is not available or compatible for '+item.name);
   if(mappingById[item.id])mappings[item.id]={target:mappingById[item.id]};
  }
