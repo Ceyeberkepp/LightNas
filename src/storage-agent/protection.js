@@ -132,21 +132,21 @@ export class ProtectionAdapter{
   if(before.state!=='available')return before;
   const remote=await this.checkOffsiteRecovery(id);
   if(remote.state!=='snapshot-verified')return {state:'remote-not-verified',remoteState:remote.state};
-  const current=await findTask();
-  if(!current||digest(current)!==digest(task)||this.offsiteRestoreRoot()!==parent)return {state:'changed'};
   const after=await inspect();
   if(after.state!=='available')return after;
   if(before.parentGuid!==after.parentGuid)return {state:'changed'};
+  // The final local read can take time. Check the task, profile (including
+  // credential identity), receipt and configured parent after it completes.
+  let identity;
+  try{identity=await this.offsiteRecoveryIdentity(id);}
+  catch{return {state:'changed'};}
+  if(!identity||digest(identity.task)!==digest(task)||this.offsiteRestoreRoot()!==parent||
+     identity.binding!==remote.recoveryBinding)return {state:'changed'};
   return {state:'preview-only',source:{snapshot:remote.evidence.remoteSnapshot,guid:remote.evidence.guid,checkedAt:remote.checkedAt,recoveryBinding:remote.recoveryBinding},
    destination:{name:destination,parent,parentGuid:after.parentGuid,existing:false,mode:'new-unmounted-dataset'},
    restoreExecuted:false};
  }
- async checkOffsiteRecovery(taskId){
-  const id=name(taskId);
-  if(this.offsiteCheckPending)return {state:'busy'};
-  this.offsiteCheckPending=true;
-  let staged=null;
-  const load=async()=>{
+ async offsiteRecoveryIdentity(id){
    const registry=await this.registry(),runtime=await this.runtime(),task=registry.tasks.find(entry=>entry.id===id);
    if(!task||task.kind!=='replication')return null;
    const profile=registry.replicationProfiles.find(entry=>entry.name===task.profile);
@@ -155,10 +155,15 @@ export class ProtectionAdapter{
    if(evidence.state!=='verified-at-backup'||!profile||!/^[a-f0-9]{64}$/.test(receipt.hostTrust||'')||
       !/^[a-f0-9]{64}$/.test(profile.keyFingerprint||'')||!/^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(profile.host)||
       !/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(profile.user)||!Number.isInteger(profile.port)||profile.port<1||profile.port>65535)return null;
-   return {profile,receipt,evidence};
-  };
+   return {task,profile,receipt,evidence,binding:digest({receipt,profile})};
+ }
+ async checkOffsiteRecovery(taskId){
+  const id=name(taskId);
+  if(this.offsiteCheckPending)return {state:'busy'};
+  this.offsiteCheckPending=true;
+  let staged=null;
   try{
-   const selected=await load();
+   const selected=await this.offsiteRecoveryIdentity(id);
    if(!selected)return {state:'not-verified'};
    const {profile,receipt,evidence}=selected;
    try{
@@ -174,13 +179,13 @@ export class ProtectionAdapter{
    let observed;
    try{observed=await this.run('/usr/bin/ssh',args,20000);}
    catch{return {state:'unavailable',evidence};}
-   const current=await load();
-   if(!current||digest(current.receipt)!==digest(receipt)||digest(current.profile)!==digest(profile))return {state:'changed'};
+   const current=await this.offsiteRecoveryIdentity(id);
+   if(!current||current.binding!==selected.binding)return {state:'changed'};
    const guid=String(observed?.stdout||'').trim();
    const checkedAt=new Date().toISOString();
    if(!observed?.ok||!/^\d{1,20}$/.test(guid))return {state:'unavailable',evidence,checkedAt};
    if(guid!==evidence.guid)return {state:'snapshot-mismatch',evidence,checkedAt};
-   return {state:'snapshot-verified',evidence,checkedAt,recoveryBinding:digest({receipt,profile:replicaProfileBinding(profile)})};
+   return {state:'snapshot-verified',evidence,checkedAt,recoveryBinding:selected.binding};
   }finally{
    try{if(staged)await staged.cleanup();}finally{this.offsiteCheckPending=false;}
   }

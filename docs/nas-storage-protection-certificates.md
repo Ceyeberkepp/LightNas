@@ -72,3 +72,9 @@ local destination and parent GUID, and requires those details to remain
 unchanged after confirmation. A failed or partial transfer, incorrect
 received snapshot, or mounted destination cannot pass this rehearsal.
 There is still no live restore execution endpoint.
+
+An offsite restore preview is only a point-in-time observation. After the
+final local inventory read, LightNAS compares the current replication task,
+profile identity (including credential fingerprint), and verified receipt
+with the checked recovery point. A change invalidates the preview; it does
+not perform a receive or reserve the destination.

@@ -11,7 +11,7 @@ const snapshot = 'peer/backups/lightnas-BackupTask-100@lightnas-BackupTask-100';
 const evidence = { state: 'snapshot-verified', recoveryBinding: 'a'.repeat(64), checkedAt: '2026-12-13T03:00:00.000Z', evidence: { remoteSnapshot: snapshot, guid: '2468' } };
 const parentRow = (guid = 1234) => parent + '\t' + guid + '\tfilesystem\n';
 
-function fixture({ reports = [parentRow()], restoreRoot = parent, remote = evidence } = {}) {
+function fixture({ reports = [parentRow()], restoreRoot = parent, remote = evidence, afterLocalRead } = {}) {
   const calls = [];
   let reads = 0;
   let tasks = [{ ...task }];
@@ -19,13 +19,16 @@ function fixture({ reports = [parentRow()], restoreRoot = parent, remote = evide
     calls.push([bin, args]);
     assert.equal(bin, '/usr/sbin/zfs');
     assert.deepEqual(args, ['list', '-H', '-p', '-d', '1', '-t', 'filesystem,volume', '-o', 'name,guid,type', restoreRoot]);
-    return { ok: true, stdout: reports[Math.min(reads++, reports.length - 1)] };
+    const report = reports[Math.min(reads++, reports.length - 1)];
+    if (reads === 2) await afterLocalRead?.({ removeTask: () => { tasks = []; }, adapter });
+    return { ok: true, stdout: report };
   } });
   adapter.registry = async () => ({ tasks, replicationProfiles: [] });
   adapter.checkOffsiteRecovery = async id => {
     calls.push(['remote-read-only', id]);
     return typeof remote === 'function' ? remote(() => { tasks = []; }) : remote;
   };
+  adapter.offsiteRecoveryIdentity = async () => tasks[0] ? ({ task: tasks[0], binding: evidence.recoveryBinding }) : null;
   return { adapter, calls };
 }
 
@@ -62,4 +65,13 @@ test('fails closed if the remote cannot be verified, local data changed, or the 
   assert.deepEqual(await changedTask.adapter.previewOffsiteRestore(task.id, 'new'), { state: 'changed' });
   const malformed = fixture({ reports: [parentRow() + 'unexpected/dataset\t100\tfilesystem\n'] });
   assert.deepEqual(await malformed.adapter.previewOffsiteRestore(task.id, 'new'), { state: 'local-unavailable' });
+});
+
+test('a recovery receipt rotation or task change during final local inventory invalidates preview', async () => {
+  const rotation = fixture({ afterLocalRead: ({ adapter }) => {
+    adapter.offsiteRecoveryIdentity = async () => ({ task, binding: 'b'.repeat(64) });
+  } });
+  assert.deepEqual(await rotation.adapter.previewOffsiteRestore(task.id, 'fresh'), { state: 'changed' });
+  const removed = fixture({ afterLocalRead: ({ removeTask }) => removeTask() });
+  assert.deepEqual(await removed.adapter.previewOffsiteRestore(task.id, 'fresh'), { state: 'changed' });
 });

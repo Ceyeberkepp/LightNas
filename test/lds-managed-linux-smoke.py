@@ -116,7 +116,9 @@ def fixture():
             assert json.loads(controller("mount", binding).stdout)["state"] == "mounted"
             target = Path(control.TARGET)
             run(*runuser, "/bin/bash", "-ceu",
-                'printf "managed smoke" > "$1/persist.txt"; test "$(cat "$1/persist.txt")" = "managed smoke"', "_", str(target))
+                'printf "managed smoke" > "$1/persist.txt"; '
+                'printf " append" >> "$1/persist.txt"; '
+                'test "$(cat "$1/persist.txt")" = "managed smoke append"', "_", str(target))
             holder = subprocess.Popen((*runuser, "/bin/bash", "-c", 'cd "$1" && echo ready && exec sleep 20', "_", str(target)),
                                       stdout=subprocess.PIPE, text=True)
             try:
@@ -134,11 +136,11 @@ def fixture():
             assert json.loads(controller("unmount").stdout)["state"] == "unmounted"
             assert json.loads(controller("mount", binding).stdout)["state"] == "mounted"
             result = run(*runuser, "cat", str(target / "persist.txt"), capture_output=True)
-            assert result.stdout == "managed smoke"
+            assert result.stdout == "managed smoke append"
             assert json.loads(controller("unmount").stdout)["state"] == "unmounted"
             if before is not None:
                 assert before == run("/usr/bin/sha256sum", "/etc/apparmor.d/fusermount3", capture_output=True).stdout
-            print("PASS: One-click client, managed mount, busy refusal and remount persistence")
+            print("PASS: One-click client, managed append, busy refusal and remount persistence")
         finally:
             subprocess.run(["journalctl", "-u", control.UNIT, "--no-pager", "-n", "60"], check=False, timeout=10)
             if control.mounted() == "mounted":
