@@ -18,13 +18,19 @@ export function nextRun(schedule,now=new Date()){
  else{next.setUTCHours(hour,minute);if(schedule.frequency==='weekly'){let days=(schedule.weekday-next.getUTCDay()+7)%7;if(days===0&&next<=now)days=7;next.setUTCDate(next.getUTCDate()+days);}else if(next<=now)next.setUTCDate(next.getUTCDate()+1);}
  return next.toISOString();
 }
-const isoTime=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)&&Number.isFinite(Date.parse(value))?value:null;
-const lastSuccessfulRun=runtime=>isoTime(runtime?.lastSuccess)||(runtime?.status==='succeeded'?isoTime(runtime.lastRun):null);
+export function backupRunTimestamp(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value))return null;
+ const millis=Date.parse(value);
+ if(!Number.isFinite(millis))return null;
+ const normalized=new Date(millis).toISOString();
+ return normalized===value||normalized.replace(/\.000Z$/,'Z')===value?value:null;
+}
+const lastSuccessfulRun=runtime=>backupRunTimestamp(runtime?.lastSuccess)||(runtime?.status==='succeeded'?backupRunTimestamp(runtime.lastRun):null);
 function backupTiming(task,runtime,now){
- const lastAttempt=isoTime(runtime.lastRun),lastSuccess=lastSuccessfulRun(runtime);
+ const lastAttempt=backupRunTimestamp(runtime.lastRun),lastSuccess=lastSuccessfulRun(runtime);
  if(!task.enabled)return {scheduleState:'disabled',lastAttempt,lastSuccess};
  if(task.schedule?.frequency==='on-demand')return {scheduleState:'on-demand',lastAttempt,lastSuccess};
- const claimed=isoTime(runtime.nextRun);
+ const claimed=backupRunTimestamp(runtime.nextRun);
  return {scheduleState:!claimed?'awaiting-scheduler':Date.parse(claimed)<=now.getTime()?'due':'scheduled',lastAttempt,lastSuccess};
 }
 const TRANSPORT_ENV=Object.freeze({PATH:'/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C'});
@@ -76,7 +82,7 @@ export class ProtectionAdapter{
   return {...registry,tasks:registry.tasks.map(task=>{
    const state=Object.hasOwn(runtime,task.id)?runtime[task.id]||{}:{};
    return {...task,runtime:state,timing:backupTiming(task,state,now),
-    nextRun:task.enabled&&task.schedule?.frequency!=='on-demand'?(isoTime(state.nextRun)||nextRun(task.schedule,now)):null};
+    nextRun:task.enabled&&task.schedule?.frequency!=='on-demand'?(backupRunTimestamp(state.nextRun)||nextRun(task.schedule,now)):null};
   })};
  }
  async directory(path){try{path=dataPath(path);}catch(error){const managed=[join(this.dataDir,'files'),join(this.dataDir,'storage')];if(typeof path!=='string'||resolve(path)!==path||/[\r\n\0]/.test(path)||!managed.some(root=>path===root||path.startsWith(root+'/')))throw error;}if(await realpath(path)!==path)throw Error('Source/destination must not traverse a symlink');const st=await lstat(path);if(!st.isDirectory())throw Error('Choose an existing directory');return {path,ino:st.ino,dev:st.dev};}
@@ -312,7 +318,7 @@ export class ProtectionAdapter{
    const previous=Object.hasOwn(runtime,id)?runtime[id]||{}:{};
    if(values.status==='queued'&&values.lastJob===previous.lastJob&&['succeeded','failed','cancelled'].includes(previous.status))return;
    const previousSuccess=lastSuccessfulRun(previous);
-   const success=values.status==='succeeded'&&isoTime(values.lastRun);
+   const success=values.status==='succeeded'&&backupRunTimestamp(values.lastRun);
    runtime[id]={...previous,...values,...(previousSuccess?{lastSuccess:previousSuccess}:{}),
     ...(success?{lastSuccess:success,error:null}:{})};
    await atomic(join(this.dir,'runtime.json'),JSON.stringify(runtime));
