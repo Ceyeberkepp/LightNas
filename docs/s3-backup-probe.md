@@ -38,7 +38,7 @@ writes nor schedules backups.
 ## Object transfer foundation
 
 The server-side library also supports a bounded single-object transfer (up to
-8 MiB), not yet called by an appliance job. It addresses objects by SHA-256
+8 MiB), used by the opt-in file job. It addresses objects by SHA-256
 under the configured prefix, signs the checksum and conditional PUT, and
 requires an independently retained digest-and-length receipt to return any
 restored bytes. A pre-existing object is not considered verified until that
@@ -54,10 +54,7 @@ retain the manifest receipt separately so the target cannot substitute
 another recovery point. The reader validates the manifest, verifies each
 object, and returns only a complete file that matches its saved digest.
 It never writes to the filesystem. This prototype is bounded to 32 MiB per
-file; selected-path IO, large files and a persistent catalog are not wired yet.
-
-Next: connect the manifest to an approved file-level job and stage verified
-restores without overwriting existing data.
+file. Large file and scheduled workflows are not wired yet.
 
 ## Local recovery-point catalog
 
@@ -65,8 +62,7 @@ The catalog stores only recovery-point IDs, timestamps, a destination binding
 identifier, and manifest digests and lengths. It separates this trusted record
 from the object store. It publishes a complete record atomically without
 replacing an existing one and verifies stored records when reopening them.
-Select a private local directory owned by the LightNAS service. The catalog is
-a library, not a backing store for a live job yet. For offsite disaster
+Select a private local directory owned by the LightNAS service. The catalog backs the opt-in file job. For offsite disaster
 recovery, make a separate protected copy of the catalog; the remote objects
 alone are not a trusted recovery-point index.
 
@@ -93,8 +89,7 @@ the verified backup job. It uses relative paths and descriptor-bound reads,
 rejects symlinks, hard links, and other-device mounts, and refuses a file
 that changed or was replaced after the preview. Choose and protect the
 source mount layout on the host; same-device bind mounts are not detected
-by this check. A source revision is not an authorization token, and this
-path is not exposed to browser requests yet.
+by this check. A source revision is not an authorization token; the admin API requires a separate confirmation.
 
 ## Opt-in single-file preview and approval API
 
@@ -122,3 +117,13 @@ data: the server first validates the manifest, every chunk, and the complete
 file, then responds with a no-cache binary attachment. A download does not
 write to existing appliance paths. This remains a small-file preview, not a
 scheduled backup, restore-in-place, or full system recovery workflow.
+
+## HTTPS qualification
+
+The integration test uses an ephemeral loopback HTTPS endpoint and test-only
+keys. It verifies that the client rejects the untrusted certificate, then
+accepts the same server with explicit CA trust. The fixture checks SigV4 on
+the actual HEAD, conditional PUT, and GET requests, including duplicate
+objects, and the test verifies the recovered bytes. The test requires the
+OpenSSL command-line tool; it does not establish compatibility with any
+production S3 provider.
