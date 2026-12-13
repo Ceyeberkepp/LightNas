@@ -181,6 +181,9 @@ export async function openExportedS3RecoveryIndex({ exportRoot, name, expectedSh
   return Object.freeze({
     count: records.length,
     exportedAt: index.exportedAt,
+    listSummaries() {
+      return records.map(({ id, createdAt, destinationId }) => ({ id, createdAt, destinationId }));
+    },
     async read(id) {
       recordName(id);
       if (!seen.has(id)) throw invalid();

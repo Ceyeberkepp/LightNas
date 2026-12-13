@@ -178,3 +178,15 @@ node scripts/stage-s3-recovery-file.mjs /absolute/private-export recovery-index.
 This is an explicit, local operator action. It verifies every object and
 the final file before publishing a new private file in staging. It does
 not replace files, write to S3, or restore in place.
+
+Use the exported index to find an ID, then inspect its verified manifest
+to get the exact logical filename before staging:
+
+```sh
+node scripts/browse-s3-recovery-index.mjs /absolute/private-export recovery-index.json TRUSTED_SHA256 list
+node scripts/browse-s3-recovery-index.mjs /absolute/private-export recovery-index.json TRUSTED_SHA256 files RECOVERY_UUID
+```
+
+Listing IDs is offline and includes every record in the export. Listing
+files reads only the manifest from the configured destination. It does
+not download file contents or prove that their data objects are intact.

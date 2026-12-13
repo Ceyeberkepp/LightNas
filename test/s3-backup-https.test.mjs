@@ -121,14 +121,24 @@ test('native S3 backup and verified recovery run over trusted HTTPS with SigV4 c
     env: { ...env, NODE_EXTRA_CA_CERTS: certPath }, cwd, timeout: 10000,
   });
   const { id, sha256, path } = JSON.parse(checked.stdout);
+  const recoveryEnv = { ...env, NODE_EXTRA_CA_CERTS: certPath, LIGHTNAS_S3_BACKUP_ENDPOINT: endpoint,
+    LIGHTNAS_S3_BACKUP_BUCKET: 'fixture-bucket', LIGHTNAS_S3_BACKUP_REGION: 'fixture-1', LIGHTNAS_S3_BACKUP_PREFIX: 'loopback/backup',
+    LIGHTNAS_S3_BACKUP_ACCESS_KEY_ID: accessKey, LIGHTNAS_S3_BACKUP_SECRET_ACCESS_KEY: fixtureKey };
+  const browse = ['scripts/browse-s3-recovery-index.mjs', exportRoot, 'index.json', sha256];
+  const beforeList = requests.length;
+  const listing = await exec(process.execPath, [...browse, 'list'], { env, cwd, timeout: 8000 });
+  assert.equal(JSON.parse(listing.stdout).count, 2);
+  assert.ok(JSON.parse(listing.stdout).recoveryPoints.some(point => point.id === id));
+  assert.equal(requests.length, beforeList);
+  const files = await exec(process.execPath, [...browse, 'files', id], { env: recoveryEnv, cwd, timeout: 8000 });
+  assert.deepEqual(JSON.parse(files.stdout).files, [{path,size: Buffer.byteLength(payload)}]);
+  assert.deepEqual(requests.slice(beforeList), ['GET']);
   const recovered = await exec(process.execPath, ['scripts/stage-s3-recovery-file.mjs', exportRoot, 'index.json', sha256, stage, id, path, 'recovery.txt'], {
-    env: { ...env, NODE_EXTRA_CA_CERTS: certPath, LIGHTNAS_S3_BACKUP_ENDPOINT: endpoint,
-      LIGHTNAS_S3_BACKUP_BUCKET: 'fixture-bucket', LIGHTNAS_S3_BACKUP_REGION: 'fixture-1', LIGHTNAS_S3_BACKUP_PREFIX: 'loopback/backup',
-      LIGHTNAS_S3_BACKUP_ACCESS_KEY_ID: accessKey, LIGHTNAS_S3_BACKUP_SECRET_ACCESS_KEY: fixtureKey }, cwd, timeout: 8000,
+    env: recoveryEnv, cwd, timeout: 8000,
   });
   assert.equal(JSON.parse(recovered.stdout).state, 'file-staged-and-verified');
   assert.equal(await readFile(join(stage,'recovery.txt'),'utf8'), payload);
   assert.deepEqual(errors, []);
   assert.equal(objects.size, 2);
-  assert.deepEqual(requests, ['HEAD', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'GET', 'GET', 'GET']);
+  assert.deepEqual(requests, ['HEAD', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'GET', 'GET', 'GET', 'GET']);
 });
