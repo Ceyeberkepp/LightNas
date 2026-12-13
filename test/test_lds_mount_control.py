@@ -22,7 +22,7 @@ class MountControlTest(unittest.TestCase):
 
     def test_normal_unmount_stops_bridge_only_after_unmount(self):
         with patch.object(lds, "mounted", side_effect=["mounted", "unmounted", "unmounted"]), \
-                patch.object(lds, "ready", return_value=True), patch.object(lds, "command", return_value="loaded") as cmd:
+                patch.object(lds, "readiness_issue", return_value=None), patch.object(lds, "command", return_value="loaded") as cmd:
             self.assertEqual(lds.change({"operation": "unmount"})["state"], "unmounted")
             self.assertEqual(cmd.call_args_list[1].args[0], "/usr/bin/systemd-run")
             self.assertIn("--uid=lightnas", cmd.call_args_list[1].args)
@@ -49,8 +49,25 @@ class MountControlTest(unittest.TestCase):
                     self.assertEqual(req.read_text(), "LIGHTNAS_LDS_EXPECTED_BINDING=" + "a"*64 + "\n")
                     self.assertEqual(req.stat().st_mode & 0o777, 0o600)
                 return "loaded"
-            with patch.object(lds, "REQUEST", req), patch.object(lds, "ready", return_value=True), \
+            with patch.object(lds, "REQUEST", req), patch.object(lds, "readiness_issue", return_value=None), \
                     patch.object(lds, "mounted", side_effect=["unmounted","mounted","mounted"]), \
                     patch.object(lds, "command", side_effect=command):
                 self.assertEqual(lds.change({"operation":"mount","binding":"a"*64})["state"], "mounted")
             self.assertFalse(req.exists())
+
+
+    def test_unavailable_prerequisite_is_reported_before_starting(self):
+        with patch.object(lds, "mounted", return_value="unmounted"), \
+                patch.object(lds, "readiness_issue", return_value="mount-directory-not-empty") as readiness, \
+                patch.object(lds, "command", return_value="loaded") as cmd:
+            with self.assertRaisesRegex(RuntimeError, "directory is not empty"):
+                lds.change({"operation":"mount", "binding":"b"*64})
+            readiness.assert_called_once_with(check_target=True)
+            cmd.assert_called_once_with("/usr/bin/systemctl", "show", "--property=LoadState", "--value", lds.UNIT)
+
+    def test_do_not_probe_inside_an_existing_fuse_mount(self):
+        with patch.object(lds, "mounted", return_value="mounted"), \
+                patch.object(lds, "readiness_issue", return_value=None) as readiness, \
+                patch.object(lds, "command", return_value="loaded"):
+            self.assertEqual(lds.status()["state"], "mounted")
+        readiness.assert_called_once_with(check_target=False)

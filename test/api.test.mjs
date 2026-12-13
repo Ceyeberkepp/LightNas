@@ -39,6 +39,19 @@ test('LightNAS 0.12 setup and owner APIs', async context => {
   assert.ok(overview.appliance.permissions.includes('vms.manage'));
   assert.ok(overview.appliance.permissions.includes('network.manage'));
 
+  const supportUrl = `${base}/api/support`;
+  assert.equal((await apiFetch(supportUrl+'/status')).status,401);
+  const support = await apiFetch(supportUrl+'/status',{headers:{Cookie:cookie}});
+  assert.equal(support.status,200);
+  const supportStatus=await support.json();
+  assert.equal(supportStatus.available,false);
+  assert.deepEqual(supportStatus.guides,[]);
+  assert.equal((await apiFetch(supportUrl+'/tickets',{headers:{Cookie:cookie}})).status,403);
+  assert.equal((await apiFetch(supportUrl+'/tickets',{
+    method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},
+    body:JSON.stringify({subject:'Example',description:'Not sent',severity:3})
+  })).status,403);
+
   const mountPath = `${base}/api/lds/mount`;
   assert.equal((await apiFetch(mountPath)).status,401);
   for (const [input, expected] of [[{operation:'mount'},400],[{operation:'mount',confirm:true,binding:'0'.repeat(64)},409]]) {

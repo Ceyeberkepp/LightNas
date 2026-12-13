@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {renderKubernetesWorkspace,syncKubernetesRole} from '../public/kubernetes-workspace.js';
 
 test('overview renders only reported resources and retains every original action',()=>{
@@ -37,4 +38,14 @@ test('setup keeps existing server and join inputs but shows only the selected ro
  form.elements.mode.value='server';syncKubernetesRole(form);
  assert.deepEqual(fields.map(({hidden,disabled})=>[hidden,disabled]),[[false,false],[true,true]]);
  assert.doesNotMatch(renderKubernetesWorkspace({supported:false}),/data-k8s-install/);
+});
+
+test('Kubernetes uses its own workspace assets without replacing Support styling',()=>{
+ const shell=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../public/kubernetes.js',import.meta.url),'utf8');
+ for(const stylesheet of ['kubernetes-workspace.css','support-workspace.css']){
+  assert.equal(shell.split('href="/'+stylesheet+'"').length,2);
+ }
+ assert.match(shell,/<script type="module" src="\/kubernetes\.js"><\/script>/);
+ assert.match(entry,/import [^\n]+ from '\.\/kubernetes-workspace\.js'/);
 });
