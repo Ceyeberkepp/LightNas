@@ -5,7 +5,7 @@ import {
   getVerifiedS3BackupObject, normalizeS3BackupDestination, NATIVE_S3_OBJECT_LIMIT, putS3BackupObject,
 } from './s3-backup-destination.mjs';
 import {
-  encodeS3BackupManifest, readS3BackupManifest, reconstructS3BackupFile, S3_MANIFEST_FILE_LIMIT, verifyS3BackupFile, writeS3BackupFileToTemporaryHandle,
+  encodeS3BackupManifest, readS3BackupManifest, reconstructS3BackupFile, s3BackupPathComponents, S3_MANIFEST_FILE_LIMIT, verifyS3BackupFile, writeS3BackupFileToTemporaryHandle,
 } from './s3-backup-manifest.mjs';
 
 import {
@@ -50,31 +50,70 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
     return reconstructS3BackupFile(bytes, point.manifest, path, readObject);
   }
 
+  async function backupChunks(path, size, chunks, complete = async () => {}) {
+    s3BackupPathComponents(path);
+    if (!Number.isSafeInteger(size) || size < 0 || size > S3_MANIFEST_FILE_LIMIT) {
+      throw new TypeError('The native S3 file job accepts at most 32 MiB of file bytes.');
+    }
+    const whole = createHash('sha256');
+    const objects = [];
+    const verified = new Set();
+    let total = 0;
+    for await (const bytes of chunks) {
+      if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > NATIVE_S3_OBJECT_LIMIT ||
+          bytes.length > size - total || objects.length >= 128) throw new Error('Invalid backup file chunk.');
+      const snapshot = Buffer.from(bytes);
+      whole.update(snapshot);
+      total += snapshot.length;
+      const receipt = receiptFor(snapshot);
+      objects.push(receipt);
+      if (!verified.has(receipt.sha256)) {
+        await uploadAndVerify(snapshot, receipt);
+        verified.add(receipt.sha256);
+      }
+    }
+    if (total !== size) throw new Error('The complete backup source was not read.');
+    await complete();
+    const manifest = encodeS3BackupManifest([{ path, size, sha256: whole.digest('hex'), objects }]);
+    await uploadAndVerify(manifest.bytes, manifest.receipt);
+    return catalog.publish({ destinationId, manifest: manifest.receipt });
+  }
+
   return Object.freeze({
     async backup({ path, bytes }) {
       if (!(bytes instanceof Uint8Array) || bytes.byteLength > S3_MANIFEST_FILE_LIMIT) {
         throw new TypeError('The native S3 file job accepts at most 32 MiB of file bytes.');
       }
       const snapshot = Buffer.from(bytes);
-      const chunks = [];
-      for (let offset = 0; offset < snapshot.length; offset += NATIVE_S3_OBJECT_LIMIT) {
-        chunks.push(snapshot.subarray(offset, offset + NATIVE_S3_OBJECT_LIMIT));
-      }
-      const objects = chunks.map(receiptFor);
-      // Validate the logical path and construct the canonical manifest before
-      // issuing any network requests.
-      const manifest = encodeS3BackupManifest([{ path, ...receiptFor(snapshot), objects }]);
-      const verified = new Set();
-      for (let index = 0; index < chunks.length; index++) {
-        const receipt = objects[index];
-        if (verified.has(receipt.sha256)) continue;
-        await uploadAndVerify(chunks[index], receipt);
-        verified.add(receipt.sha256);
-      }
-      await uploadAndVerify(manifest.bytes, manifest.receipt);
-      // A failed or interrupted job may leave unreferenced objects. Never
-      // delete them here; another recovery point might reference those hashes.
-      return catalog.publish({ destinationId, manifest: manifest.receipt });
+      return backupChunks(path, snapshot.length, (function* () {
+        for (let offset = 0; offset < snapshot.length; offset += NATIVE_S3_OBJECT_LIMIT) {
+          yield snapshot.subarray(offset, offset + NATIVE_S3_OBJECT_LIMIT);
+        }
+      })());
+    },
+    // Only call this with the private, anonymous source spool.
+    async backupStaged({ path, size, handle }) {
+      const before = await handle.stat({ bigint: true });
+      if (!before.isFile() || before.nlink !== 0n || before.uid !== BigInt(process.getuid()) || (before.mode & 0o077n) !== 0n ||
+          !Number.isSafeInteger(size) || BigInt(size) !== before.size) throw new Error('Invalid private backup spool.');
+      const chunks = (async function* () {
+        for (let offset = 0; offset < size;) {
+          const chunk = Buffer.alloc(Math.min(NATIVE_S3_OBJECT_LIMIT, size - offset));
+          for (let filled = 0; filled < chunk.length;) {
+            const { bytesRead } = await handle.read(chunk, filled, chunk.length - filled, offset + filled);
+            if (!bytesRead) throw new Error('The complete backup source was not read.');
+            filled += bytesRead;
+          }
+          offset += chunk.length;
+          yield chunk;
+        }
+      })();
+      return backupChunks(path, size, chunks, async () => {
+        const after = await handle.stat({ bigint: true });
+        if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'nlink'].some(key => before[key] !== after[key])) {
+          throw new Error('The private backup spool changed.');
+        }
+      });
     },
     async listRecoveryPoints() {
       const points = await catalog.list({ destinationId });

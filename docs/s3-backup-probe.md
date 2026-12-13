@@ -196,3 +196,10 @@ temporary file. The final name becomes visible only after the complete
 file digest matches. An error deletes the temporary copy without affecting
 existing files. Browser download remains bounded; the 32 MiB file limit
 is unchanged in this preview.
+
+Approved native file jobs first copy the selected bytes into a private,
+unlinked temporary file on the catalog filesystem. They recheck that the
+source still matches the approval before any upload, then read the checked
+copy in bounded chunks. The catalog filesystem needs temporary free space
+for the selected file. A failed upload publishes no recovery point; verified
+deduplicated objects can remain. The 32 MiB input cap still applies.

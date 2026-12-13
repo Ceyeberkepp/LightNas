@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
+import { lstat, open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { assertPrivateBackupRoot } from './s3-backup-local-state.mjs';
+import { assertPrivateBackupRoot, withPrivateBackupDirectory } from './s3-backup-local-state.mjs';
 import { s3BackupPathComponents, S3_MANIFEST_FILE_LIMIT } from './s3-backup-manifest.mjs';
 
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -28,7 +28,7 @@ function assertSource(stat, rootDevice) {
 // The operator must choose an approved local data root and control its mount
 // configuration. A submitted path never chooses the root or crosses a symlink.
 // The fingerprint is a freshness check, not a substitute for authorization.
-export function createS3BackupSource(root) {
+export function createS3BackupSource(root, { spoolRoot } = {}) {
   assertPrivateBackupRoot(root);
   async function selected(path, task) {
     const components = s3BackupPathComponents(path);
@@ -59,33 +59,54 @@ export function createS3BackupSource(root) {
     }
   }
 
-  async function readReviewed(path, expectedRevision) {
+  async function transferReviewed(path, expectedRevision, sink) {
     if (typeof expectedRevision !== 'string' || !/^[0-9a-f]{64}$/.test(expectedRevision)) {
       throw new TypeError('A reviewed backup source revision is required.');
     }
     return selected(path, async ({ handle, entry, size, revision, rootDevice }) => {
       if (revision !== expectedRevision) throw changed();
-      const bytes = Buffer.alloc(size);
+      const buffer = Buffer.alloc(Math.min(size, 256 * 1024));
       let offset = 0;
       while (offset < size) {
-        const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
         if (!bytesRead) throw changed();
+        await sink(buffer.subarray(0, bytesRead), offset, size);
         offset += bytesRead;
       }
-      const extraByte = Buffer.alloc(1);
-      if ((await handle.read(extraByte, 0, 1, size)).bytesRead) throw changed();
+      if ((await handle.read(Buffer.alloc(1), 0, 1, size)).bytesRead) throw changed();
       const after = await handle.stat(big);
       const named = await lstat(entry, big).catch(() => { throw changed(); });
       assertSource(after, rootDevice);
       if (!named.isFile() || fingerprint(path, after) !== revision || fingerprint(path, named) !== revision) throw changed();
-      return bytes;
+      return size;
     });
+  }
+
+  async function readReviewed(path, revision) {
+    let bytes;
+    await transferReviewed(path, revision, (chunk, offset, size) => {
+      bytes ||= Buffer.alloc(size);
+      bytes.set(chunk, offset);
+    });
+    return bytes ?? Buffer.alloc(0);
   }
 
   return Object.freeze({
     preview: path => selected(path, async ({ size, revision }) => ({ path, size, revision })),
     readReviewed,
     async backupReviewed(job, { path, revision }) {
+      if (spoolRoot) {
+        return withPrivateBackupDirectory(spoolRoot, async dir => {
+          const name = join(dir, '.' + randomUUID() + '.upload');
+          const handle = await open(name, 'wx+', 0o600);
+          try {
+            await unlink(name);
+            // Finish and recheck the reviewed read before sending any data.
+            const size = await transferReviewed(path, revision, chunk => handle.writeFile(chunk));
+            return await job.backupStaged({ path, size, handle });
+          } finally { await handle.close(); }
+        });
+      }
       const bytes = await readReviewed(path, revision);
       return job.backup({ path, bytes });
     },

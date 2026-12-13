@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile, symlink, truncate, link, rename } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile, symlink, truncate, link, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -72,4 +72,38 @@ test('the source rejects symlinks, traversal, hard links, and oversized files', 
   await writeFile(oversized, '');
   await truncate(oversized, S3_MANIFEST_FILE_LIMIT + 1);
   await assert.rejects(source.preview('too-large'), /32 MiB/);
+});
+
+test('approved upload uses an anonymous spool, keeps the reviewed bytes, and reads them in bounded objects',async t=>{
+ const { parent, root, path }=await fixture(t);
+ const spoolRoot=join(parent,'private-catalog');
+ await mkdir(spoolRoot,{mode:0o700});
+ const catalog=createS3BackupCatalog(spoolRoot);
+ const source=createS3BackupSource(root,{spoolRoot});
+ const sourceFile=join(root,path);
+ const data=Buffer.concat([Buffer.alloc(8*1024*1024,17),Buffer.from('second chunk')]);
+ await writeFile(sourceFile,data);
+ const stale=await source.preview(path);
+ await writeFile(sourceFile,'edited before backup');
+ await assert.rejects(source.backupReviewed({backupStaged:()=>assert.fail('Do not send stale source')},stale),/source changed/);
+ assert.deepEqual(await readdir(spoolRoot),[]);
+ await writeFile(sourceFile,data);
+ const selected=await source.preview(path);
+ const objects=new Map(),lengths=[];
+ const job=createS3FileBackupJob({catalog,configuredEndpoint:'https://fixture.invalid',
+  destination:{bucket:'fixture-backup', region:'lab-1', prefix:'test/source'},credentials:{accessKeyId:'test-id',secretAccessKey:'fixture-secret'},
+  fetchImpl:async(url,request)=>{
+   if(request.method==='PUT'){lengths.push(request.body.length);objects.set(url,Buffer.from(request.body));return new Response(null);}
+   return objects.has(url)?new Response(objects.get(url)):new Response(null,{status:404});
+  },
+ });
+ const point=await source.backupReviewed({backupStaged:async options=>{
+  assert.deepEqual(await readdir(spoolRoot),[]);
+  assert.equal((await options.handle.stat()).nlink,0);
+  await writeFile(sourceFile,'edited after a checked private copy was made');
+  return job.backupStaged(options);
+ }},selected);
+ assert.deepEqual(lengths.slice(0,2),[8*1024*1024,12]);
+ assert.deepEqual(await job.restore({id:point.id,path}),data);
+ assert.deepEqual(await readdir(spoolRoot),[point.id+'.json']);
 });
