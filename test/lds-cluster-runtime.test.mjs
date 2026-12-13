@@ -58,6 +58,41 @@ test('configured LDS cluster writes durable quorum, preserves old snapshots and 
    const server=launch(dirs[i],'serve');servers.push(server);await server.ready();
    peers.push({id:'n'+i,domain:'rack'+i,url:'https://127.0.0.1:'+port,fingerprint:pins[i]});
   }
+  // A separate namespace uses only two TLS replicas. The three-replica
+  // namespace below remains independent and must still tolerate one outage.
+  const pairPath=join(root,'two-replica-namespace');
+  await mkdir(pairPath,{mode:0o700});
+  for(const file of ['ca.pem','cert.pem','key.pem']){
+   const target=join(pairPath,file);await copyFile(join(dirs[3],file),target);await chmod(target,0o600);
+  }
+  const pairConfig={version:1,cluster:'pair',mode:'namespace',peers:peers.slice(0,2)};
+  const pairConfigPath=join(pairPath,'cluster.json');
+  const savePair=()=>writeFile(pairConfigPath,JSON.stringify(pairConfig),{mode:0o600});
+  await savePair();
+  const pairManagement=createLdsManagement({state:pairPath});
+  const pairReady=await pairManagement.status();
+  assert.equal(pairReady.reachable,2);
+  assert.equal(pairReady.required,2);
+  assert.equal((await pairManagement.init(pairReady.binding)).status,201);
+  const pairRun=(command,args=[],input)=>launch(pairPath,command,args,input).exit;
+  const initial=await pairRun('put',['/file'],'two copies');
+  assert.equal(initial.code,0,initial.stderr);
+  await stop(servers[1]);
+  const degraded=await pairManagement.status();
+  assert.equal(degraded.reachable,1);
+  assert.equal(degraded.required,2);
+  const rejected=await pairRun('put',['/file'],'must not replace');
+  assert.notEqual(rejected.code,0);
+  assert.match(rejected.stderr,/quorum unavailable/);
+  assert.equal((await pairRun('get',['/file'])).stdout,'two copies');
+  servers[1]=launch(dirs[1],'serve');await servers[1].ready();
+  const recovered=await pairRun('put',['/file'],'writes resumed');
+  assert.equal(recovered.code,0,recovered.stderr);
+  assert.equal((await pairRun('get',['/file'])).stdout,'writes resumed');
+  pairConfig.peers=peers;
+  await savePair();
+  assert.deepEqual(await pairManagement.status(),{phase:'binding-error'});
+
   await config(3,{mode:'namespace',peers});
   const run=async(command,args=[],input,ok=true)=>{
    const r=await launch(dirs[3],command,args,input).exit;

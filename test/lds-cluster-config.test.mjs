@@ -17,7 +17,10 @@ test('cluster configuration requires distinct pinned identities, endpoints and f
  }
  const bad=config();bad.peers[0].url='http://host2';
  assert.throws(()=>validateClusterConfig(bad),/HTTPS/);
- assert.throws(()=>validateClusterConfig({...config(),peers:[peer(0),peer(1)]}),/odd replica/);
+ assert.deepEqual(validateClusterConfig({...config(),peers:[peer(1),peer(0)]}).peers.map(p=>p.id),['n0','n1']);
+ for(const count of [0,1,4,6,8,10])
+  assert.throws(()=>validateClusterConfig({...config(),peers:Array.from({length:count},(_,i)=>peer(i))}),/fixed replica/);
+ assert.throws(()=>validateClusterConfig({...config(),peers:[peer(1),{...peer(0),domain:peer(1).domain}]}),/duplicate/);
  assert.throws(()=>validateClusterConfig({version:1,cluster:'test',mode:'replica',bind:'localhost',port:9443,allowedFingerprints:[fingerprint(1)]}),/listener/);
 });
 test('private state rejects shared directories, links and exposed key files',async()=>{

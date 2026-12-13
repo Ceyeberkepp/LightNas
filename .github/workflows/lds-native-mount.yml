@@ -7,6 +7,7 @@ on:
       - 'scripts/install-lds-mount-client.sh'
       - 'scripts/lds-live-mount.sh'
       - 'scripts/prepare-lds-mountpoint.sh'
+      - 'scripts/setup-lds-managed-mount.sh'
       - 'scripts/lds_mount_control.py'
       - 'test/lds-managed-linux-smoke.py'
       - 'src/lds-mount-*.mjs'
@@ -36,8 +37,8 @@ jobs:
           node-version: '22'
       - name: Compile and test Rust client
         run: |
-          cargo test --manifest-path native/lds-mount/Cargo.toml
-          cargo build --release --manifest-path native/lds-mount/Cargo.toml
+          cargo test --locked --manifest-path native/lds-mount/Cargo.toml
+          cargo build --release --locked --manifest-path native/lds-mount/Cargo.toml
       - name: Verify durable snapshot and native Unix socket protocol
         run: |
           LDS_MOUNT_BINARY="$PWD/native/lds-mount/target/release/lds-mount" node --test test/lds-mount-contract.test.mjs test/lds-writable-contract.test.mjs test/lds-mount-transport.test.mjs test/lds-mount-ipc.test.mjs test/lds-snapshot-service.test.mjs test/lds-cluster-runtime.test.mjs
