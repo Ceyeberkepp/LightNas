@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync, sign} from 'node:crypto';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -31,7 +31,7 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
  server=createServer();
  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
  const base='http://127.0.0.1:'+server.address().port;
- let cookie, nextReceipt;
+ let cookie, nextReceipt, verificationStatus=200;
  const api=(path,body)=>transport(base+path,{method:body===undefined?'GET':'POST',headers:{
   'X-LightNAS-Request':'1',...(cookie?{Cookie:cookie}:{}),...(body===undefined?{}:{'Content-Type':'application/json'}),
  },...(body===undefined?{}:{body:JSON.stringify(body)})});
@@ -54,7 +54,7 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
   assert.equal(url,licenseEndpoint);
   assert.equal(options.redirect,'error');
   assert.equal(JSON.parse(options.body).instanceId,instanceId);
-  return new Response(JSON.stringify(nextReceipt),{status:200});
+  return new Response(JSON.stringify(verificationStatus===200 ? nextReceipt : {error:'Fixture verification unavailable'}),{status:verificationStatus});
  };
  const activate=async signed=>{
   nextReceipt=signed;
@@ -92,5 +92,23 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
  assert.equal((await api('/api/support/tickets')).status,403);
 
  await activate(receipt('enterprise',{support:true,branding:true},120_000));
+ await assertOptions('enterprise',true,true,{support:true,branding:true});
+
+ // An unsigned HTTP error is not an authenticated downgrade. Preserve the
+ // still-valid receipt during an outage or a rejected verification.
+ const activeReceipt=await readFile(receiptPath);
+ for(const status of [503,410]){
+  verificationStatus=status;
+  assert.equal((await api('/api/license/verify',{licenseKey:'disposable-fixture-license'})).status,409);
+  assert.deepEqual(await readFile(receiptPath),activeReceipt);
+  await assertOptions('enterprise',true,true,{support:true,branding:true});
+ }
+ verificationStatus=200;
+
+ // Only a valid signed replacement changes entitlements immediately.
+ await activate(receipt('community',{}));
+ await assertOptions('community',false,false,{});
+ assert.equal((await api('/api/support/tickets')).status,403);
+ await activate(receipt('enterprise',{support:true,branding:true},180_000));
  await assertOptions('enterprise',true,true,{support:true,branding:true});
 });
