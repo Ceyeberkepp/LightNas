@@ -158,6 +158,32 @@ async function action(kind,name){
    finally{check.disabled=false;}
   };
   dialog.append(check);
+  if(data.protection.offsiteRestorePreviewEnabled){
+   const preview=document.createElement('button');preview.className='secondary';preview.type='button';preview.textContent='Preview offsite restore';
+   preview.onclick=async()=>{
+    if(preview.disabled)return;
+    preview.disabled=true;
+    try{
+     const selection=await fieldsForm('Preview offsite restore',[text('name','New recovery dataset name')],{},
+      {description:'LightNAS checks the saved snapshot and a new, unmounted destination. This does not restore anything.',submitLabel:'Check proposed destination'});
+     if(!selection)return;
+     const result=await api('/protection/offsite-restore-preview',{id:task.id,name:selection.name});
+     const states={
+      'not-configured':'No recovery parent is configured on the appliance.',
+      'remote-not-verified':'The offsite snapshot could not be verified for this preview.',
+      'destination-exists':'That destination already exists. Choose a new name.',
+      overlap:'The proposed destination overlaps a replication source or target.',
+      changed:'The configuration or destination changed during the check. Preview again.',
+      'local-unavailable':'The local recovery parent could not be verified.',
+     };
+     evidence.textContent=result.state==='preview-only'
+       ? 'Preview only: '+result.source.snapshot+' → '+result.destination.name+' (new and unmounted). No restore was run.'
+       : (states[result.state]||'Could not verify the proposed restore.');
+    }catch(error){evidence.textContent=error.message||'Could not verify the proposed restore.';}
+    finally{preview.disabled=false;}
+   };
+   dialog.append(preview);
+  }
  }
  }const details=document.createElement('pre');details.textContent=JSON.stringify(task,null,2);const close=document.createElement('button');close.className='secondary';close.textContent='Close';close.onclick=()=>{dialog.close();dialog.remove();};dialog.append(details,close);openDialog(dialog);return;
  }else if(kind==='task-run'||kind==='task-delete'){input={type:kind==='task-run'?'protection.run':'protection.task.delete',id:name};

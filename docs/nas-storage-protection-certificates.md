@@ -58,3 +58,10 @@ details. It queries only the recorded snapshot GUID over the existing SSH
 profile. A missing or replaced snapshot, rotated profile, or unreachable
 host does not get a verified result. The check sends no snapshot data and
 does not run a restore.
+
+An administrator can preview offsite recovery only when the storage agent
+has a dedicated local ZFS recovery parent configured with
+`LIGHTNAS_OFFSITE_RESTORE_ROOT`. The preview accepts a new direct child
+name, checks that it does not exist, revalidates the saved remote snapshot
+and then checks that the local parent GUID and destination are unchanged.
+It does not receive, create, mount or restore any dataset.

@@ -75,7 +75,7 @@ export async function replicate(commands,timeout=1800000){
  });
 }
 export class ProtectionAdapter{
- constructor({dir='/var/lib/lightnas-storage',datasets,run=command,pipeline=replicate,retentionDelete=null,mountInfo=()=>readFile('/proc/self/mountinfo','utf8')}={}){this.dir=join(dir,'protection');this.dataDir=dirname(resolve(process.env.NAS_DATA_FILE||'/var/lib/lightnas/state.json'));this.datasets=datasets;this.run=run;this.pipeline=pipeline;this.retentionDelete=retentionDelete;this.mountInfo=mountInfo;}
+ constructor({dir='/var/lib/lightnas-storage',datasets,run=command,pipeline=replicate,retentionDelete=null,restoreRoot=process.env.LIGHTNAS_OFFSITE_RESTORE_ROOT,mountInfo=()=>readFile('/proc/self/mountinfo','utf8')}={}){this.dir=join(dir,'protection');this.dataDir=dirname(resolve(process.env.NAS_DATA_FILE||'/var/lib/lightnas/state.json'));this.datasets=datasets;this.run=run;this.pipeline=pipeline;this.retentionDelete=retentionDelete;this.restoreRoot=restoreRoot;this.mountInfo=mountInfo;}
  async rsyncTopology(source,target){return assertSeparateRsyncTrees(source,target,await this.mountInfo());}
  async init(){await mkdir(this.dir,{recursive:true,mode:0o700});}
  async registry(){return json(join(this.dir,'registry.json'),{tasks:[],cloudRemotes:[],replicationProfiles:[]});}
@@ -83,12 +83,63 @@ export class ProtectionAdapter{
  async runtime(){return json(join(this.dir,'runtime.json'),{});}
  async inventory(){
   const registry=await this.registry(),runtime=await this.runtime();
-  return {...registry,tasks:registry.tasks.map(t=>{
+  return {...registry,offsiteRestorePreviewEnabled:!!this.offsiteRestoreRoot(),tasks:registry.tasks.map(t=>{
    const {verifiedReplica,...visibleRuntime}=Object.hasOwn(runtime,t.id)?runtime[t.id]:{};
    const recovery=recoveryEvidence(t,registry.replicationProfiles,verifiedReplica);
    return {...t,runtime:visibleRuntime,...(recovery?{recovery}:{}),
     nextRun:t.enabled?(visibleRuntime.nextRun||nextRun(t.schedule)):null};
   })};
+ }
+ offsiteRestoreRoot(){
+  try{
+   const parent=datasetName(this.restoreRoot);
+   return parent.includes('/')?parent:null;
+  }catch{return null;}
+ }
+ async previewOffsiteRestore(taskId, child){
+  const id=name(taskId),parent=this.offsiteRestoreRoot();
+  if(!parent)return {state:'not-configured'};
+  if(typeof child!=='string'||!(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/).test(child))
+   throw Error('Enter a new name directly under the configured recovery parent.');
+  const destination=datasetName(parent+'/'+child);
+  const inspect=async()=>{
+   let result;
+   try{result=await this.run('/usr/sbin/zfs',['list','-H','-p','-d','1','-t','filesystem,volume','-o','name,guid,type',parent],12000);}
+   catch{return {state:'local-unavailable'};}
+   const output=result?.stdout;
+   if(!result?.ok||typeof output!=='string'||Buffer.byteLength(output)>2*1024*1024)return {state:'local-unavailable'};
+   let parentGuid;
+   const names=new Set();
+   for(const line of output.trimEnd().split('\n')){
+    const [dataset,guid,type,...extra]=line.split('\t');
+    if(extra.length||!/^[0-9]{1,20}$/.test(guid||'')||!['filesystem','volume'].includes(type)||
+       (dataset!==parent&&(!dataset.startsWith(parent+'/')||dataset.slice(parent.length+1).includes('/')))||names.has(dataset))
+     return {state:'local-unavailable'};
+    try{datasetName(dataset);}catch{return {state:'local-unavailable'};}
+    names.add(dataset);
+    if(dataset===parent&&type==='filesystem')parentGuid=guid;
+   }
+   if(!parentGuid)return {state:'local-unavailable'};
+   if(names.has(destination))return {state:'destination-exists'};
+   return {state:'available',parentGuid};
+  };
+  const findTask=async()=> (await this.registry()).tasks.find(task=>task.id===id&&task.kind==='replication');
+  const task=await findTask();
+  if(!task)return {state:'not-verified'};
+  if([task.source,task.target].some(existing=>parent===existing||parent.startsWith(existing+'/')||
+    destination===existing||existing.startsWith(destination+'/')))return {state:'overlap'};
+  const before=await inspect();
+  if(before.state!=='available')return before;
+  const remote=await this.checkOffsiteRecovery(id);
+  if(remote.state!=='snapshot-verified')return {state:'remote-not-verified',remoteState:remote.state};
+  const current=await findTask();
+  if(!current||digest(current)!==digest(task)||this.offsiteRestoreRoot()!==parent)return {state:'changed'};
+  const after=await inspect();
+  if(after.state!=='available')return after;
+  if(before.parentGuid!==after.parentGuid)return {state:'changed'};
+  return {state:'preview-only',source:{snapshot:remote.evidence.remoteSnapshot,guid:remote.evidence.guid,checkedAt:remote.checkedAt},
+   destination:{name:destination,parent,parentGuid:after.parentGuid,existing:false,mode:'new-unmounted-dataset'},
+   restoreExecuted:false};
  }
  async checkOffsiteRecovery(taskId){
   const id=name(taskId);

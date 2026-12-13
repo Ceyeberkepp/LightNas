@@ -28,3 +28,16 @@ test('offsite recheck accepts only a saved task ID on the authenticated agent',a
  assert.deepEqual(await (await post({id:'BackupTask'})).json(),{state:'snapshot-verified'});
  assert.deepEqual(calls,['BackupTask']);
 });
+
+test('offsite restore preview is authenticated and cannot accept a destination parent override',async t=>{
+ const {base,ops}=await server(t,true);
+ const calls=[];
+ ops.features={protection:{previewOffsiteRestore:async (id,name)=>{calls.push([id,name]);return {state:'preview-only',restoreExecuted:false};}}};
+ const route=base+'/v1/protection/offsite-restore-preview';
+ const post=(body,auth=true)=>fetch(route,{method:'POST',headers:auth?{Authorization:'Bearer '+token}:{},body:JSON.stringify(body)});
+ assert.equal((await post({id:'BackupTask',name:'new-copy'},false)).status,401);
+ assert.equal((await post({id:'BackupTask',name:'new-copy',parent:'wrong/planned'},true)).status,400);
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(await (await post({id:'BackupTask',name:'new-copy'})).json(),{state:'preview-only',restoreExecuted:false});
+ assert.deepEqual(calls,[['BackupTask','new-copy']]);
+});
