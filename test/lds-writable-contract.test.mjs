@@ -28,6 +28,19 @@ test('explicit writable protocol commits durable quorum, preserves snapshots and
    await assert.rejects(ns.mkdir(invalid),{code:'EINVAL'});
   }
   assert.deepEqual(await ns.readdir('/'),[]);
+  const appendFile=await rpc({op:'create',path:'/append'});
+  const appendReq={op:'append',path:'/append',id:appendFile.id,data:'dGFpbA=='};
+  await assert.rejects(rpc({...appendReq,offset:0}),{code:'EINVAL'});
+  await assert.rejects(rpc({...appendReq,id:'wrong-inode'}),{code:'ESTALE'});
+  await assert.rejects(createLdsMountContract(ns)(appendReq),{code:'EROFS'});
+  await rpc({op:'write',path:'/append',id:appendFile.id,offset:0,data:'aGVhZA=='});
+  assert.deepEqual(await Promise.all([
+    ns.appendRange('/append',Buffer.from('-'),{expectedId:appendFile.id}),
+    rpc(appendReq),
+    ns.appendRange('/append',Buffer.from('!'),{expectedId:appendFile.id})
+  ]),[undefined,{length:4},undefined]);
+  assert.equal((await ns.read('/append')).toString(),'head-tail!');
+  await rpc({op:'unlink',path:'/append',id:appendFile.id});
   const dir=await rpc({op:'mkdir',path:'/data'});
   const file=await rpc({op:'create',path:'/data/file'});
   const write=(data,offset=0,id=file.id)=>rpc({op:'write',path:'/data/file',id,offset,data:Buffer.from(data).toString('base64')});
@@ -39,6 +52,7 @@ test('explicit writable protocol commits durable quorum, preserves snapshots and
   await assert.rejects(rpc({op:'create',path:'/data/file'}),{code:'EEXIST'});
   offline.add(1);
   await assert.rejects(write('not committed'),/quorum unavailable/);
+  await assert.rejects(rpc({...appendReq,path:'/data/file',id:file.id}),/quorum unavailable/);
   assert.equal((await ns.read('/data/file')).toString(),'original');
   offline.delete(1);
   await write('XX',2);

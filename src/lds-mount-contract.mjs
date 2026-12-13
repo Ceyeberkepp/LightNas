@@ -3,7 +3,7 @@
 const MAX_READ = 1024 * 1024;
 export const LDS_MAX_WRITE = 128 * 1024;
 const MAX_FILE = 64 * 1024 * 1024;
-const mutations = new Set(['create','mkdir','write','truncate','unlink','rmdir','rename']);
+const mutations = new Set(['create','mkdir','write','append','truncate','unlink','rmdir','rename']);
 const fail = (code,message) => Object.assign(new Error(message),{code});
 // Reject lone UTF-16 surrogates: UTF-8 encoding would alias them to U+FFFD.
 const validUnicode = value => Buffer.from(value, 'utf8').toString('utf8') === value;
@@ -40,15 +40,17 @@ export function createLdsMountContract(namespace,{snapshot=null,writable=false}=
         const expectedId=request.id;
         if (typeof expectedId!=='string'||!expectedId||expectedId.length>128) throw fail('EINVAL','inode identity required');
         const options={expectedId};
-        if (request.op==='write') {
+        if (request.op==='write' || request.op==='append') {
           const {offset,data}=request;
-          if (!Number.isSafeInteger(offset)||offset<0||offset>MAX_FILE||
+          const append=request.op==='append';
+          if ((append ? offset!==undefined : !Number.isSafeInteger(offset)||offset<0||offset>MAX_FILE)||
               typeof data!=='string'||data.length>Math.ceil(LDS_MAX_WRITE/3)*4)
             throw fail('EINVAL','invalid write');
           const bytes=Buffer.from(data,'base64');
-          if (bytes.length>LDS_MAX_WRITE||bytes.toString('base64')!==data||bytes.length>MAX_FILE-offset)
+          if (bytes.length>LDS_MAX_WRITE||bytes.toString('base64')!==data||(!append && bytes.length>MAX_FILE-offset))
             throw fail('EINVAL','invalid write');
-          await namespace.writeRange(path,offset,bytes,options);
+          if (append) await namespace.appendRange(path,bytes,options);
+          else await namespace.writeRange(path,offset,bytes,options);
           return {length:bytes.length};
         }
         if (request.op==='truncate') {
