@@ -46,5 +46,15 @@ read succeeds. The test uses a disposable loopback HTTP fixture, not a live
 S3 account. S3-compatible providers still need independent qualification for
 conditional writes and checksum headers.
 
-Next: durable manifests, chunking for large datasets, and an approved
-file-level job that verifies restore before scheduled backups are enabled.
+## Versioned file manifest
+
+A canonical version 1 manifest lists relative file paths, byte counts, whole
+file SHA-256 digests, and ordered object receipts. A trusted catalog must
+retain the manifest receipt separately so the target cannot substitute
+another recovery point. The reader validates the manifest, verifies each
+object, and returns only a complete file that matches its saved digest.
+It never writes to the filesystem. This prototype is bounded to 32 MiB per
+file; selected-path IO, large files and a persistent catalog are not wired yet.
+
+Next: connect the manifest to an approved file-level job and stage verified
+restores without overwriting existing data.
