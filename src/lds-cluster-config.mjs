@@ -3,7 +3,7 @@ import {join,isAbsolute} from 'node:path';
 import {isIP} from 'node:net';
 import {createHash,X509Certificate} from 'node:crypto';
 import {LdsRemoteStore} from './lds-transport.mjs';
-import {LdsReplicaSet} from './lds-replica-set.mjs';
+import {LdsReplicaSet,validLdsReplicaCount} from './lds-replica-set.mjs';
 
 const pin=value=>typeof value==='string'&&/^[A-F0-9]{2}(:[A-F0-9]{2}){31}$/.test(value);
 const name=value=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(value);
@@ -18,9 +18,9 @@ export function validateClusterConfig(config){
    return {version:1,cluster:config.cluster,mode:'replica',bind:config.bind,port:config.port,
      allowedFingerprints:[...config.allowedFingerprints]};
  }
- if(config.mode!=='namespace'||!Array.isArray(config.peers)||config.peers.length<3||
-    config.peers.length>9||config.peers.length%2!==1)
-   throw Error('fixed odd replica membership required (3 to 9 nodes)');
+ if(config.mode!=='namespace'||!Array.isArray(config.peers)||config.peers.length>9||
+    !validLdsReplicaCount(config.peers.length))
+   throw Error('fixed replica membership required (2, 3, 5, 7 or 9 nodes)');
  const peers=config.peers.map(p=>{
    if(!name(p?.id)||!name(p.domain)||!pin(p.fingerprint))throw Error('invalid LDS replica identity');
    const url=new URL(p.url);
