@@ -73,3 +73,24 @@ It removes only the scratch directory it created. It does not publish or
 extract the copied archives, mount volumes, or restore an application.
 `artifactCopyTested: true` records that the artifacts were copied and verified;
 `restoreTested: false` means application recovery still needs a separate test.
+
+## Local operator command
+
+Keep the version-1 JSON configuration in a regular, private 0600 file
+owned by the account running the command, with administrator-controlled
+parent directories. The exact fields are `version`, `root`, `storeRoot`,
+`rehearsalRoot`, `sourceId`, and `producerPublicKey` (the literal PEM
+public key, not a path). Use absolute, canonical, disjoint directories.
+Do not reuse a live mount or bind-mount alias as rehearsal space. The
+producer's private key does not belong on the appliance.
+
+```sh
+node scripts/external-backup.mjs /absolute/operator.json verify < proof.json
+node scripts/external-backup.mjs /absolute/operator.json seal < proof.json
+node scripts/external-backup.mjs /absolute/operator.json check BUNDLE_UUID
+node scripts/external-backup.mjs /absolute/operator.json rehearse BUNDLE_UUID
+```
+
+These commands are local only and not installed as a service. The proof
+arrives on standard input; it cannot select a path or key. Commands print
+one JSON summary on success and exit nonzero on failure.

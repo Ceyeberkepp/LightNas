@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createExternalBackupIntake, createExternalBackupRecoveryCheck, createExternalBackupRecoveryRehearsal, createExternalBackupSealer } from '../src/external-backup-intake.mjs';
 
 const sourceId = 'external-system';
@@ -272,4 +274,45 @@ test('rejects a rehearsal in the sealed store or an exposed scratch directory', 
   await assert.rejects(createExternalBackupRecoveryRehearsal({ ...config, rehearsalRoot: exposed })(bundleId),
     /private rehearsal root/);
   assert.deepEqual(await readdir(exposed), []);
+});
+
+test('local operator CLI verifies, seals, checks and rehearses with a restricted config', async t => {
+  const { root, dir, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const rehearsalRoot = await privateStore(t);
+  const configDir = await privateStore(t);
+  const configFile = join(configDir, 'external-backups.json');
+  const conf = { version: 1, root, storeRoot, rehearsalRoot, sourceId, producerPublicKey };
+  await writeFile(configFile, JSON.stringify(conf), { mode: 0o600 });
+  const cli = fileURLToPath(new URL('../scripts/external-backup.mjs', import.meta.url));
+  const run = (command, { input, args = [], file = configFile } = {}) =>
+    spawnSync(process.execPath, [cli, file, command, ...args], {
+      input: input === undefined ? '' : JSON.stringify(input), encoding: 'utf8', timeout: 5000,
+    });
+  const state = (result, expected) => {
+    assert.equal(result.status, 0, result.stderr);
+    const summary = JSON.parse(result.stdout);
+    assert.equal(summary.state, expected);
+    assert.equal(Object.hasOwn(summary, 'proof'), false);
+    assert.equal(Object.hasOwn(summary, 'object'), false);
+  };
+  const proof = await saveManifest();
+  await truncate(join(dir, entry.name), archive.length - 1);
+  assert.equal(run('seal', { input: proof }).status, 1);
+  assert.deepEqual(await readdir(storeRoot), []);
+  await writeFile(join(dir, entry.name), archive);
+  assert.equal(run('seal', { input: { ...proof, storeRoot: root } }).status, 1);
+  assert.equal(run('seal', { input: 'x'.repeat(4096) }).status, 1);
+  state(run('verify', { input: proof }), 'producer-and-checksums-verified');
+  state(run('seal', { input: proof }), 'sealed-and-verified');
+  assert.equal(run('seal', { input: proof }).status, 1);
+  await rm(dir, { recursive: true });
+  state(run('check', { args: [bundleId] }), 'sealed-copy-reverified');
+  state(run('rehearse', { args: [bundleId] }), 'artifact-recovery-rehearsal-passed');
+  assert.deepEqual(await readdir(rehearsalRoot), []);
+  const symlinkConfig = join(configDir, 'alias');
+  await symlink(configFile, symlinkConfig);
+  assert.equal(run('check', { args: [bundleId], file: symlinkConfig }).status, 1);
+  await chmod(configFile, 0o640);
+  assert.equal(run('check', { args: [bundleId] }).status, 1);
 });
