@@ -69,3 +69,14 @@ Select a private local directory owned by the LightNAS service. The catalog is
 a library, not a backing store for a live job yet. For offsite disaster
 recovery, make a separate protected copy of the catalog; the remote objects
 alone are not a trusted recovery-point index.
+
+## Verified single-file job
+
+The internal file job accepts up to 32 MiB of already-selected source bytes,
+splits them into chunks, and reads each chunk and the manifest back from S3
+before publishing a recovery point. A restore reloads that point from the
+local catalog, checks that it matches the configured destination, and returns
+only verified bytes. No live job, filesystem source picker, restore download,
+or scheduler calls this library yet. Failed jobs do not publish a recovery
+point; some unreferenced remote objects can remain, and the job never deletes
+objects that another recovery point might use.

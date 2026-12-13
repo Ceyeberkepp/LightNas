@@ -1,0 +1,68 @@
+import { createHash } from 'node:crypto';
+import {
+  getVerifiedS3BackupObject, normalizeS3BackupDestination, NATIVE_S3_OBJECT_LIMIT, putS3BackupObject,
+} from './s3-backup-destination.mjs';
+import {
+  encodeS3BackupManifest, reconstructS3BackupFile, S3_MANIFEST_FILE_LIMIT,
+} from './s3-backup-manifest.mjs';
+
+const sha256 = hashInput => createHash('sha256').update(hashInput).digest('hex');
+const receiptFor = bytes => ({ sha256: sha256(bytes), size: bytes.byteLength });
+
+// Internal job foundation. The caller supplies bytes from an approved source
+// and trusted host configuration; there is no browser or filesystem IO here.
+export function createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl }) {
+  const checked = normalizeS3BackupDestination(destination, { configuredEndpoint });
+  const endpointIdentity = configuredEndpoint === undefined ? 'aws-commercial' : new URL(configuredEndpoint).origin;
+  const destinationId = sha256(JSON.stringify({ endpointIdentity, ...checked }));
+  const auth = Object.freeze({
+    accessKeyId: credentials?.accessKeyId, secretAccessKey: credentials?.secretAccessKey, sessionToken: credentials?.sessionToken,
+  });
+  const options = { configuredEndpoint, fetchImpl };
+  const readObject = receipt => getVerifiedS3BackupObject(checked, auth, receipt, options);
+  async function uploadAndVerify(bytes, expected) {
+    const result = await putS3BackupObject(checked, auth, bytes, options);
+    if (result.receipt.sha256 !== expected.sha256 || result.receipt.size !== expected.size) {
+      throw new Error('The S3 upload receipt did not match the source bytes.');
+    }
+    // Also verify pre-existing objects. A duplicate response alone cannot
+    // establish that a known key actually contains intact bytes.
+    await readObject(expected);
+  }
+
+  return Object.freeze({
+    async backup({ path, bytes }) {
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength > S3_MANIFEST_FILE_LIMIT) {
+        throw new TypeError('The native S3 file job accepts at most 32 MiB of file bytes.');
+      }
+      const snapshot = Buffer.from(bytes);
+      const chunks = [];
+      for (let offset = 0; offset < snapshot.length; offset += NATIVE_S3_OBJECT_LIMIT) {
+        chunks.push(snapshot.subarray(offset, offset + NATIVE_S3_OBJECT_LIMIT));
+      }
+      const objects = chunks.map(receiptFor);
+      // Validate the logical path and construct the canonical manifest before
+      // issuing any network requests.
+      const manifest = encodeS3BackupManifest([{ path, ...receiptFor(snapshot), objects }]);
+      const verified = new Set();
+      for (let index = 0; index < chunks.length; index++) {
+        const receipt = objects[index];
+        if (verified.has(receipt.sha256)) continue;
+        await uploadAndVerify(chunks[index], receipt);
+        verified.add(receipt.sha256);
+      }
+      await uploadAndVerify(manifest.bytes, manifest.receipt);
+      // A failed or interrupted job may leave unreferenced objects. Never
+      // delete them here; another recovery point might reference those hashes.
+      return catalog.publish({ destinationId, manifest: manifest.receipt });
+    },
+    async restore({ id, path }) {
+      const point = await catalog.read(id);
+      if (point.destinationId !== destinationId) {
+        throw new Error('The recovery point belongs to a different S3 destination.');
+      }
+      const bytes = await readObject(point.manifest);
+      return reconstructS3BackupFile(bytes, point.manifest, path, readObject);
+    },
+  });
+}
