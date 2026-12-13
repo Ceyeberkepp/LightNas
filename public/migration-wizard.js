@@ -73,7 +73,7 @@ function resetMigrationMappings(){
 function networkMappingField(step){
  return '<input type="text" data-network-mapping maxlength="32" autocomplete="off" aria-label="Proposed bridge or interface for '+
   esc(step.name)+'" value="'+esc(networkMappingById[step.id]||'')+'" placeholder="e.g. br-storage">'+
-  '<span class="quiet">Proposal only. Verify VLANs, isolation and connectivity before cutover.</span>';
+  '<span class="quiet">Proposal only. Network interface mapping requires a separate destination network check. Verify VLANs, isolation and connectivity before cutover.</span>';
 }
 function autoMapDestinationPool(poolId){
  const pool=destinationPools.find(p=>p.id===poolId);

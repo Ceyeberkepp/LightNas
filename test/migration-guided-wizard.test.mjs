@@ -64,6 +64,7 @@ test('operator proposal reaches the read-only planner and does not persist acros
  runInContext("currentSelection=[{id:'net-1',name:'Storage VLAN',type:'network'}]",ctx);
  await runInContext('checkMigrationMappings()',ctx);
  assert.match(get('plan').innerHTML,/Proposed bridge or interface for Storage VLAN/);
+ assert.match(get('plan').innerHTML,/Network interface mapping requires a separate destination network check/);
  inputs.push({value:' br-storage '});
  await runInContext('checkMigrationMappings()',ctx);
  assert.deepEqual(proposals.at(-1).mappings,{'net-1':{target:'br-storage'}});
