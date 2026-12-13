@@ -84,3 +84,12 @@ test('attention filter shows only enabled failed or due jobs and clears invisibl
  assert.match(context.panel.innerHTML,/aria-pressed="false"/);
  assert.equal(focused,2);
 });
+
+test('job detail shows recent outcomes newest first',async()=>{
+ const context={document:{addEventListener:()=>{}},window:{},setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ context.task={kind:'snapshot',enabled:true,schedule:{frequency:'daily'},runtime:{recentRuns:[
+  {at:'2026-12-12T05:00:00Z',status:'failed'},{at:'2026-12-11T05:00:00Z',status:'succeeded'},
+ ]}};
+ const detail=vm.runInContext('backupTimingText(task)',context);
+ assert.match(detail,/Recent outcomes \(UTC\):\n2026-12-12T05:00:00Z · Failed\n2026-12-11T05:00:00Z · Succeeded/);
+});

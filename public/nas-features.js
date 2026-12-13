@@ -94,9 +94,11 @@ function backupRetentionLabel(task){
 }
 function backupTimingText(task){
  const timing=task.timing||{};
+ const recent=(task.runtime?.recentRuns||[]).map(entry=>entry.at+' · '+(entry.status==='succeeded'?'Succeeded':'Failed'));
  return 'Schedule: '+backupScheduleLabel(task)+'\nLatest status: '+(task.runtime?.status||'Not run')+
   '\nLast attempt: '+(timing.lastAttempt||'Not recorded')+'\nLast successful run: '+(timing.lastSuccess||'Not recorded')+
-  '\nRetention: '+backupRetentionText(task)+'\nA successful job does not prove a restore has been tested.';
+  '\nRetention: '+backupRetentionText(task)+'\nA successful job does not prove a restore has been tested.'+
+  '\n\nRecent outcomes (UTC):\n'+(recent.length?recent.join('\n'):'None recorded.');
 }
 function backupNeedsAttention(task){
  return task.enabled&&(task.runtime?.status==='failed'||task.timing?.scheduleState==='due');

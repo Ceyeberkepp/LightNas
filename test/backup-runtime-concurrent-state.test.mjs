@@ -158,3 +158,24 @@ test('scheduler repairs missing and malformed timestamps without executing those
  assert.equal(state.Future.nextRun,'2099-10-01T04:00:00.000Z');
  assert.equal(state.Due.status,'queued');
 });
+
+test('recent outcomes persist across restart, are bounded and omit command errors',async t=>{
+ const {adapter,dir}=await isolated(t);
+ const task={id:'Nightly',kind:'snapshot',enabled:true,schedule:{frequency:'on-demand'}};
+ adapter.registry=async()=>({tasks:[task]});
+ const when=i=>new Date(Date.UTC(2026,11,13,0,i)).toISOString();
+ await Promise.all(Array.from({length:14},(_,i)=>adapter.record(task.id,
+  {lastJob:'job-'+i,lastRun:when(i),status:i%2?'failed':'succeeded',error:'private process error'})));
+ await adapter.record(task.id,{lastJob:'job-13',lastRun:when(13),status:'failed',error:'updated error'});
+ await adapter.record(task.id,{nextRun:when(30)});
+ const reopened=new ProtectionAdapter({dir});
+ reopened.registry=adapter.registry;
+ const [result]=(await reopened.inventory()).tasks;
+ const history=result.runtime.recentRuns;
+ assert.equal(history.length,12);
+ assert.deepEqual(history[0],{at:when(13),status:'failed',job:'job-13'});
+ assert.deepEqual(history.at(-1),{at:when(2),status:'succeeded',job:'job-2'});
+ assert.equal(history.filter(x=>x.job==='job-13').length,1);
+ assert.doesNotMatch(JSON.stringify(history),/private|updated error/);
+ assert.equal(result.timing.lastSuccess,when(12));
+});
