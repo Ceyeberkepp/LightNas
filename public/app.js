@@ -1,3 +1,4 @@
+import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
@@ -287,6 +288,7 @@ function featureEnabled(view, appliance = state.overview?.appliance) {
 
 function canView(view, appliance = state.overview?.appliance) {
   if (!appliance || !featureEnabled(view, appliance)) return false;
+  if (view === 'support') return supportPermission(appliance);
   if (appliance.role === 'administrator') return true;
   if(view==='kubernetes')return false;
   if(view==='lds')return (appliance.permissions || []).some(permission => ['storage.view','nav.storage'].includes(permission));
@@ -409,6 +411,7 @@ function applyApplianceBranding(appliance = state.overview?.appliance) {
 }
 
 async function showConsole() {
+  resetSupportStatus();
   $('#boot').classList.add('hidden');
   $('#auth').classList.add('hidden');
   $('#console').classList.remove('hidden');
@@ -416,6 +419,7 @@ async function showConsole() {
   window.LightNASOverview = state.overview;
   captureOverviewMetrics();
   const { appliance } = state.overview;
+  void loadSupportStatus(true);
   restoreMobileFilesCache(appliance.username);
   restoreCommunityCatalogCache(appliance.username);
   $('#mini-name').textContent = appliance.deviceNameVisible && appliance.deviceName ? appliance.deviceName : 'Online';
@@ -458,7 +462,11 @@ async function showConsole() {
   rememberStorageSignature();
   clearInterval(overviewTimer);
   overviewTimer = setInterval(async () => {
-    if (state.view !== 'home' || $('#console').classList.contains('hidden')) return;
+    if ($('#console').classList.contains('hidden')) return;
+    const supportUnlocked=syncSupportNavigation();
+    if (!supportUnlocked && state.view==='support' && $('[data-support-ticket]', $('#content'))) render('support');
+    void loadSupportStatus();
+    if (state.view !== 'home') return;
     try {
       state.overview = await request('/api/overview');
       window.LightNASOverview = state.overview;
@@ -2633,6 +2641,100 @@ function settingsView() {
       </section>` : ''}
     </section>`;
 }
+let supportStatus=null, supportStatusPending=false, supportSession=0, supportCheckedAt=0;
+function resetSupportStatus(){
+  supportSession++;supportStatus=null;supportStatusPending=false;supportCheckedAt=0;
+  syncSupportNavigation();
+}
+function supportPermission(appliance=state.overview?.appliance){
+  if(!appliance||!canView('admin',appliance))return false;
+  return appliance.role==='administrator'||(appliance.permissions||[]).some(p=>['settings.software.manage','settings.manage'].includes(p));
+}
+function supportAvailable(appliance=state.overview?.appliance){
+  return supportPermission(appliance)&&supportStatus?.available===true&&Date.parse(supportStatus.expiresAt)>Date.now();
+}
+function syncSupportNavigation(){
+  const visible=supportPermission();
+  const unlocked=supportAvailable();
+  const link=$('.sidebar-foot [data-view="support"]');
+  if(link){
+    link.classList.toggle('hidden',!visible);
+    link.dataset.locked=String(!unlocked);
+    link.title=unlocked?'Support':'Support — paid support plan or Enterprise required';
+    link.setAttribute('aria-label',link.title);
+    let lock=link.querySelector('[data-support-lock]');
+    if(!lock){
+      lock=document.createElement('small');
+      lock.dataset.supportLock='';
+      lock.textContent='🔒';
+      lock.setAttribute('aria-hidden','true');
+      link.append(lock);
+    }
+    lock.hidden=unlocked;
+  }
+  return unlocked;
+}
+async function loadSupportStatus(force=false){
+  if(!supportPermission()||supportStatusPending||(!force&&Date.now()-supportCheckedAt<60000))return;
+  const session=supportSession;
+  const wasAvailable=supportAvailable();
+  supportStatusPending=true;
+  try {
+    const result=await request('/api/support/status');
+    if(session!==supportSession)return;
+    supportStatus=result;
+  } catch {
+    if(session!==supportSession)return;
+    supportStatus=null;
+  } finally {
+    if(session===supportSession){
+      supportStatusPending=false;
+      supportCheckedAt=Date.now();
+      const available=syncSupportNavigation();
+      if(wasAvailable!==available&&state.view==='support'&&!$('#console').classList.contains('hidden')){
+        render(supportPermission()?'support':'admin');
+      }
+    }
+  }
+}
+function supportPanel(){
+  if(!supportAvailable())return `${pageHead('Support','LightNAS technical support and troubleshooting.')}<section class="admin-center-panel"><div class="admin-center-section"><h3>🔒 Support Center</h3><p>Support is available with a purchased Community support plan or an Enterprise license. Your core NAS features remain available.</p><p>After purchasing a plan, verify your updated license under Software updates and licensing. Support access will unlock automatically when the signed entitlement is confirmed.</p><a class="secondary" href="#admin">Open Admin Center</a></div></section>`;
+  const guides=supportStatus?.guides||[];
+  const configured=supportStatus?.configured===true;
+  return `${pageHead('Support','Manage LightNAS tickets and find troubleshooting guides.')}
+  <section class="ln-support-workspace">
+    ${configured?'':'<p class="module-note">Control Center ticket service is not configured.</p>'}
+    <div class="ln-support-toolbar">
+      <button class="secondary" type="button" data-support-refresh ${configured?'':'disabled'}>Refresh tickets</button>
+      <button class="primary" type="button" data-support-compose aria-controls="support-composer" aria-expanded="false" ${configured?'':'disabled'}>New ticket</button>
+    </div>
+    <div data-support-result role="status"></div>
+    <section class="ln-support-compose" id="support-composer" hidden aria-label="New support ticket"><h2>New ticket</h2>
+      <form data-support-ticket class="settings-form">
+        <label>Subject<input required name="subject" maxlength="200" placeholder="Brief description of the issue"></label>
+        <label>Severity<select name="severity"><option value="3">3 — General question</option><option value="5">5 — Function degraded</option><option value="7">7 — Major service disruption</option><option value="10">10 — Critical outage</option></select></label>
+        <label>Description<textarea name="description" required maxlength="10000" rows="5" placeholder="What happened, when, and what you expected"></textarea></label>
+        <p class="module-note">Your description is sent to LightNAS Support. Do not include credentials, private data or unredacted logs.</p>
+        <label><input type="checkbox" name="allowAi"> Allow AI troubleshooting for this ticket (optional)</label>
+        <button class="primary" type="submit">Create ticket</button>
+      </form>
+    </section>
+    ${supportQueueMarkup()}
+    <section class="ln-support-guides"><h2>Troubleshooting guides</h2>
+      ${guides.map(g=>adminCenterRow(g.title,g.description,`<button class="secondary" type="button" data-support-guide="${escapeHtml(g.id)}">Open guide</button>`)).join('')}
+      <pre data-support-guide-content hidden></pre>
+    </section>
+  </section>`;
+}
+const supportQueues=new WeakMap();
+async function refreshSupportTickets(target,preferred){
+  if(!target)return;
+  let queue=supportQueues.get(target);
+  if(!queue){queue=createSupportQueue(target);supportQueues.set(target,queue);}
+  await queue.refresh(()=>supportStatus?.configured
+    ? request('/api/support/tickets')
+    : Promise.reject(new Error('Connect Control Center to load tickets.')),preferred);
+}
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
   ['users', 'Users & groups'],
@@ -3125,10 +3227,10 @@ async function loadLogs() {
 function render(view) {
   if (view === 'media') view = 'files';
   if (view === 'monitoring') view = 'home';
-  state.view = ['home', 'hypervisor', 'storage', 'pools', 'lds', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes'].includes(view) ? view : 'home';
+  state.view = ['home', 'hypervisor', 'storage', 'pools', 'lds', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes', 'support'].includes(view) ? view : 'home';
   if (!canView(state.view)) state.view = canView('home') ? 'home' : 'files';
   const content = $('#content');
-  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'pools' ? poolsView() : state.view === 'lds' ? ldsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
+  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'pools' ? poolsView() : state.view === 'lds' ? ldsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'support' ? supportPanel() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
   if (window.LIGHTNAS_PRODUCT_MODE === 'hypervisor' && !['home','hypervisor'].includes(state.view)) {
     rendered = hypervisorSubViewShell(rendered, state.view);
   }
@@ -3147,6 +3249,9 @@ function render(view) {
   content.focus({ preventScroll: true });
   applyWorkspaceMode();
   bindViewActions();
+  syncSupportNavigation();
+  void loadSupportStatus();
+  if(state.view==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
   if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
   content.querySelectorAll('.ln-workspace-nav [aria-current="page"], .admin-center-nav-item.active').forEach(currentSection => {
     const nav = currentSection.parentElement;
@@ -3208,6 +3313,42 @@ function openMigrationWizardWindow() {
   dialog.showModal();
 }
 function bindViewActions() {
+  const supportForm=$('[data-support-ticket]', $('#content'));
+  const compose=$('[data-support-compose]', $('#content'));
+  const composer=$('#support-composer', $('#content'));
+  const setComposer=open=>{
+    if(!composer||!compose)return;
+    composer.hidden=!open;
+    compose.setAttribute('aria-expanded',String(open));
+    if(open)supportForm?.elements.subject.focus();
+    else compose.focus();
+  };
+  compose?.addEventListener('click',()=>setComposer(composer.hidden));
+  supportForm?.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const button=supportForm.querySelector('button[type=submit]');
+    const result=$('[data-support-result]', $('#content'));
+    button.disabled=true;result.textContent='Submitting…';
+    try {
+      const ticket=await request('/api/support/tickets',{method:'POST',body:JSON.stringify({
+        subject:supportForm.elements.subject.value,description:supportForm.elements.description.value,
+        severity:Number(supportForm.elements.severity.value),allowAi:supportForm.elements.allowAi.checked})});
+      if(!supportForm.isConnected)return;
+      supportForm.reset();result.textContent='Ticket created: '+ticket.id;
+      setComposer(false);
+      await refreshSupportTickets($('[data-support-tickets]', $('#content')),ticket.id);
+    }catch(error){if(result.isConnected)result.textContent=error.message;}
+    finally{button.disabled=false;}
+  });
+  $('[data-support-refresh]', $('#content'))?.addEventListener('click',()=>refreshSupportTickets($('[data-support-tickets]', $('#content'))));
+  $$('[data-support-guide]', $('#content')).forEach(button=>button.addEventListener('click',async()=>{
+    const target=$('[data-support-guide-content]', $('#content'));
+    target.hidden=false;target.textContent='Loading guide…';
+    try{const guide=await request('/api/support/guides/'+encodeURIComponent(button.dataset.supportGuide));target.textContent=guide.content;}
+    catch(error){target.textContent=error.message;}
+    target.scrollIntoView({block:'nearest'});
+  }));
+
   document.querySelectorAll('#content [data-open-migration-wizard]').forEach(button => button.addEventListener('click', openMigrationWizardWindow));
   document.querySelectorAll('#content [data-admin-section]').forEach(button => button.addEventListener('click', () => {
     const next = button.dataset.adminSection;
@@ -3256,7 +3397,9 @@ function bindViewActions() {
       form.reset();
       const activatedEdition = state.license.edition;
       state.software = null;
-      render('settings');
+      resetSupportStatus();
+      void loadSupportStatus(true);
+      if (form.isConnected) render(state.view);
       toast(`LightNAS ${activatedEdition} edition verified.`);
     } catch (problem) { error.textContent = problem.message; }
   });
@@ -4301,6 +4444,7 @@ $('#logout').addEventListener('click', async () => {
   const key = mobileFilesCacheKey();
   if (key) sessionStorage.removeItem(key);
   await request('/api/logout', { method: 'POST' });
+  resetSupportStatus();
   state.files = null;
   setLoginMethods([]);
   showAuth('login');

@@ -98,6 +98,24 @@ async function readBoundedLicenseResponse(response, signal) {
   }
 }
 
+function hasPaidSupport(payload) {
+  return Boolean(payload && payload.features?.support === true && payload.expiresAt &&
+    Date.parse(payload.expiresAt) > Date.now());
+}
+
+// Never send the signed receipt to the browser. The local server uses the
+// exact signed bytes as a bearer credential only for the configured manager.
+export async function supportAuthorization({instanceId}) {
+  try {
+    const receipt=JSON.parse(await readFile(receiptFile,'utf8'));
+    const payload=signedReceiptPayload(receipt,instanceId,await configuredPublicKey());
+    if (!hasPaidSupport(payload)) throw Error('support not entitled');
+    return receipt.payload+'.'+receipt.signature;
+  } catch {
+    throw Object.assign(Error('A valid support entitlement is required.'),{status:403});
+  }
+}
+
 export async function licenseStatus({ instanceId, version }) {
   const verificationKey = await configuredPublicKey();
   let payload = null;
@@ -110,12 +128,23 @@ export async function licenseStatus({ instanceId, version }) {
   }
   const edition = payload ? payload.edition : 'community';
   const paidProduction = Boolean(payload && ['pro', 'enterprise'].includes(edition));
+  const supportAvailable = hasPaidSupport(payload);
+  // Community receipts are a support add-on, never an Enterprise feature source.
+  const receiptFeatures = payload?.features;
+  const features = edition === 'community'
+    ? (supportAvailable ? {
+      support: true,
+      ...(receiptFeatures.priority_support === true ? { priority_support: true } : {}),
+      ...(receiptFeatures.premium_support === true ? { premium_support: true } : {})
+    } : {})
+    : (receiptFeatures && typeof receiptFeatures === 'object' && !Array.isArray(receiptFeatures) ? receiptFeatures : {});
   return {
     edition,
     verified: Boolean(payload),
     expiresAt: payload?.expiresAt || null,
-    features: payload && payload.features && typeof payload.features === 'object' ? payload.features : {},
+    features,
     serverConfigured: Boolean(licenseServer && verificationKey),
+    supportAvailable,
     instanceId,
     version,
     licenseName: 'LightNAS Development and Community Evaluation License',
