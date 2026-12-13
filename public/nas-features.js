@@ -3,6 +3,76 @@ const q=(selector,root=document)=>root.querySelector(selector);
 const e=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const size=value=>{const n=Number(value);if(!Number.isFinite(n))return e(value);return (n/1073741824).toFixed(2)+' GiB';};
 let inventory,loading,loadedAt=0,selectedTask='';
+const offsiteCheckMessages=new Map([
+ ['snapshot-verified','Offsite snapshot GUID matches now. No restore was run.'],
+ ['snapshot-mismatch','The offsite snapshot GUID differs. Do not use it for recovery.'],
+ ['profile-unavailable','Verify the saved SSH profile and pinned host key, then check again.'],
+ ['not-verified','No verified snapshot is recorded for this destination.'],
+ ['changed','The saved recovery point or profile changed during the check. Check again.'],
+ ['unavailable','Check the offsite appliance, SSH access, and whether the snapshot still exists.'],
+ ['busy','Another offsite check is already running. Try again when it finishes.'],
+]);
+function offsitePreviewMessage(result){
+ switch(result?.state){
+  case 'preview-only':
+   return result.restoreExecuted===false&&result.destination?.existing===false&&
+    result.destination?.mode==='new-unmounted-dataset'&&typeof result.source?.snapshot==='string'&&
+    typeof result.destination.name==='string'
+    ? 'Preview only: '+result.source.snapshot+' → '+result.destination.name+' (new and unmounted). No restore was run.'
+    : 'Could not verify the proposed restore.';
+  case 'remote-not-verified':
+   return result.remoteState==='snapshot-verified'?'The offsite snapshot could not be verified for this preview.':
+    (offsiteCheckMessages.get(result.remoteState)||'The offsite snapshot could not be verified for this preview.');
+  case 'not-configured': return 'No recovery parent is configured on the appliance.';
+  case 'not-verified': return offsiteCheckMessages.get('not-verified');
+  case 'destination-exists': return 'That destination already exists. Choose a new name.';
+  case 'overlap': return 'The proposed destination overlaps a replication source or target.';
+  case 'changed': return 'The configuration or destination changed during the check. Preview again.';
+  case 'local-unavailable': return 'Check that the configured recovery parent is available as a local ZFS filesystem.';
+  default: return 'Could not verify the proposed restore.';
+ }
+}
+function addOffsiteRecoveryControls(dialog,task,previewEnabled){
+ const evidence=document.createElement('p');
+ const verified=task.recovery?.state==='verified-at-backup';
+ evidence.textContent=verified?'Offsite snapshot GUID matched when the backup ran. Current availability and restore have not been tested.':
+  'No verified offsite snapshot is recorded for this destination.';
+ evidence.setAttribute('role','status');
+ dialog.append(evidence);
+ if(!verified)return;
+ const check=document.createElement('button');
+ const preview=previewEnabled?document.createElement('button'):null;
+ let pending=false;
+ const run=async work=>{
+  if(pending)return;
+  pending=true;check.disabled=true;if(preview)preview.disabled=true;
+  try{await work();}
+  catch{evidence.textContent='Could not complete the offsite check. No restore was run.';}
+  finally{pending=false;check.disabled=false;if(preview)preview.disabled=false;}
+ };
+ check.className='secondary';check.type='button';check.textContent='Recheck offsite snapshot';
+ check.onclick=()=>run(async()=>{
+  evidence.textContent='Checking the recorded snapshot using the pinned SSH connection…';
+  const result=await api('/protection/offsite-check',{id:task.id});
+  evidence.textContent=offsiteCheckMessages.get(result?.state)||'The current snapshot could not be verified.';
+ });
+ dialog.append(check);
+ if(!preview)return;
+ preview.className='secondary';preview.type='button';preview.textContent='Preview offsite restore';
+ preview.onclick=()=>run(async()=>{
+  const selection=await fieldsForm('Preview offsite restore',[{...text('name','New recovery dataset name'),
+   pattern:'[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}',maxLength:64}],{},
+   {description:'LightNAS checks the saved snapshot and a new, unmounted destination. This does not restore anything.',submitLabel:'Check proposed destination'});
+  if(!selection)return;
+  if(typeof selection.name!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(selection.name)){
+   evidence.textContent='Enter one new dataset name, without slashes or spaces.';return;
+  }
+  evidence.textContent='Checking the offsite snapshot and proposed local dataset…';
+  const result=await api('/protection/offsite-restore-preview',{id:task.id,name:selection.name});
+  evidence.textContent=offsitePreviewMessage(result);
+ });
+ dialog.append(preview);
+}
 async function api(path,body){const response=await fetch('/api/storage/agent'+path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-LightNAS-Request':'1'},...(body===undefined?{}:{body:JSON.stringify(body)})});const data=await response.json();if(!response.ok)throw Error(data.error||'Host operation unavailable');return data;}
 async function load(force=false){if(!force&&inventory&&Date.now()-loadedAt<20000)return inventory;if(loading)return loading;loading=api('/features').then(data=>{inventory=data;loadedAt=Date.now();return data;}).finally(()=>{loading=null;});return loading;}
 const button=(label,action,name='')=>`<button class="secondary" type="button" data-nf-action="${e(action)}" data-nf-name="${e(name)}">${e(label)}</button>`;
@@ -130,62 +200,7 @@ async function action(kind,name){
  }else if(kind==='task-add'||kind==='task-edit'){
   const task=data.protection.tasks.find(t=>t.id===name);input=await fieldsForm('Protection task',[text('id','Task name'),{name:'kind',label:'Task kind',options:['snapshot','rsync','cloud','replication']},text('source','Source dataset or absolute data path'),text('target','Target directory, remote:path or ZFS parent',false),{name:'profile',label:'SSH profile (replication only)',options:[['','None'],...data.protection.replicationProfiles.map(p=>[p.name,p.name])]},number('retention','Snapshots to retain',7),{name:'mode',label:'Copy mode (rsync/cloud only)',options:[['copy','Copy; preserve unrelated files'],['mirror','Mirror; delete destination-only files']]},{name:'direction',label:'Cloud direction',options:[['push','Upload to cloud'],['pull','Download from cloud']]},{name:'frequency',label:'Schedule (UTC)',options:['on-demand','hourly','daily','weekly']},text('time','UTC time HH:MM',false),{name:'weekday',label:'Weekday',options:[['0','Sunday'],['1','Monday'],['2','Tuesday'],['3','Wednesday'],['4','Thursday'],['5','Friday'],['6','Saturday']]},{name:'enabled',label:'Status',options:[['true','Enabled'],['false','Disabled']]}],task?{...task,...task.schedule,enabled:String(task.enabled)}:{time:'04:00'});if(!input)return;input={...input,type:'protection.task.save',enabled:input.enabled==='true',schedule:{frequency:input.frequency,time:input.time,weekday:Number(input.weekday)}};delete input.frequency;delete input.time;delete input.weekday;
  }else if(kind==='legacy-backups'){const response=await fetch('/api/backups/jobs');const saved=await response.json();if(!response.ok)throw Error(saved.error||'Saved definitions unavailable');const dialog=document.createElement('dialog');dialog.className='lightnas-dialog';const p=document.createElement('p');p.textContent='These saved legacy definitions are preserved. They do not execute backups; configure an approved protection task to run them.';const details=document.createElement('pre');details.textContent=JSON.stringify(saved.jobs||[],null,2);const close=document.createElement('button');close.className='secondary';close.textContent='Close';close.onclick=()=>{dialog.close();dialog.remove();};dialog.append(p,details,close);openDialog(dialog);return;
- }else if(kind==='task-detail'){const task=data.protection.tasks.find(t=>t.id===name);const dialog=document.createElement('dialog');dialog.className='lightnas-dialog';if(task?.kind==='replication'){
- const evidence=document.createElement('p');
- evidence.textContent=task.recovery?.state==='verified-at-backup'
-   ? 'Offsite snapshot GUID matched when the backup ran. Current availability and restore have not been tested.'
-   : 'No verified offsite snapshot is recorded for this destination.';
- dialog.append(evidence);
- if(task.recovery?.state==='verified-at-backup'){
-  evidence.setAttribute('role','status');
-  const check=document.createElement('button');
-  check.className='secondary';check.type='button';check.textContent='Recheck offsite snapshot';
-  check.onclick=async()=>{
-   check.disabled=true;evidence.textContent='Checking the recorded snapshot using the pinned SSH connection…';
-   try{
-    const result=await api('/protection/offsite-check',{id:task.id});
-    const messages={
-     'snapshot-verified':'Offsite snapshot GUID matches now. No restore was run.',
-     'snapshot-mismatch':'The offsite snapshot GUID differs. Do not use it for recovery.',
-     'profile-unavailable':'The pinned SSH profile could not be verified.',
-     'not-verified':'No verified snapshot is recorded for this destination.',
-     changed:'The saved recovery point or profile changed during the check. Check again.',
-     unavailable:'The current snapshot could not be verified. No restore was run.',
-     busy:'Another offsite check is already running.',
-    };
-    evidence.textContent=messages[result.state]||'The current snapshot could not be verified.';
-   }catch{evidence.textContent='Could not complete the offsite snapshot check.';}
-   finally{check.disabled=false;}
-  };
-  dialog.append(check);
-  if(data.protection.offsiteRestorePreviewEnabled){
-   const preview=document.createElement('button');preview.className='secondary';preview.type='button';preview.textContent='Preview offsite restore';
-   preview.onclick=async()=>{
-    if(preview.disabled)return;
-    preview.disabled=true;
-    try{
-     const selection=await fieldsForm('Preview offsite restore',[text('name','New recovery dataset name')],{},
-      {description:'LightNAS checks the saved snapshot and a new, unmounted destination. This does not restore anything.',submitLabel:'Check proposed destination'});
-     if(!selection)return;
-     const result=await api('/protection/offsite-restore-preview',{id:task.id,name:selection.name});
-     const states={
-      'not-configured':'No recovery parent is configured on the appliance.',
-      'remote-not-verified':'The offsite snapshot could not be verified for this preview.',
-      'destination-exists':'That destination already exists. Choose a new name.',
-      overlap:'The proposed destination overlaps a replication source or target.',
-      changed:'The configuration or destination changed during the check. Preview again.',
-      'local-unavailable':'The local recovery parent could not be verified.',
-     };
-     evidence.textContent=result.state==='preview-only'
-       ? 'Preview only: '+result.source.snapshot+' → '+result.destination.name+' (new and unmounted). No restore was run.'
-       : (states[result.state]||'Could not verify the proposed restore.');
-    }catch(error){evidence.textContent=error.message||'Could not verify the proposed restore.';}
-    finally{preview.disabled=false;}
-   };
-   dialog.append(preview);
-  }
- }
- }const details=document.createElement('pre');details.textContent=JSON.stringify(task,null,2);const close=document.createElement('button');close.className='secondary';close.textContent='Close';close.onclick=()=>{dialog.close();dialog.remove();};dialog.append(details,close);openDialog(dialog);return;
+ }else if(kind==='task-detail'){const task=data.protection.tasks.find(t=>t.id===name);const dialog=document.createElement('dialog');dialog.className='lightnas-dialog';if(task?.kind==='replication')addOffsiteRecoveryControls(dialog,task,data.protection.offsiteRestorePreviewEnabled);const details=document.createElement('pre');details.textContent=JSON.stringify(task,null,2);const close=document.createElement('button');close.className='secondary';close.textContent='Close';close.onclick=()=>{dialog.close();dialog.remove();};dialog.append(details,close);openDialog(dialog);return;
  }else if(kind==='task-run'||kind==='task-delete'){input={type:kind==='task-run'?'protection.run':'protection.task.delete',id:name};
  }else if(kind==='cloud-remote'){
   input=await fieldsForm('Cloud backup connection',[text('name','Connection name'),{name:'provider',label:'Provider',options:[['s3','S3-compatible storage'],['drive','Google Drive'],['googlephotos','Google Photos'],['dropbox','Dropbox'],['azureblob','Azure Blob'],['b2','Backblaze B2'],['tardigrade','Storj']]},{name:'credentials',label:'Provider credentials JSON',area:true,required:true,help:'S3: provider/access_key_id/secret_access_key/region/endpoint; Drive/Dropbox: token; Google Photos: token/client_id/client_secret (Google API limits apply); Azure: account/key; B2: account/key; Storj: access_grant. Credentials stay on the host.'}]);if(!input)return;input={type:'cloud.remote.save',name:input.name,provider:input.provider,private:{credentials:JSON.parse(input.credentials)}};

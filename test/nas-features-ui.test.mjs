@@ -14,3 +14,39 @@ test('enhancement runs again after existing app replaces its content without add
  const context={document:{addEventListener:()=>{},querySelector:selector=>selector==='#content'?content:null},window:{LightNASOverview:{appliance:{role:'administrator'}}},location:{hash:'#pools'},fetch:async()=>({ok:true,json:async()=>data}),setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
  await vm.runInContext('enhance()',context);assert.match(host.innerHTML,/tank\/docs/);const old=host;host={dataset:{},innerHTML:''};await vm.runInContext('enhance()',context);assert.match(host.innerHTML,/tank\/docs/);assert.notEqual(host,old);
 });
+
+test('offsite recovery actions serialize status updates and explain the actual blocker',async()=>{
+ const children=[], requests=[];
+ const context={document:{addEventListener(){},createElement:()=>({setAttribute(){}})},
+  window:{},setTimeout,dialog:{append:node=>children.push(node)},
+  task:{id:'offsite',recovery:{state:'verified-at-backup'}},
+  request:(...args)=>{requests.push(args);return new Promise(resolve=>{context.resolve=resolve;});},
+  choose:async()=>({name:'test-copy'})};
+ vm.createContext(context);vm.runInContext(await script(),context);
+ vm.runInContext('api=request; fieldsForm=choose; addOffsiteRecoveryControls(dialog,task,true)',context);
+ const [status,check,preview]=children;
+ const checking=check.onclick();
+ assert.equal(check.disabled,true);assert.equal(preview.disabled,true);
+ await preview.onclick();
+ assert.equal(requests.length,1);
+ context.resolve({state:'snapshot-verified'}); await checking;
+ assert.match(status.textContent,/GUID matches now/);
+ assert.equal(preview.disabled,false);
+ const previewing=preview.onclick();
+ await new Promise(setImmediate);
+ assert.equal(requests.length,2);
+ assert.match(status.textContent,/proposed local dataset/);
+ context.resolve({state:'remote-not-verified',remoteState:'snapshot-mismatch'});await previewing;
+ assert.match(status.textContent,/GUID differs/);
+ assert.doesNotMatch(status.textContent,/Preview only/);
+ vm.runInContext("fieldsForm=async()=>({name:'../bad'})",context);await preview.onclick();
+ assert.equal(requests.length,2);
+ assert.match(status.textContent,/without slashes/);
+ assert.equal(check.disabled,false);
+ const malformed=vm.runInContext("offsitePreviewMessage({state:'preview-only',restoreExecuted:true})",context);
+ assert.doesNotMatch(malformed,/Preview only/);
+ vm.runInContext("api=async()=>{throw Error('private host details')}",context);
+ await check.onclick();
+ assert.match(status.textContent,/No restore was run/);
+ assert.doesNotMatch(status.textContent,/private host details/);
+});
