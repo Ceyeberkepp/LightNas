@@ -30,6 +30,26 @@ operator must control the root and its mount layout; same-device bind mounts
 are not detected. The result reflects the bytes observed during verification
 only, not a guarantee against a later change.
 
-The verifier is not wired to the appliance UI or a public endpoint. Next:
-stage a sealed copy and publish an independent receipt, then test recovery.
-This check is read-only and does not enforce one-time intake of a bundle.
+## Sealing a verified copy
+
+Create a separate private store (mode 0700, owned by the service user).
+Do not place it inside a share, expose it to producers, or mount it back
+under the intake root. The trusted administrator controls both roots,
+their ancestors, and all mount aliases. Use a local filesystem supporting
+durable directory sync and atomic hard links.
+
+The sealer copies bounded files into private staging, rechecks the copy
+against the original proof, and syncs the files and directories. It then
+publishes a receipt at `STORE/SOURCE_ID.BUNDLE_UUID.json` using a no-replace
+link. Only receipt-indexed backups are committed. A retry or concurrent
+submission of the same ID cannot replace an existing receipt or committed
+copy. The receipt includes the proof and the private object directory
+name. Do not use that name as an untrusted download or restore path.
+Interrupted processes can leave unindexed objects; automatic cleanup is
+not implemented. A published receipt whose final sync failed is reported
+as unconfirmed, and the sealer retains the data.
+
+The verifier and sealer are not wired to the appliance UI or a public
+endpoint. A sealed copy is protected from this intake operation overwriting
+it, not immutable against administrators. Next: verified recovery
+rehearsal; no restore is claimed by the receipt.

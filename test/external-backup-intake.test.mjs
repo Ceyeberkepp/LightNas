@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { link, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createExternalBackupIntake } from '../src/external-backup-intake.mjs';
+import { createExternalBackupIntake, createExternalBackupSealer } from '../src/external-backup-intake.mjs';
 
 const sourceId = 'external-system';
 const bundleId = '93cc1918-6748-44a7-8326-caf73da2bdb8';
@@ -111,4 +111,74 @@ test('a valid producer signature does not excuse altered manifest bytes', async 
   const receipt = await saveManifest();
   await saveManifest({ artifacts: [{ ...entry, size: entry.size + 1 }] });
   await assert.rejects(verify(receipt), /did not pass verification/);
+});
+
+const privateStore = async t => {
+  const storeRoot = await mkdtemp(join(tmpdir(), 'lightnas-sealed-'));
+  t.after(() => rm(storeRoot, { recursive: true, force: true }));
+  return storeRoot;
+};
+
+test('publishes exactly one verified stored copy during concurrent intake', async t => {
+  const { root, dir, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const seal = createExternalBackupSealer({ root, sourceId, producerPublicKey, storeRoot });
+  const proof = await saveManifest();
+  const outcomes = await Promise.allSettled([seal(proof), seal(proof)]);
+  const good = outcomes.filter(result => result.status === 'fulfilled');
+  assert.equal(good.length, 1);
+  assert.match(outcomes.find(result => result.status === 'rejected').reason.message, /already sealed/);
+  const receipt = good[0].value;
+  assert.equal(receipt.state, 'sealed-and-verified');
+  assert.equal(receipt.restoreTested, false);
+  const index = `${sourceId}.${bundleId}.json`;
+  assert.deepEqual((await readdir(storeRoot)).sort(), [receipt.object, index].sort());
+  const contents = await readFile(join(storeRoot, index), 'utf8');
+  assert.deepEqual(JSON.parse(contents), receipt);
+  await writeFile(join(dir, entry.name), 'changed after intake');
+  assert.deepEqual(await readFile(join(storeRoot, receipt.object, sourceId, bundleId, entry.name)), archive);
+  assert.equal(await readFile(join(storeRoot, index), 'utf8'), contents);
+});
+
+test('fails closed on corrupt contents and never replaces a preexisting receipt', async t => {
+  const { root, dir, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const seal = createExternalBackupSealer({ root, sourceId, producerPublicKey, storeRoot });
+  const proof = await saveManifest();
+  const index = `${sourceId}.${bundleId}.json`;
+  await writeFile(join(dir, entry.name), Buffer.alloc(archive.length, 1));
+  await assert.rejects(seal(proof), /did not pass verification/);
+  assert.deepEqual(await readdir(storeRoot), []);
+  await writeFile(join(dir, entry.name), archive);
+  await writeFile(join(storeRoot, index), 'keep this');
+  await assert.rejects(seal(proof), /already sealed/);
+  assert.deepEqual(await readdir(storeRoot), [index]);
+  assert.equal(await readFile(join(storeRoot, index), 'utf8'), 'keep this');
+});
+
+test('rejects writable-to-others and overlapping stores', async t => {
+  const { root, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const proof = await saveManifest();
+  const config = { root, sourceId, producerPublicKey };
+  await assert.rejects(createExternalBackupSealer({ ...config, storeRoot: root })(proof), /separate private/);
+  await chmod(storeRoot, 0o770);
+  await assert.rejects(createExternalBackupSealer({ ...config, storeRoot })(proof), /separate private/);
+  assert.deepEqual(await readdir(storeRoot), []);
+});
+
+test('copies a backup spanning multiple read chunks and an empty artifact exactly', async t => {
+  const { root, dir, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const zero = { name: 'empty.txt', size: 0, sha256: hash(Buffer.alloc(0)) };
+  const payload = Buffer.alloc(600 * 1024);
+  for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
+  await writeFile(join(dir, entry.name), payload);
+  await writeFile(join(dir, zero.name), '');
+  const proof = await saveManifest({ artifacts: [{ ...entry, size: payload.length, sha256: hash(payload) }, zero] });
+  const result = await createExternalBackupSealer({ root, sourceId, producerPublicKey, storeRoot })(proof);
+  const stored = join(storeRoot, result.object, sourceId, bundleId);
+  assert.deepEqual(await readFile(join(stored, entry.name)), payload);
+  assert.equal((await readFile(join(stored, zero.name))).length, 0);
+  assert.equal(result.totalBytes, payload.length);
 });

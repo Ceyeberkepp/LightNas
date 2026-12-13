@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, opendir } from 'node:fs/promises';
-import { isAbsolute, join, normalize } from 'node:path';
+import { link, lstat, mkdir, mkdtemp, open, opendir, realpath, rm } from 'node:fs/promises';
+import { basename, isAbsolute, join, normalize } from 'node:path';
 
 const MANIFEST = 'manifest.json';
 const MAX_MANIFEST = 64 * 1024;
@@ -43,10 +43,10 @@ function parseManifest(bytes, sourceId, bundleId) {
   return { artifacts, totalBytes };
 }
 
-async function checkedFile(dir, name, device, limit, { expectedSize, collect = false } = {}) {
+async function checkedFile(dir, name, device, limit, { expectedSize, collect = false, copyPath } = {}) {
   const path = at(dir, name);
   const pinned = await open(path, LINUX_O_PATH | constants.O_NOFOLLOW);
-  let file;
+  let file, copy;
   try {
     const initial = await pinned.stat(big);
     if (!initial.isFile() || initial.dev !== device || initial.nlink !== 1n ||
@@ -54,6 +54,7 @@ async function checkedFile(dir, name, device, limit, { expectedSize, collect = f
         (expectedSize !== undefined && initial.size !== BigInt(expectedSize))) throw invalid();
     file = await open(at(pinned), constants.O_RDONLY | constants.O_NONBLOCK);
     if (!sameFile(initial, await file.stat(big))) throw invalid();
+    if (copyPath) copy = await open(copyPath, 'wx', 0o600);
     const size = Number(initial.size);
     const bytes = collect ? Buffer.alloc(size) : undefined;
     const buffer = Buffer.alloc(Math.min(256 * 1024, size + 1));
@@ -64,19 +65,25 @@ async function checkedFile(dir, name, device, limit, { expectedSize, collect = f
       if (!bytesRead) throw invalid();
       const part = buffer.subarray(0, bytesRead);
       hash.update(part);
+      if (copy) await copy.writeFile(part);
       if (bytes) bytes.set(part, offset);
       offset += bytesRead;
     }
     if ((await file.read(buffer, 0, 1, size)).bytesRead !== 0 ||
         !sameFile(initial, await file.stat(big)) || !sameFile(initial, await lstat(path, big))) throw invalid();
+    if (copy) await copy.sync();
     return { bytes, hash: hash.digest('hex'), initial, path };
   } finally {
-    try { if (file) await file.close(); } finally { await pinned.close(); }
+    await Promise.allSettled([copy, file, pinned].filter(Boolean).map(handle => handle.close()));
   }
 }
 
 // The producer key comes from trusted appliance configuration, never a bundle.
-export function createExternalBackupIntake({ root, sourceId, producerPublicKey }) {
+export function createExternalBackupIntake(config) {
+  return createVerifier(config);
+}
+
+function createVerifier({ root, sourceId, producerPublicKey }, copyDirectory) {
   if (process.platform !== 'linux' || typeof root !== 'string' || !isAbsolute(root) || root === '/' ||
       normalize(root) !== root || root.endsWith('/') || !valid(SOURCE, sourceId)) {
     throw new TypeError('An operator-configured Linux intake root and source are required.');
@@ -109,7 +116,7 @@ export function createExternalBackupIntake({ root, sourceId, producerPublicKey }
       const bundle = await open(at(source, bundleId), DIR);handles.push(bundle);
       const initial = await bundle.stat(big);
       if (initial.dev !== device) throw invalid();
-      const manifest = await checkedFile(bundle, MANIFEST, device, MAX_MANIFEST, { collect: true });
+      const manifest = await checkedFile(bundle, MANIFEST, device, MAX_MANIFEST, { collect: true, copyPath: copyDirectory && join(copyDirectory, MANIFEST) });
       if (manifest.hash !== manifestSha256) throw invalid();
       const { artifacts, totalBytes } = parseManifest(manifest.bytes, sourceId, bundleId);
       const expectedEntries = new Set([MANIFEST, ...artifacts.map(entry => entry.name)]);
@@ -119,7 +126,8 @@ export function createExternalBackupIntake({ root, sourceId, producerPublicKey }
       if (expectedEntries.size) throw invalid();
       const checked = [manifest];
       for (const artifact of artifacts) {
-        const verified = await checkedFile(bundle, artifact.name, device, MAX_ARTIFACT, { expectedSize: artifact.size });
+        const verified = await checkedFile(bundle, artifact.name, device, MAX_ARTIFACT, { expectedSize: artifact.size,
+          copyPath: copyDirectory && join(copyDirectory, artifact.name) });
         if (verified.hash !== artifact.sha256) throw invalid();
         checked.push(verified);
       }
@@ -131,6 +139,66 @@ export function createExternalBackupIntake({ root, sourceId, producerPublicKey }
       throw invalid();
     } finally {
       await Promise.allSettled(handles.reverse().map(handle => handle.close()));
+    }
+  };
+}
+
+async function syncDirectory(path) {
+  const fd = await open(path, DIR);
+  try { await fd.sync(); } finally { await fd.close(); }
+}
+
+// The storage administrator controls both roots, their ancestors and mount layout.
+// Never expose the private store to producers or modify it outside the service.
+export function createExternalBackupSealer({ storeRoot, ...config }) {
+  createVerifier(config); // Validate source and key before touching storage.
+  if (typeof storeRoot !== 'string' || !isAbsolute(storeRoot) || normalize(storeRoot) !== storeRoot || storeRoot === '/') {
+    throw new TypeError('A separate operator-controlled backup store is required.');
+  }
+  return async function sealIncomingBundle(input) {
+    if (!exact(input, ['version', 'sourceId', 'bundleId', 'manifestSha256', 'signature'])) throw invalid();
+    const proof = { ...input };
+    if (!valid(UUID, proof.bundleId)) throw invalid();
+    const [incoming, store] = await Promise.all([realpath(config.root), realpath(storeRoot)]);
+    const storeStat = await lstat(storeRoot);
+    if (!storeStat.isDirectory() || storeStat.uid !== process.getuid() || (storeStat.mode & 0o077) !== 0 ||
+        store === incoming || store.startsWith(incoming + '/') || incoming.startsWith(store + '/')) {
+      throw new Error('A separate private backup store owned by the service is required.');
+    }
+    const stage = await mkdtemp(join(store, '.bundle-'));
+    const receiptPath = join(store, `${config.sourceId}.${proof.bundleId}.json`);
+    let published = false;
+    try {
+      const source = join(stage, config.sourceId);
+      const bundle = join(source, proof.bundleId);
+      await mkdir(source, { mode: 0o700 });
+      await mkdir(bundle, { mode: 0o700 });
+      const expected = await createVerifier(config, bundle)(proof);
+      const actual = await createVerifier({ ...config, root: stage })(proof);
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) throw invalid();
+      const receipt = { version: 1, ...actual, state: 'sealed-and-verified', object: basename(stage), proof };
+      const stagingReceipt = join(stage, 'receipt.json');
+      const receiptFile = await open(stagingReceipt, 'wx', 0o600);
+      try {
+        await receiptFile.writeFile(JSON.stringify(receipt) + '\n');
+        await receiptFile.sync();
+      } finally { await receiptFile.close(); }
+      await syncDirectory(bundle);
+      await syncDirectory(source);
+      await syncDirectory(stage);
+      // Persist the data first. The atomic, no-replace index link makes it visible.
+      await syncDirectory(store);
+      try { await link(stagingReceipt, receiptPath); }
+      catch (error) {
+        if (error.code === 'EEXIST') throw new Error('This backup bundle is already sealed.');
+        throw error;
+      }
+      published = true;
+      try { await syncDirectory(store); }
+      catch { throw new Error('The backup receipt was published, but its durability could not be confirmed.'); }
+      return receipt;
+    } finally {
+      if (!published) await rm(stage, { recursive: true, force: true });
     }
   };
 }
