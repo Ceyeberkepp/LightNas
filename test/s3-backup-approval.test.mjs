@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHostS3BackupApproval, createS3BackupApproval } from '../src/s3-backup-approval.mjs';
+import { createS3BackupCatalog } from '../src/s3-backup-catalog.mjs';
+
+test('approval is session-bound, expiring, exact and consumed before concurrent submits', async () => {
+  let clock = Date.parse('2026-12-13T02:00:00Z'), runs = 0, finish;
+  const source = { preview: async path => ({ path, size: 5, revision: 'fixture' }),
+    backupReviewed: (_job, review) => { runs++; assert.equal(review.path, 'scope/approved'); return new Promise(resolve => { finish = resolve; }); } };
+  const approvals = createS3BackupApproval({ source, job: {}, destination: { bucket: 'fixture' }, now: () => clock });
+  const owner = {}, other = {};
+  const preview = await approvals.preview(owner, { path: 'scope/approved' });
+  const input = { approvalId: preview.body.approvalId, confirmed: true };
+  assert.equal((await approvals.execute(other, input)).status, 409);
+  assert.equal((await approvals.execute(owner, { ...input, path: 'scope/different' })).status, 400);
+  assert.equal((await approvals.execute(owner, { ...input, confirmed: false })).status, 400);
+  assert.equal(runs, 0);
+  const started = approvals.execute(owner, input);
+  assert.equal((await approvals.execute(owner, input)).status, 409);
+  finish({ id: 'fixture-point', createdAt: '2026-12-13T02:00:00.000Z' });
+  assert.equal((await started).status, 201);
+  assert.equal(runs, 1);
+  const later = await approvals.preview(owner, { path: 'scope/approved' });
+  clock += 120_000;
+  assert.equal((await approvals.execute(owner, { approvalId: later.body.approvalId, confirmed: true })).status, 409);
+});
+
+test('opt-in is required and overlapping host roots are rejected', () => {
+  assert.equal(createHostS3BackupApproval({ env: {} }), null);
+  assert.equal(createHostS3BackupApproval({ env: {
+    LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS: '1', LIGHTNAS_S3_BACKUP_SOURCE_ROOT: '/tmp/fixture',
+    LIGHTNAS_S3_BACKUP_CATALOG_ROOT: '/tmp/fixture/catalog',
+  } }), null);
+});
+
+test('real LightNAS routes publish exactly the approved file to the host destination with no request override', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'lightnas-s3-approval-'));
+  const source = join(root, 'source'), catalog = join(root, 'catalog');
+  await mkdir(source); await mkdir(catalog, { mode: 0o700 });
+  await writeFile(join(source, 'sample.txt'), 'test backup');
+  process.env.NAS_DATA_FILE = join(root, 'state.json');
+  const s3Calls = [], objects = new Map();
+  const env = {
+    LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS: '1',
+    LIGHTNAS_S3_BACKUP_SOURCE_ROOT: source, LIGHTNAS_S3_BACKUP_CATALOG_ROOT: catalog,
+    LIGHTNAS_S3_BACKUP_ENDPOINT: 'https://s3.fixture.invalid:9443', LIGHTNAS_S3_BACKUP_REGION: 'local',
+    LIGHTNAS_S3_BACKUP_BUCKET: 'test-fixture', LIGHTNAS_S3_BACKUP_PREFIX: 'test/approved',
+    LIGHTNAS_S3_BACKUP_ACCESS_KEY_ID: 'test-id', LIGHTNAS_S3_BACKUP_SECRET_ACCESS_KEY: 'not-a-real-key',
+  };
+  const { createServer } = await import('../src/server.mjs');
+  const server = createServer({ s3Backup: { env, fetchImpl: async (url, options) => {
+    assert.ok(url.startsWith('https://s3.fixture.invalid:9443/test-fixture/test/approved/objects/sha256/'));
+    s3Calls.push(options.method);
+    if (options.method === 'PUT') {
+      if (objects.has(url)) return new Response(null, { status: 412 });
+      objects.set(url, Buffer.from(options.body));
+      return new Response(null);
+    }
+    return objects.has(url) ? new Response(objects.get(url)) : new Response(null, { status: 404 });
+  } } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+    delete process.env.NAS_DATA_FILE;
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const post = (url, input, cookie, origin) => fetch(base + url, { method: 'POST', body: JSON.stringify(input),
+    headers: { 'Content-Type': 'application/json', 'X-LightNAS-Request': '1', ...(cookie && { Cookie: cookie }), ...(origin && { Origin: origin }) } });
+  const preview = '/api/backups/s3/preview', run = '/api/backups/s3/run';
+  const password = ['Fixture', 'Local', '4321'].join('');
+  const setup = await post('/api/setup', { deviceName: 'test-nas', username: 'owner', password, timezone: 'UTC' });
+  const owner = setup.headers.get('set-cookie').split(';')[0];
+  const alternate = (await post('/api/login', { username: 'owner', password })).headers.get('set-cookie').split(';')[0];
+  assert.equal((await post('/api/users', { username: 'reader', password }, owner)).status, 201);
+  const reader = (await post('/api/login', { username: 'reader', password })).headers.get('set-cookie').split(';')[0];
+  assert.equal((await post(preview, { path: 'sample.txt' })).status, 401);
+  assert.equal((await post(preview, { path: 'sample.txt' }, reader)).status, 403);
+  assert.equal((await post(preview, { path: 'sample.txt' }, owner, 'https://elsewhere.invalid')).status, 403);
+  assert.equal((await post(preview, { path: 'sample.txt', endpoint: 'https://elsewhere.invalid' }, owner)).status, 400);
+  const shown = await post(preview, { path: 'sample.txt' }, owner);
+  assert.equal(shown.status, 200);
+  const shownText = await shown.text();
+  assert.doesNotMatch(shownText, /not-a-real-key|test-id|lightnas-s3-approval|revision/);
+  const selected = JSON.parse(shownText);
+  assert.deepEqual(selected.destination, { endpoint: 'https://s3.fixture.invalid:9443', bucket: 'test-fixture', prefix: 'test/approved', region: 'local' });
+  const approval = { approvalId: selected.approvalId, confirmed: true };
+  assert.equal((await post(run, approval, alternate)).status, 409);
+  assert.equal((await post(run, { ...approval, accessKeyId: 'do-not-use' }, owner)).status, 400);
+  assert.deepEqual(s3Calls, []);
+  const completed = await post(run, approval, owner);
+  assert.equal(completed.status, 201);
+  const { recoveryPointId } = await completed.json();
+  assert.equal((await createS3BackupCatalog(catalog).list())[0].id, recoveryPointId);
+  assert.deepEqual(s3Calls, ['PUT', 'GET', 'PUT', 'GET']);
+  assert.equal((await post(run, approval, owner)).status, 409);
+  const stale = await (await post(preview, { path: 'sample.txt' }, owner)).json();
+  await writeFile(join(source, 'sample.txt'), 'changed after review');
+  assert.equal((await post(run, { approvalId: stale.approvalId, confirmed: true }, owner)).status, 422);
+  assert.equal(s3Calls.length, 4);
+  assert.equal((await createS3BackupCatalog(catalog).list()).length, 1);
+});

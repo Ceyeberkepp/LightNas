@@ -95,3 +95,16 @@ that changed or was replaced after the preview. Choose and protect the
 source mount layout on the host; same-device bind mounts are not detected
 by this check. A source revision is not an authorization token, and this
 path is not exposed to browser requests yet.
+
+## Opt-in single-file preview and approval API
+
+The file job API is disabled unless the host sets
+`LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS=1` together with the S3 destination and
+credentials above, an approved `LIGHTNAS_S3_BACKUP_SOURCE_ROOT`, and a separate
+private `LIGHTNAS_S3_BACKUP_CATALOG_ROOT`. The latter two cannot overlap.
+The admin-only preview accepts a relative logical file path and shows the exact
+destination. Execution requires affirmative, single-use confirmation in the
+same authenticated browser session, within two minutes. If the source changes
+after preview, the job fails without sending file data. The API is tested
+locally with a simulated S3 endpoint. The Backups tab still exposes only the
+read-only connection check; there is no scheduled job or restore-in-place UI.
