@@ -290,3 +290,23 @@ dialog.ln-management-editor .form-error:not(:empty) {margin-top:12px;overflow-wr
 .share-addresses .ln-share-connect {display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;}
 .ln-share-connect > span {min-width:106px;color:var(--muted);font-size:12px;}
 .ln-share-connect code {max-width:100%;overflow-wrap:anywhere;white-space:normal;user-select:all;}
+
+/* Home-only workload evidence widget. */
+#content[data-current-view="home"] .ln-compliance-dashboard-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start;}
+#content[data-current-view="home"] .ln-compliance-workload {display:grid;justify-items:center;gap:6px;min-width:0;padding:12px;border:1px solid var(--line);border-radius:var(--radius);}
+#content[data-current-view="home"] .ln-compliance-workload h3 {margin:0;text-align:center;overflow-wrap:anywhere;}
+#content[data-current-view="home"] .ln-compliance-counts {display:flex;gap:14px;font-weight:700;}
+#content[data-current-view="home"] .ln-compliance-ring {position:relative;width:min(112px,100%);aspect-ratio:1;display:grid;place-items:center;text-align:center;}
+#content[data-current-view="home"] .ln-compliance-ring svg {position:absolute;inset:0;width:100%;height:100%;fill:none;stroke-width:8px;}
+#content[data-current-view="home"] .ln-compliance-ring > div {z-index:1;}
+#content[data-current-view="home"] .ln-compliance-ring b {font-size:22px;}
+#content[data-current-view="home"] .ln-compliance-vm {color:#047857;color:light-dark(#047857,#34d399);stroke:currentColor;}
+#content[data-current-view="home"] .ln-compliance-ct {color:var(--accent-blue,#6989f4);stroke:currentColor;}
+#content[data-current-view="home"] .ln-compliance-ring-empty {stroke:var(--line-strong);}
+#content[data-current-view="home"] .ln-compliance-key {display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:10px;font-size:12px;}
+#content[data-current-view="home"] .ln-compliance-key > span {display:inline-flex;align-items:center;gap:5px;}
+#content[data-current-view="home"] .ln-compliance-key i {display:inline-block;width:9px;height:9px;border-radius:2px;background:currentColor;}
+@media (max-width:430px) {
+  #content[data-current-view="home"] .ln-compliance-dashboard-grid {gap:6px;}
+  #content[data-current-view="home"] .ln-compliance-workload {padding:6px;}
+}
