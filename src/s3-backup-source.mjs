@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, unlink } from 'node:fs/promises';
+import { lstat, open, statfs, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assertPrivateBackupRoot, withPrivateBackupDirectory } from './s3-backup-local-state.mjs';
 import { s3BackupPathComponents, S3_MANIFEST_FILE_LIMIT, S3_STAGED_FILE_LIMIT } from './s3-backup-manifest.mjs';
@@ -16,6 +16,21 @@ const fingerprint = (path, stat) => createHash('sha256').update(JSON.stringify([
 ])).digest('hex');
 const changed = () => new Error('The backup source changed. Review the source again.');
 
+export const S3_SPOOL_CAPACITY = 'S3_SPOOL_CAPACITY';
+const SPOOL_HEADROOM = 8n * 1024n * 1024n;
+const spoolUnavailable = () => Object.assign(new Error('Backup staging space is insufficient or could not be checked.'), {
+  code: S3_SPOOL_CAPACITY,
+});
+async function checkSpoolCapacity(dir, size, inspectSpace) {
+  let info;
+  try { info = await inspectSpace(dir, { bigint: true }); }
+  catch { throw spoolUnavailable(); }
+  if (typeof info?.bavail !== 'bigint' || typeof info?.bsize !== 'bigint' ||
+      info.bavail < 0n || info.bsize <= 0n || info.bavail * info.bsize < BigInt(size) + SPOOL_HEADROOM) {
+    throw spoolUnavailable();
+  }
+}
+
 function assertSource(stat, rootDevice, limit) {
   if (!stat.isFile() || stat.dev !== rootDevice || stat.nlink !== 1n) {
     throw new Error('Choose a regular, unlinked source file on the configured filesystem.');
@@ -28,7 +43,7 @@ function assertSource(stat, rootDevice, limit) {
 // The operator must choose an approved local data root and control its mount
 // configuration. A submitted path never chooses the root or crosses a symlink.
 // The fingerprint is a freshness check, not a substitute for authorization.
-export function createS3BackupSource(root, { spoolRoot, largeFiles = false } = {}) {
+export function createS3BackupSource(root, { spoolRoot, largeFiles = false, inspectSpace = statfs } = {}) {
   assertPrivateBackupRoot(root);
   const limit = spoolRoot && largeFiles === true ? S3_STAGED_FILE_LIMIT : S3_MANIFEST_FILE_LIMIT;
   async function selected(path, task) {
@@ -60,12 +75,13 @@ export function createS3BackupSource(root, { spoolRoot, largeFiles = false } = {
     }
   }
 
-  async function transferReviewed(path, expectedRevision, sink) {
+  async function transferReviewed(path, expectedRevision, sink, beforeRead) {
     if (typeof expectedRevision !== 'string' || !/^[0-9a-f]{64}$/.test(expectedRevision)) {
       throw new TypeError('A reviewed backup source revision is required.');
     }
     return selected(path, async ({ handle, entry, size, revision, rootDevice }) => {
       if (revision !== expectedRevision) throw changed();
+      if (beforeRead) await beforeRead(size);
       const buffer = Buffer.alloc(Math.min(size, 256 * 1024));
       let offset = 0;
       while (offset < size) {
@@ -104,8 +120,12 @@ export function createS3BackupSource(root, { spoolRoot, largeFiles = false } = {
           try {
             await unlink(name);
             // Finish and recheck the reviewed read before sending any data.
-            const size = await transferReviewed(path, revision, chunk => handle.writeFile(chunk));
+            const size = await transferReviewed(path, revision, chunk => handle.writeFile(chunk),
+              reviewedSize => checkSpoolCapacity(dir, reviewedSize, inspectSpace));
             return await job.backupStaged({ path, size, handle });
+          } catch (error) {
+            if (['ENOSPC', 'EDQUOT'].includes(error?.code)) throw spoolUnavailable();
+            throw error;
           } finally { await handle.close(); }
         });
       }

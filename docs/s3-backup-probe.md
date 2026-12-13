@@ -213,3 +213,10 @@ copy. Each S3 object remains at most 8 MiB. **Verify only** and the
 operator's private staging command work on larger files; the buffered
 browser download still rejects files over 32 MiB. This is not an image
 backup or a whole-system restore feature.
+
+Before copying the approved source, the native file job checks that the
+private catalog filesystem reports enough space for the entire temporary
+copy plus 8 MiB of headroom. If capacity is insufficient or cannot be
+checked, the job stops before contacting S3 and requires a new review.
+This is a preflight, not a reservation; concurrent writers or quotas may
+still exhaust space.

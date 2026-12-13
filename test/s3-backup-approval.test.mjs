@@ -152,3 +152,18 @@ test('real LightNAS routes publish exactly the approved file to the host destina
   assert.doesNotMatch(await corrupt.text(), /fixture|secret|test backup/);
 
 });
+
+test('staging capacity failure is reported without private paths and consumes the reviewed attempt',async()=>{
+ const source={preview:async path=>({path,size:12,revision:'fixture'}),backupReviewed:async()=>{
+  throw Object.assign(new Error('/private/catalog'),{code:'S3_SPOOL_CAPACITY'});
+ }};
+ const approval=createS3BackupApproval({source,job:{},destination:{bucket:'fixture'}});
+ const session={};
+ const preview=await approval.preview(session,{path:'files/backup'});
+ const expected={approvalId:preview.body.approvalId,confirmed:true};
+ const failed=await approval.execute(session,expected);
+ assert.equal(failed.status,507);
+ assert.match(failed.body.error,/staging space/);
+ assert.doesNotMatch(failed.body.error,/\/private\/catalog/);
+ assert.equal((await approval.execute(session,expected)).status,409);
+});

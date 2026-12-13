@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createS3BackupCatalog } from './s3-backup-catalog.mjs';
 import { createS3FileBackupJob } from './s3-backup-file-job.mjs';
-import { createS3BackupSource } from './s3-backup-source.mjs';
+import { createS3BackupSource, S3_SPOOL_CAPACITY } from './s3-backup-source.mjs';
 
 const TTL_MS = 120_000;
 const MAX_PREVIEWS = 64;
@@ -76,7 +76,10 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
       try {
         const point = await source.backupReviewed(job, entry.review);
         return reply(201, { recoveryPointId: point.id, createdAt: point.createdAt });
-      } catch {
+      } catch (error) {
+        if (error?.code === S3_SPOOL_CAPACITY || ['ENOSPC', 'EDQUOT'].includes(error?.code)) {
+          return reply(507, { error: 'Backup staging space is insufficient or could not be checked. Check free space on the catalog filesystem and review the file again.' });
+        }
         return reply(422, { error: 'Backup did not complete. Confirm the file still matches the review and check the destination.' });
       } finally {
         running = false;

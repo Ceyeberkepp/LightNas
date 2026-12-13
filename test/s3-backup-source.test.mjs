@@ -136,3 +136,20 @@ test('large opt-in stages and verifies a file above 32 MiB without opening the b
  await truncate(join(root,path),S3_STAGED_FILE_LIMIT+1);
  await assert.rejects(enabled.preview(path),/128 MiB/);
 });
+
+test('space preflight rejects insufficient or unreadable spool capacity before sending any data',async t=>{
+ const {parent,root,path}=await fixture(t);
+ const spoolRoot=join(parent,'catalog');
+ await mkdir(spoolRoot,{mode:0o700});
+ await writeFile(join(root,path),'finished file');
+ for (const inspectSpace of [
+  async()=>({bavail:1n,bsize:4096n}),
+  async()=>({bavail:999999999,bsize:4096}),
+  async()=>{throw new Error('capacity not available');},
+ ]) {
+  const source=createS3BackupSource(root,{spoolRoot,inspectSpace});
+  await assert.rejects(source.backupReviewed({backupStaged:()=>assert.fail('No upload on insufficient capacity')},
+   await source.preview(path)),{code:'S3_SPOOL_CAPACITY'});
+  assert.deepEqual(await readdir(spoolRoot),[]);
+ }
+});
