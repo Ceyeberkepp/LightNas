@@ -8,14 +8,15 @@ case "${1:-}" in
   *) echo '      LDS: Native mount client currently packaged for amd64 only.'; exit 0 ;;
 esac
 
-# This is the static amd64 client smoke-tested on Proxmox LXC. Pin both its
-# immutable repository commit and digests. Refuse stale source/client pairs.
-archive_url='https://raw.githubusercontent.com/Ceyeberkepp/LightNas/86142fb6dc266792e1c53a15955c13705b391f7f/test-artifacts/lightnas-lds-mount-test-amd64.tar.gz'
-archive_sha='40130841bd16c30a8fda20b83fa8a12e8541abf38d2152bd35c4472001b55e2f'
-client_sha='7886dce7e8ee7c46fbf501521f0ce6f28f4217698d7b98fa5fbd2aae9ac6d469'
+# Built by scripts/package-lds-mount-client.sh. Pin the immutable archive,
+# extracted client and locked source inputs. Refuse stale source/client pairs.
+archive_url='https://raw.githubusercontent.com/Ceyeberkepp/LightNas/772f80bfec5466656f3a10f9c46fbe81e24a10a7/test-artifacts/lightnas-lds-mount-append-amd64.tar.gz'
+archive_sha='dac1496930e01c5fc90937a62df05f5a6c46db9e05b747ce776295a9994310f2'
+client_sha='6e5d7cbf4fddc0246f3bb8b63b71a559b12c6bbc8c93531248586ee4e10a86d0'
 if ! (cd "$root" && sha256sum --check --status <<'SOURCE'
-12d8da600c71b29de677f30a391dca0bf9921baa7b7e1de967f541cc005a00fd  native/lds-mount/src/main.rs
+f7b89462dfcab0419045521eb03784dd4449144975acb1d9d3fa9effde1c7064  native/lds-mount/src/main.rs
 ffa15f9e00d3db6209c7334add8e0755c9b9653d01c3fcb7264cde23169a4d0f  native/lds-mount/Cargo.toml
+fce6195f735c64ac4b45a60af80e5691055817a77b353cb7484a3866f9f3885e  native/lds-mount/Cargo.lock
 SOURCE
 ); then
   echo 'LDS: mounted client source changed; refresh the pinned native package before installing.' >&2

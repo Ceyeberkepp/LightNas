@@ -6,7 +6,7 @@ import {createLdsMountContract,LDS_MAX_WRITE} from './lds-mount-contract.mjs';
 const MAX_REQUEST=8192;
 const MAX_WRITABLE_REQUEST=MAX_REQUEST+Math.ceil(LDS_MAX_WRITE/3)*4;
 const MAX_RESPONSE=2*1024*1024;
-const errors=new Set(['EINVAL','ENOENT','EISDIR','ENOTDIR','EROFS','EBUSY','EIO','ESTALE','EEXIST','ENOTEMPTY','ENOSPC']);
+const errors=new Set(['EINVAL','ENOENT','EISDIR','ENOTDIR','EROFS','EBUSY','EIO','ESTALE','EEXIST','ENOTEMPTY','ENOSPC','EFBIG']);
 
 // Local Unix socket bridge for the filesystem contract. The owner of the
 // private socket directory must also own the namespace exclusively. No TCP
@@ -45,7 +45,7 @@ export async function serveLdsMount(namespace,{socketPath,snapshot=null,writable
          try{request=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer.subarray(0,end)));}
          catch{throw Object.assign(Error('invalid request'),{code:'EINVAL'});}
          response={ok:true,result:request?.op==='info'
-           ? {version:1,readOnly:!writable,snapshot}
+           ? {version:1,readOnly:!writable,snapshot,...(writable && typeof namespace.appendRange==='function' ? {append:true} : {})}
            : await dispatch(request)};
        }catch(e){response={ok:false,error:errors.has(e.code)?e.code:'EIO'};}
        const line=JSON.stringify(response)+'\n';
