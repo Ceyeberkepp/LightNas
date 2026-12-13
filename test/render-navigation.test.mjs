@@ -11,8 +11,9 @@ test('render updates every navigation item and reaches action binding', () => {
   const links = ['home','storage','files','support'].map(view=>({dataset:{view},classList:classes()}));
   const marker = {classList:classes(),closest:()=>({setAttribute(){}})};
   const content = {dataset:{},classList:classes(),focus(){},querySelectorAll(){return [];},innerHTML:''};
-  const ticketList = {};
-  content.querySelector = selector => selector === '[data-support-tickets]' ? ticketList : null;
+  const ticketList = {}, complianceWidget = {};
+  content.querySelector = selector => selector === '[data-support-tickets]' ? ticketList :
+    selector === '[data-dashboard-compliance]' ? complianceWidget : null;
   const actions = [];
   const sandbox = vm.createContext({
     state:{view:'home',uiMode:'nas',runtimes:{docker:{},virtualization:{},catalog:[]}},
@@ -29,12 +30,17 @@ test('render updates every navigation item and reaches action binding', () => {
     refreshSupportTickets(target){
       assert.equal(target,ticketList);
       actions.push('refresh tickets');
+    },
+    loadDashboardCompliance(target){
+      assert.equal(target,complianceWidget);
+      assert.ok(actions.includes('bind'));
+      actions.push('load compliance');
     }
   });
   vm.runInContext(renderSource+';render("home");',sandbox);
   assert.equal(content.dataset.currentView,'home');
   assert.equal(content.innerHTML,'<h1>Overview</h1>');
-  assert.deepEqual(actions,['bind','sync support navigation','load support status']);
+  assert.deepEqual(actions,['bind','sync support navigation','load support status','load compliance']);
   assert.equal(links[0].classList.values.get('active'),true);
   assert.equal(links[1].classList.values.get('active'),false);
   assert.equal(links[2].classList.values.get('active'),false);
