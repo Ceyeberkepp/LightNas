@@ -18,3 +18,29 @@ test('wizard includes optional network checkbox and network scans',()=>{
  assert.match(js,/includeNetwork\|\|x\.type!=='network'/);
  assert.match(discovery,/interface.query/);
 });
+
+test('destination mapping uses actual names and does not coerce arrays or objects',()=>{
+ const inventory={networks:[net],transferNetworkSettings:true};
+ for(const value of [42,['br1'],{name:'br1'},'not a bridge']){
+  const result=previewNetworkMigration({...inventory,mappings:{br0:{interface:value}}});
+  assert.equal(result.results[0].targetInterface,null);
+  assert.match(result.results[0].issues.join(' '),/Explicit destination/);
+ }
+ assert.throws(()=>previewNetworkMigration({...inventory,networks:[{...net,name:['br0']}]}),/Invalid.*interface/);
+ assert.throws(()=>previewNetworkMigration({...inventory,mappings:[]}),/Invalid destination mappings/);
+});
+test('consolidating multiple interfaces on a destination requires isolation review, never applies changes',()=>{
+ const networks=[net,{name:'lan1',mode:'access',vlan:20},{name:'trunk-empty',mode:'trunk',allowedVlans:[]}];
+ const mapped=previewNetworkMigration({networks,transferNetworkSettings:true,mappings:{
+  br0:{interface:'lanbr0'},lan1:{interface:'lanbr0'},'trunk-empty':{interface:'other'},
+ }});
+ assert.equal(mapped.cutoverAuthorized,false);
+ assert.equal(mapped.networkChangesApplied,false);
+ for(const result of mapped.results.slice(0,2)){
+  assert.equal(result.targetInterface,'lanbr0');
+  assert.equal(result.readyForExecution,false);
+  assert.match(result.issues.join(' '),/Multiple source interfaces.*VLAN separation/);
+ }
+ assert.match(mapped.results[2].issues.join(' '),/No allowed VLANs/);
+ assert.doesNotMatch(mapped.results[2].issues.join(' '),/Multiple source interfaces/);
+});
