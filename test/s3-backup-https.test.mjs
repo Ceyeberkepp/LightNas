@@ -141,4 +141,13 @@ test('native S3 backup and verified recovery run over trusted HTTPS with SigV4 c
   assert.deepEqual(errors, []);
   assert.equal(objects.size, 2);
   assert.deepEqual(requests, ['HEAD', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'GET', 'GET', 'GET', 'GET']);
+  const beforeSmoke = requests.length;
+  const smoke = await exec(process.execPath, ['scripts/qa-native-s3-provider.mjs'], {
+    env: { ...recoveryEnv, LIGHTNAS_S3_PROVIDER_SMOKE: '1' }, cwd, timeout: 8000,
+  });
+  assert.equal(JSON.parse(smoke.stdout).state, 'provider-smoke-passed');
+  assert.deepEqual(requests.slice(beforeSmoke), ['HEAD', 'PUT', 'PUT', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'GET']);
+  assert.equal(objects.size, 4);
+  assert.deepEqual(errors, []);
+
 });

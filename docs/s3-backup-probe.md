@@ -225,3 +225,20 @@ Native transfer operations share a two-minute network deadline across the
 manifest and all objects, as well as individual request timeouts. A stalled
 transfer cannot publish a recovery point or expose an incomplete staged
 file. The deadline does not include the initial local source copy.
+
+### Real-provider smoke test in an isolated lab
+
+For a disposable self-hosted provider listening on loopback HTTPS, create
+a dedicated bucket whose name starts with `fixture-`. Supply test
+credentials only, the trusted provider CA, and the normal native S3
+destination settings. Then run:
+
+```sh
+LIGHTNAS_S3_PROVIDER_SMOKE=1 node scripts/qa-native-s3-provider.mjs
+```
+
+This writes generated fixtures under a unique prefix and checks the real
+provider's bucket probe, conditional no-overwrite behavior, and complete
+backup and recovery. It leaves those objects for inspection and does not
+delete anything in the bucket. A simulated HTTPS test is not a substitute
+for this provider check.
