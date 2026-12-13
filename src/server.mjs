@@ -1,3 +1,4 @@
+import {createHostS3BackupProbe} from './s3-backup-host.mjs';
 import {ldsStatus} from './lds-status.mjs';
 import {localLdsLiveMount} from './local-host.mjs';
 import {createLdsManagement} from './lds-management.mjs';
@@ -994,7 +995,7 @@ function usesDefaultBranding(config = {}) {
     .some(key => /^#[0-9a-f]{6}$/i.test(String(config[key] || '')));
 }
 
-async function api(req, res, url) {
+async function api(req, res, url, checkS3BackupDestination) {
   if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, { version: SOFTWARE_VERSION, setupRequired: !store.state.config });
   if (req.method === 'GET' && url.pathname === '/api/branding') {
     const config = store.state.config || {};
@@ -2515,6 +2516,12 @@ async function api(req, res, url) {
     return send(res, 202, result);
   }
 
+  if (req.method === 'POST' && url.pathname === '/api/backups/s3/check') {
+    if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
+    if (Object.keys(await bodyJson(req)).length) return send(res, 400, { error: 'Use the S3 destination configured on the host.' });
+    return send(res, 200, await checkS3BackupDestination());
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/backups/jobs') {
     if (!requirePermission(res, permissions, 'backup.manage')) return;
     return send(res, 200, { jobs: store.state.backupJobs || [] });
@@ -3203,6 +3210,7 @@ function bridgeWebSocketToProcess(ws, process) {
 }
 
 export function createServer(options = {}) {
+  const checkS3BackupDestination = createHostS3BackupProbe(options.s3Backup);
   // Authenticated 2 MiB file chunks have their own bounded per-peer budget;
   // normal API calls remain capped at 240/min and cannot be starved by uploads.
   const apiRateAllowed = createApiRateLimiter();
@@ -3223,7 +3231,7 @@ export function createServer(options = {}) {
       const hostileOrigin = Boolean(req.headers.origin) && !sameOrigin(req);
       if (url.pathname.startsWith('/api/') && !bearer && (hostileOrigin || fetchSite === 'cross-site')) send(res, 403, { error: 'Cross-site API requests are not allowed.' });
       else if (url.pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(req.method) && req.headers['x-lightnas-request'] !== '1' && !bearer) send(res, 403, { error: 'This request must originate from the LightNAS interface or use a scoped API token.' });
-      else if (url.pathname.startsWith('/api/')) await api(req, res, url);
+      else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination);
       else await staticAsset(req, res, url);
     } catch (error) {
       const status = error.status || ({ ENOENT: 404, EEXIST: 409, ENOTEMPTY: 409, EACCES: 403 }[error.code] || 500);
