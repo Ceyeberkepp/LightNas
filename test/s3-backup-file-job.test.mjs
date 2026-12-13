@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createS3BackupCatalog, openExportedS3RecoveryIndex } from '../src/s3-backup-catalog.mjs';
 import { createS3FileBackupJob } from '../src/s3-backup-file-job.mjs';
+import { stageS3FileFromExport } from '../src/s3-backup-index-recovery.mjs';
 import { NATIVE_S3_OBJECT_LIMIT } from '../src/s3-backup-destination.mjs';
 
 const destination = { bucket: 'job-fixture', region: 'lab-1', prefix: 'test/appliance' };
@@ -143,4 +144,30 @@ test('reopens a digest-pinned recovery index after local catalog loss and verifi
   await writeFile(join(exportRoot, name), 'tampered');
   await assert.rejects(openExportedS3RecoveryIndex(index), /trusted digest/);
   await assert.rejects(stat(root), { code: 'ENOENT' });
+});
+
+test('operator recovery stages from a protected index without writing to S3 or replacing existing files',async t=>{
+ const { root, catalog, options, job, objects, requests } = await fixture(t);
+ const exportRoot=await mkdtemp(join(tmpdir(),'lightnas-index-export-'));
+ const stagingRoot=await mkdtemp(join(tmpdir(),'lightnas-index-stage-'));
+ t.after(()=>Promise.all([exportRoot,stagingRoot].map(dir=>rm(dir,{recursive:true,force:true}))));
+ const bytes=Buffer.from('staged offline catalog recovery');
+ const point=await job.backup({path,bytes});
+ const indexName='index.json';
+ const {sha256:expectedSha256}=await catalog.exportTo({outputRoot:exportRoot,name:indexName});
+ await rm(root,{recursive:true});
+ const args={exportRoot,indexName,expectedSha256,stagingRoot,id:point.id,path,name:'result.txt'};
+ const before=requests.length;
+ await assert.rejects(stageS3FileFromExport({...args,stagingRoot:exportRoot},options),/separate/);
+ await assert.rejects(stageS3FileFromExport({...args,expectedSha256:'0'.repeat(64)},options),/trusted digest/);
+ assert.equal(requests.length,before);
+ assert.deepEqual(await stageS3FileFromExport(args,options),{state:'file-staged-and-verified',id:point.id,name:args.name,size:bytes.length});
+ assert.deepEqual(await readFile(join(stagingRoot,args.name)),bytes);
+ await assert.rejects(stageS3FileFromExport(args,options),/already exists/);
+ const blobKey=[...objects.keys()].find(key=>key.endsWith('/'+point.manifest.sha256));
+ objects.set(blobKey,Buffer.alloc(point.manifest.size));
+ await assert.rejects(stageS3FileFromExport({...args,name:'corrupt.txt'},options),/integrity verification/);
+ assert.deepEqual(await readdir(stagingRoot),['result.txt']);
+ assert.ok(requests.slice(before).every(request=>request.method==='GET'));
+ assert.deepEqual(await readFile(join(stagingRoot,args.name)),bytes);
 });

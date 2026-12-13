@@ -163,3 +163,18 @@ serve as a read-only catalog for the recovery library even if the primary
 index is lost. Recovery still needs the correct configured S3 destination,
 credentials, and intact objects. The check neither installs an index nor
 restores files.
+
+## Staging one recovered file without the original catalog
+
+On a recovery host, set the same trusted S3 destination configuration
+and use credentials restricted to reading the expected backup objects.
+Choose a private staging directory separate from the index, live data,
+and the S3 catalog.
+
+```sh
+node scripts/stage-s3-recovery-file.mjs /absolute/private-export recovery-index.json TRUSTED_SHA256 /absolute/private-stage RECOVERY_UUID 'share/file.txt' new-file.txt
+```
+
+This is an explicit, local operator action. It verifies every object and
+the final file before publishing a new private file in staging. It does
+not replace files, write to S3, or restore in place.
