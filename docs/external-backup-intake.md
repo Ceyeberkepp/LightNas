@@ -94,3 +94,21 @@ node scripts/external-backup.mjs /absolute/operator.json rehearse BUNDLE_UUID
 These commands are local only and not installed as a service. The proof
 arrives on standard input; it cannot select a path or key. Commands print
 one JSON summary on success and exit nonzero on failure.
+
+## Preparing a backup on the sending Linux machine
+
+Put only finished export files in a dedicated flat artifact directory.
+Use a separate private output directory (0700) and an Ed25519 private
+key file (0600) owned by the command's user and outside both directories.
+Protect the parent paths and do not reuse bind-mounted aliases.
+
+```sh
+node scripts/prepare-external-backup.mjs SOURCE_ID /absolute/finished /absolute/private-output /absolute/private/producer.pem
+```
+
+The producer command creates a new bundle and prints one JSON object
+with `bundleDirectory` and `proof`. It does not contact the NAS. Transfer
+only the completed bundle contents to `ROOT/SOURCE_ID/BUNDLE_UUID/` by an
+approved method, and pass the `proof` object separately to the NAS operator
+command. Register the matching public key with the NAS in advance. Do not
+copy the private key or include any secrets in the artifact folder.

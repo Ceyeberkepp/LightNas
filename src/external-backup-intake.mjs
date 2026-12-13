@@ -1,7 +1,7 @@
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, randomUUID, sign, verify } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, open, opendir, realpath, rm } from 'node:fs/promises';
-import { basename, isAbsolute, join, normalize } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 
 const MANIFEST = 'manifest.json';
 const MAX_MANIFEST = 64 * 1024;
@@ -12,6 +12,12 @@ const LINUX_O_PATH = constants.O_PATH ?? 0o10000000;
 const SOURCE = /^[a-z0-9][a-z0-9-]{1,47}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{64}$/;
+const ARTIFACT = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
+const signaturePayload = (sourceId, bundleId, manifestSha256) =>
+  Buffer.from(`LightNAS external backup intake v1\n${sourceId}\n${bundleId}\n${manifestSha256}\n`, 'utf8');
+const contained = (root, path) => root === path || path.startsWith(root + '/');
+const localPath = path => typeof path === 'string' && isAbsolute(path) && path !== '/' &&
+  !path.endsWith('/') && normalize(path) === path && !path.includes('\0');
 const at = (fd, name = '') => join('/proc/self/fd', String(fd.fd), name);
 const big = { bigint: true };
 const exact = (value, fields) => value && typeof value === 'object' && !Array.isArray(value) &&
@@ -31,7 +37,7 @@ function parseManifest(bytes, sourceId, bundleId) {
   const names = new Set([MANIFEST]);
   let totalBytes = 0;
   const artifacts = value.artifacts.map(entry => {
-    if (!exact(entry, ['name', 'size', 'sha256']) || !valid(/^[a-z0-9][a-z0-9._-]{0,127}$/i, entry.name) ||
+    if (!exact(entry, ['name', 'size', 'sha256']) || !valid(ARTIFACT, entry.name) ||
         entry.name.endsWith('.') || names.has(entry.name.toLowerCase()) ||
         !Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > MAX_ARTIFACT ||
         !valid(SHA, entry.sha256)) throw invalid();
@@ -43,13 +49,13 @@ function parseManifest(bytes, sourceId, bundleId) {
   return { artifacts, totalBytes };
 }
 
-async function checkedFile(dir, name, device, limit, { expectedSize, collect = false, copyPath, expectedLinks = 1n } = {}) {
+async function checkedFile(dir, name, device, limit, { expectedSize, collect = false, copyPath, expectedLinks = 1n, privateFile = false } = {}) {
   const path = at(dir, name);
   const pinned = await open(path, LINUX_O_PATH | constants.O_NOFOLLOW);
   let file, copy;
   try {
     const initial = await pinned.stat(big);
-    if (!initial.isFile() || initial.dev !== device || initial.nlink !== expectedLinks ||
+    if (!initial.isFile() || (privateFile && (initial.uid !== BigInt(process.getuid()) || (initial.mode & 0o077n) !== 0n)) || initial.dev !== device || initial.nlink !== expectedLinks ||
         initial.size < 0n || initial.size > BigInt(limit) ||
         (expectedSize !== undefined && initial.size !== BigInt(expectedSize))) throw invalid();
     file = await open(at(pinned), constants.O_RDONLY | constants.O_NONBLOCK);
@@ -105,7 +111,7 @@ function createVerifier({ root, sourceId, producerPublicKey }, copyDirectory, ve
         !valid(/^[A-Za-z0-9_-]{86}$/, signature)) throw invalid();
     const decoded = Buffer.from(signature, 'base64url');
     if (decoded.length !== 64 || decoded.toString('base64url') !== signature) throw invalid();
-    const payload = Buffer.from(`LightNAS external backup intake v1\n${sourceId}\n${bundleId}\n${manifestSha256}\n`, 'utf8');
+    const payload = signaturePayload(sourceId, bundleId, manifestSha256);
     if (!verify(null, payload, key, decoded)) throw invalid();
     const handles = [];
     try {
@@ -285,4 +291,86 @@ export function createExternalBackupRecoveryRehearsal({ rehearsalRoot, ...config
       finally { await scratch.close(); }
     }
   };
+}
+
+// Run on the producer using finished exports in a dedicated input directory.
+// Only regular, bounded artifacts are copied; nothing is sent over the network.
+export async function prepareExternalBackup({ input, outputRoot, keyPath, sourceId }) {
+  if (process.platform !== 'linux' || !valid(SOURCE, sourceId) ||
+      ![input, outputRoot, keyPath].every(localPath)) throw new Error('Use absolute producer paths and a valid source ID.');
+  const [incoming, outgoing, keyParent] = await Promise.all([
+    realpath(input), realpath(outputRoot), realpath(dirname(keyPath)),
+  ]);
+  if (contained(incoming, outgoing) || contained(outgoing, incoming) ||
+      contained(incoming, keyParent) || contained(outgoing, keyParent)) {
+    throw new Error('Keep the producer key and output outside the artifact directory.');
+  }
+  let source, destination, keys, stage, retain = false;
+  try {
+    source = await open(input, DIR);
+    destination = await open(outputRoot, DIR);
+    keys = await open(keyParent, DIR);
+    const start = await source.stat(big);
+    const output = await destination.stat(big);
+    if (output.uid !== BigInt(process.getuid()) || (output.mode & 0o077n) !== 0n ||
+        (start.dev === output.dev && start.ino === output.ino)) throw invalid();
+    const keyStat = await keys.stat(big);
+    if (keyStat.dev === start.dev && keyStat.ino === start.ino) throw invalid();
+    const secret = await checkedFile(keys, basename(keyPath), keyStat.dev, 4096, { collect: true, privateFile: true });
+    let privateKey;
+    try {
+      privateKey = createPrivateKey(secret.bytes);
+      if (privateKey.asymmetricKeyType !== 'ed25519') throw invalid();
+    } finally { secret.bytes.fill(0); }
+    const files = [];
+    const names = new Set([MANIFEST]);
+    let total = 0;
+    for await (const entry of await opendir(at(source))) {
+      const name = entry.name;
+      if (files.length === 64 || !entry.isFile() || !valid(ARTIFACT, name) || name.endsWith('.') ||
+          names.has(name.toLowerCase())) throw invalid();
+      const info = await lstat(at(source, name), big);
+      if (!info.isFile() || info.dev !== start.dev || info.nlink !== 1n || info.size > BigInt(MAX_ARTIFACT) ||
+          (info.dev === secret.initial.dev && info.ino === secret.initial.ino)) throw invalid();
+      total += Number(info.size);
+      if (total > MAX_BUNDLE) throw invalid();
+      names.add(name.toLowerCase());
+      files.push({ name, info });
+    }
+    if (!files.length) throw invalid();
+    files.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1);
+    const bundleId = randomUUID();
+    stage = await mkdtemp(at(destination, '.prepared-'));
+    const sourceDir = join(stage, sourceId);
+    const bundle = join(sourceDir, bundleId);
+    await mkdir(sourceDir, { mode: 0o700 });
+    await mkdir(bundle, { mode: 0o700 });
+    const artifacts = [];
+    for (const { name, info } of files) {
+      const content = await checkedFile(source, name, start.dev, MAX_ARTIFACT,
+        { expectedSize: Number(info.size), copyPath: join(bundle, name) });
+      if (!sameFile(content.initial, info)) throw invalid();
+      artifacts.push({ name, size: Number(info.size), sha256: content.hash });
+    }
+    for (const { name, info } of files) if (!sameFile(info, await lstat(at(source, name), big))) throw invalid();
+    if (!sameDir(start, await source.stat(big))) throw invalid();
+    const manifest = Buffer.from(JSON.stringify({ version: 1, sourceId, bundleId, artifacts }));
+    const manifestSha256 = createHash('sha256').update(manifest).digest('hex');
+    const proof = { version: 1, sourceId, bundleId, manifestSha256,
+      signature: sign(null, signaturePayload(sourceId, bundleId, manifestSha256), privateKey).toString('base64url') };
+    const manifestFile = await open(join(bundle, MANIFEST), 'wx', 0o600);
+    try { await manifestFile.writeFile(manifest); await manifestFile.sync(); }
+    finally { await manifestFile.close(); }
+    const producerPublicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
+    await createExternalBackupIntake({ root: stage, sourceId, producerPublicKey })(proof);
+    await syncDirectory(bundle);
+    await syncDirectory(sourceDir);
+    await syncDirectory(stage);
+    await destination.sync();
+    retain = true;
+    return { bundleDirectory: join(outgoing, basename(stage), sourceId, bundleId), proof };
+  } finally {
+    try { if (stage && !retain) await rm(stage, { recursive: true, force: true }); }
+    finally { await Promise.allSettled([keys, destination, source].filter(Boolean).map(fd => fd.close())); }
+  }
 }

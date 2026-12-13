@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { chmod, cp, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -315,4 +315,38 @@ test('local operator CLI verifies, seals, checks and rehearses with a restricted
   assert.equal(run('check', { args: [bundleId], file: symlinkConfig }).status, 1);
   await chmod(configFile, 0o640);
   assert.equal(run('check', { args: [bundleId] }).status, 1);
+});
+
+test('producer command prepares a fresh signed export that the NAS can seal and rehearse without the key', async t => {
+  const input = await privateStore(t);
+  const outputRoot = await privateStore(t);
+  const keyRoot = await privateStore(t);
+  const storeRoot = await privateStore(t);
+  const rehearsalRoot = await privateStore(t);
+  const root = await privateStore(t);
+  const keyPath = join(keyRoot, 'producer.pem');
+  await writeFile(keyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  const run = (key = keyPath) => spawnSync(process.execPath, [
+    fileURLToPath(new URL('../scripts/prepare-external-backup.mjs', import.meta.url)), sourceId, input, outputRoot, key,
+  ], { encoding: 'utf8', timeout: 5000 });
+  await writeFile(join(input, 'backup.tar'), archive);
+  await symlink(keyPath, join(input, 'not-an-artifact'));
+  assert.equal(run().status, 1);
+  assert.deepEqual(await readdir(outputRoot), []);
+  await rm(join(input, 'not-an-artifact'));
+  await chmod(keyPath, 0o644);
+  assert.equal(run().status, 1);
+  await chmod(keyPath, 0o600);
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const { bundleDirectory, proof } = JSON.parse(result.stdout);
+  assert.deepEqual((await readdir(bundleDirectory)).sort(), ['backup.tar', 'manifest.json']);
+  assert.match(proof.bundleId, /^[a-f0-9-]{36}$/);
+  await mkdir(join(root, sourceId));
+  await cp(bundleDirectory, join(root, sourceId, proof.bundleId), { recursive: true, errorOnExist: true, force: false });
+  await rm(keyPath);
+  const config = { root, sourceId, producerPublicKey, storeRoot, rehearsalRoot };
+  assert.equal((await createExternalBackupSealer(config)(proof)).state, 'sealed-and-verified');
+  assert.equal((await createExternalBackupRecoveryRehearsal(config)(proof.bundleId)).artifactCopyTested, true);
+  assert.deepEqual(await readdir(rehearsalRoot), []);
 });
