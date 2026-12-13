@@ -137,7 +137,7 @@ export class ProtectionAdapter{
   const after=await inspect();
   if(after.state!=='available')return after;
   if(before.parentGuid!==after.parentGuid)return {state:'changed'};
-  return {state:'preview-only',source:{snapshot:remote.evidence.remoteSnapshot,guid:remote.evidence.guid,checkedAt:remote.checkedAt},
+  return {state:'preview-only',source:{snapshot:remote.evidence.remoteSnapshot,guid:remote.evidence.guid,checkedAt:remote.checkedAt,recoveryBinding:remote.recoveryBinding},
    destination:{name:destination,parent,parentGuid:after.parentGuid,existing:false,mode:'new-unmounted-dataset'},
    restoreExecuted:false};
  }
@@ -180,7 +180,7 @@ export class ProtectionAdapter{
    const checkedAt=new Date().toISOString();
    if(!observed?.ok||!/^\d{1,20}$/.test(guid))return {state:'unavailable',evidence,checkedAt};
    if(guid!==evidence.guid)return {state:'snapshot-mismatch',evidence,checkedAt};
-   return {state:'snapshot-verified',evidence,checkedAt};
+   return {state:'snapshot-verified',evidence,checkedAt,recoveryBinding:digest({receipt,profile:replicaProfileBinding(profile)})};
   }finally{
    try{if(staged)await staged.cleanup();}finally{this.offsiteCheckPending=false;}
   }

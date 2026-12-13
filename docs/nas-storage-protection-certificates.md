@@ -65,3 +65,10 @@ has a dedicated local ZFS recovery parent configured with
 name, checks that it does not exist, revalidates the saved remote snapshot
 and then checks that the local parent GUID and destination are unchanged.
 It does not receive, create, mount or restore any dataset.
+
+The isolated restore rehearsal uses disposable subprocesses, not ZFS or a
+remote appliance. It binds the offsite snapshot and profile plus the new
+local destination and parent GUID, and requires those details to remain
+unchanged after confirmation. A failed or partial transfer, incorrect
+received snapshot, or mounted destination cannot pass this rehearsal.
+There is still no live restore execution endpoint.

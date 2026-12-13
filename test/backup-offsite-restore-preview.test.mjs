@@ -8,7 +8,7 @@ const target = 'peer/backups';
 const parent = 'tank/recovery';
 const task = { id: 'BackupTask', kind: 'replication', source, target };
 const snapshot = 'peer/backups/lightnas-BackupTask-100@lightnas-BackupTask-100';
-const evidence = { state: 'snapshot-verified', checkedAt: '2026-12-13T03:00:00.000Z', evidence: { remoteSnapshot: snapshot, guid: '2468' } };
+const evidence = { state: 'snapshot-verified', recoveryBinding: 'a'.repeat(64), checkedAt: '2026-12-13T03:00:00.000Z', evidence: { remoteSnapshot: snapshot, guid: '2468' } };
 const parentRow = (guid = 1234) => parent + '\t' + guid + '\tfilesystem\n';
 
 function fixture({ reports = [parentRow()], restoreRoot = parent, remote = evidence } = {}) {
@@ -32,7 +32,7 @@ function fixture({ reports = [parentRow()], restoreRoot = parent, remote = evide
 test('plans only a new unmounted restore under the configured parent and sends no restore command', async () => {
   const { adapter, calls } = fixture();
   const preview = await adapter.previewOffsiteRestore(task.id, 'archive-copy');
-  assert.deepEqual(preview, { state: 'preview-only', source: { snapshot, guid: '2468', checkedAt: evidence.checkedAt },
+  assert.deepEqual(preview, { state: 'preview-only', source: { snapshot, guid: '2468', checkedAt: evidence.checkedAt, recoveryBinding: evidence.recoveryBinding },
     destination: { name: 'tank/recovery/archive-copy', parent, parentGuid: '1234', existing: false, mode: 'new-unmounted-dataset' }, restoreExecuted: false });
   assert.deepEqual(calls.map(([name]) => name), ['/usr/sbin/zfs', 'remote-read-only', '/usr/sbin/zfs']);
   assert.equal(storageAgentRoute('/api/storage/agent/protection/offsite-restore-preview', 'POST'), true);
