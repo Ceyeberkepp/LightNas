@@ -100,7 +100,7 @@ const objectKey = (destination, digest) => `${destination.prefix}/objects/sha256
 const invalidReceipt = () => new TypeError('A valid S3 backup receipt is required.');
 
 async function objectRequest(input, credentials, method, digest, body, options) {
-  const { configuredEndpoint, fetchImpl = fetch, now = new Date() } = options;
+  const { configuredEndpoint, fetchImpl = fetch, now = new Date(), signal } = options;
   const destination = normalizeS3BackupDestination(input, { configuredEndpoint });
   const endpoint = configuredOrigin(configuredEndpoint);
   const headersForPut = body === undefined ? {} : {
@@ -111,7 +111,10 @@ async function objectRequest(input, credentials, method, digest, body, options) 
   const { url, headers } = signRequest(destination, credentials, now, endpoint, method,
     objectKey(destination, digest), body === undefined ? EMPTY_SHA256 : digest, headersForPut);
   try {
-    return await fetchImpl(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(30000) });
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(30000);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    return await fetchImpl(url, { method, headers, body, redirect: 'manual', signal: requestSignal });
   } catch {
     throw new Error('The S3 object operation could not reach the destination.');
   }

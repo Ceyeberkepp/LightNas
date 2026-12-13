@@ -17,37 +17,52 @@ const receiptFor = bytes => ({ sha256: sha256(bytes), size: bytes.byteLength });
 
 // Internal job foundation. The caller supplies bytes from an approved source
 // and trusted host configuration; optional staging writes only to a new name.
-export function createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, stagingRoot, stagingExcludedRoot, largeFiles = false }) {
+export function createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, stagingRoot, stagingExcludedRoot, largeFiles = false, transferTimeoutMs = 120_000 }) {
   const checked = normalizeS3BackupDestination(destination, { configuredEndpoint });
   const endpointIdentity = configuredEndpoint === undefined ? 'aws-commercial' : new URL(configuredEndpoint).origin;
   const destinationId = sha256(JSON.stringify({ endpointIdentity, ...checked }));
   const auth = Object.freeze({
     accessKeyId: credentials?.accessKeyId, secretAccessKey: credentials?.secretAccessKey, sessionToken: credentials?.sessionToken,
   });
-  const options = { configuredEndpoint, fetchImpl };
-  const readObject = receipt => getVerifiedS3BackupObject(checked, auth, receipt, options);
-  async function uploadAndVerify(bytes, expected) {
-    const result = await putS3BackupObject(checked, auth, bytes, options);
+  if (!Number.isSafeInteger(transferTimeoutMs) || transferTimeoutMs < 1 || transferTimeoutMs > 120_000) {
+    throw new TypeError('Invalid S3 transfer time limit.');
+  }
+  const options = signal => ({ configuredEndpoint, fetchImpl, signal });
+  const readObject = signal => receipt => getVerifiedS3BackupObject(checked, auth, receipt, options(signal));
+  async function bounded(run) {
+    const signal = AbortSignal.timeout(transferTimeoutMs);
+    try { return await run(signal); }
+    catch (error) {
+      if (signal.aborted) throw Object.assign(new Error('The S3 transfer reached its time limit.'), { code: 'S3_TRANSFER_TIMEOUT' });
+      throw error;
+    }
+  }
+  async function uploadAndVerify(bytes, expected, signal) {
+    const result = await putS3BackupObject(checked, auth, bytes, options(signal));
     if (result.receipt.sha256 !== expected.sha256 || result.receipt.size !== expected.size) {
       throw new Error('The S3 upload receipt did not match the source bytes.');
     }
     // Also verify pre-existing objects. A duplicate response alone cannot
     // establish that a known key actually contains intact bytes.
-    await readObject(expected);
+    await readObject(signal)(expected);
   }
 
-  async function readPoint(id) {
+  async function readPoint(id, signal) {
     const point = await catalog.read(id);
     if (point.destinationId !== destinationId) {
       throw new Error('The recovery point belongs to a different S3 destination.');
     }
-    const bytes = await readObject(point.manifest);
+    const bytes = await readObject(signal)(point.manifest);
     return { point, bytes };
   }
 
-  async function restore({ id, path }) {
-    const { point, bytes } = await readPoint(id);
-    return reconstructS3BackupFile(bytes, point.manifest, path, readObject);
+  function restore({ id, path }) {
+    return bounded(async signal => {
+      const { point, bytes } = await readPoint(id, signal);
+      const recovered = await reconstructS3BackupFile(bytes, point.manifest, path, readObject(signal));
+      signal.throwIfAborted();
+      return recovered;
+    });
   }
 
   async function backupChunks(path, size, chunks, complete = async () => {}, limit = S3_MANIFEST_FILE_LIMIT) {
@@ -55,28 +70,31 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
     if (!Number.isSafeInteger(size) || size < 0 || size > limit) {
       throw new TypeError('The native S3 file job exceeds its configured file limit.');
     }
-    const whole = createHash('sha256');
-    const objects = [];
-    const verified = new Set();
-    let total = 0;
-    for await (const bytes of chunks) {
-      if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > NATIVE_S3_OBJECT_LIMIT ||
-          bytes.length > size - total || objects.length >= 128) throw new Error('Invalid backup file chunk.');
-      const snapshot = Buffer.from(bytes);
-      whole.update(snapshot);
-      total += snapshot.length;
-      const receipt = receiptFor(snapshot);
-      objects.push(receipt);
-      if (!verified.has(receipt.sha256)) {
-        await uploadAndVerify(snapshot, receipt);
-        verified.add(receipt.sha256);
+    return bounded(async signal => {
+      const whole = createHash('sha256');
+      const objects = [];
+      const verified = new Set();
+      let total = 0;
+      for await (const bytes of chunks) {
+        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > NATIVE_S3_OBJECT_LIMIT ||
+            bytes.length > size - total || objects.length >= 128) throw new Error('Invalid backup file chunk.');
+        const snapshot = Buffer.from(bytes);
+        whole.update(snapshot);
+        total += snapshot.length;
+        const receipt = receiptFor(snapshot);
+        objects.push(receipt);
+        if (!verified.has(receipt.sha256)) {
+          await uploadAndVerify(snapshot, receipt, signal);
+          verified.add(receipt.sha256);
+        }
       }
-    }
-    if (total !== size) throw new Error('The complete backup source was not read.');
-    await complete();
-    const manifest = encodeS3BackupManifest([{ path, size, sha256: whole.digest('hex'), objects }]);
-    await uploadAndVerify(manifest.bytes, manifest.receipt);
-    return catalog.publish({ destinationId, manifest: manifest.receipt });
+      if (total !== size) throw new Error('The complete backup source was not read.');
+      await complete();
+      const manifest = encodeS3BackupManifest([{ path, size, sha256: whole.digest('hex'), objects }]);
+      await uploadAndVerify(manifest.bytes, manifest.receipt, signal);
+      signal.throwIfAborted();
+      return catalog.publish({ destinationId, manifest: manifest.receipt });
+    });
   }
 
   return Object.freeze({
@@ -120,14 +138,20 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
       return points.map(({ id, createdAt }) => ({ id, createdAt }));
     },
     async describeRecoveryPoint(id) {
-      const { point, bytes } = await readPoint(id);
-      const { files } = readS3BackupManifest(bytes, point.manifest);
-      return { id: point.id, createdAt: point.createdAt, files: files.map(({ path, size }) => ({ path, size })) };
+      return bounded(async signal => {
+        const { point, bytes } = await readPoint(id, signal);
+        const { files } = readS3BackupManifest(bytes, point.manifest);
+        signal.throwIfAborted();
+        return { id: point.id, createdAt: point.createdAt, files: files.map(({ path, size }) => ({ path, size })) };
+      });
     },
     async verifyFile({ id, path }) {
-      const { point, bytes } = await readPoint(id);
-      const { size } = await verifyS3BackupFile(bytes, point.manifest, path, readObject);
-      return { state: 'file-verified', id: point.id, path, size };
+      return bounded(async signal => {
+        const { point, bytes } = await readPoint(id, signal);
+        const { size } = await verifyS3BackupFile(bytes, point.manifest, path, readObject(signal));
+        signal.throwIfAborted();
+        return { state: 'file-verified', id: point.id, path, size };
+      });
     },
     restore,
     async restoreToStaging({ id, path, name }) {
@@ -147,10 +171,13 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
             throw new Error('The staged recovery filename already exists.');
           } catch (error) { if (error.code !== 'ENOENT') throw error; }
         }
-        const { point, bytes } = await readPoint(id);
-        const { size } = await publishNewBackupStream(dir, directory, name,
-          handle => writeS3BackupFileToTemporaryHandle(bytes, point.manifest, path, readObject, handle));
-        return { name, size };
+        return bounded(async signal => {
+          const { point, bytes } = await readPoint(id, signal);
+          const { size } = await publishNewBackupStream(dir, directory, name,
+            handle => writeS3BackupFileToTemporaryHandle(bytes, point.manifest, path, readObject(signal), handle),
+            () => signal.throwIfAborted());
+          return { name, size };
+        });
       });
     },
   });

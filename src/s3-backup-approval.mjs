@@ -33,7 +33,8 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
       if (action === 'details') return reply(200, await job.describeRecoveryPoint(input.id));
       if (action === 'verify') return reply(200, await job.verifyFile({ id: input.id, path: input.path }));
       return { status: 200, bytes: await job.restore({ id: input.id, path: input.path }), name: input.path.split('/').at(-1) };
-    } catch {
+    } catch (error) {
+      if (error?.code === 'S3_TRANSFER_TIMEOUT') return reply(504, { error: 'The S3 recovery check reached its transfer time limit.' });
       return reply(422, { error: 'The recovery point or requested file could not be verified for this destination.' });
     } finally {
       running = false;
@@ -77,6 +78,7 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
         const point = await source.backupReviewed(job, entry.review);
         return reply(201, { recoveryPointId: point.id, createdAt: point.createdAt });
       } catch (error) {
+        if (error?.code === 'S3_TRANSFER_TIMEOUT') return reply(504, { error: 'The S3 backup reached its transfer time limit. Review the file again before retrying.' });
         if (error?.code === S3_SPOOL_CAPACITY || ['ENOSPC', 'EDQUOT'].includes(error?.code)) {
           return reply(507, { error: 'Backup staging space is insufficient or could not be checked. Check free space on the catalog filesystem and review the file again.' });
         }

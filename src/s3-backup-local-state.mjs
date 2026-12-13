@@ -36,7 +36,7 @@ export function publishNewBackupFile(dir, directory, name, bytes) {
 }
 
 // Do not publish until the producer finishes all integrity checks.
-export async function publishNewBackupStream(dir, directory, name, write) {
+export async function publishNewBackupStream(dir, directory, name, write, beforePublish) {
   assertBackupOutputName(name);
   const temporary = join(dir, '.' + randomUUID() + '.tmp');
   const handle = await open(temporary, 'wx', 0o600);
@@ -48,6 +48,7 @@ export async function publishNewBackupStream(dir, directory, name, write) {
     } finally {
       await handle.close();
     }
+    if (beforePublish) beforePublish();
     // Same-directory link is atomic and cannot replace a file or symlink.
     await link(temporary, join(dir, name));
   } finally {

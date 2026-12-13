@@ -188,3 +188,43 @@ test('stages a multi-chunk file, but a bad final chunk leaves no final or tempor
  await assert.rejects(staged.restoreToStaging({id:point.id,path,name:'bad.bin'}), /integrity verification/);
  assert.deepEqual(await readdir(stagingRoot),['complete.bin']);
 });
+
+function holdUntilAborted(signal) {
+ return new Promise((_,reject)=>{
+  const timer=setTimeout(()=>reject(Error('Test transport timeout')),1500);
+  const stop=()=>{clearTimeout(timer);reject(signal.reason);};
+  if(signal.aborted) stop();
+  else signal.addEventListener('abort',stop,{once:true});
+ });
+}
+
+test('aggregate timeout aborts a stalled readback and never publishes an incomplete backup',async t=>{
+ const {options,catalog}=await fixture(t);
+ const calls=[];
+ const job=createS3FileBackupJob({...options,transferTimeoutMs:40,fetchImpl:async(_,request)=>{
+  calls.push(request.method);
+  if(request.method==='PUT')return new Response(null);
+  return holdUntilAborted(request.signal);
+ }});
+ await assert.rejects(job.backup({path,bytes:Buffer.from('backup not yet verified')}),{code:'S3_TRANSFER_TIMEOUT'});
+ assert.deepEqual(calls,['PUT','GET']);
+ assert.deepEqual(await catalog.list(),[]);
+});
+
+test('staged recovery timeout discards temporary output even after writing a verified chunk', async t=>{
+ const {root,options,job,objects}=await fixture(t);
+ const stagingRoot=join(root,'stage');
+ await mkdir(stagingRoot,{mode:0o700});
+ const end=Buffer.from('stalled tail');
+ const point=await job.backup({path,bytes:Buffer.concat([Buffer.alloc(NATIVE_S3_OBJECT_LIMIT,61),end])});
+ let stalls=0;
+ const bounded=createS3FileBackupJob({...options,stagingRoot,transferTimeoutMs:600,fetchImpl:async(url,request)=>{
+  const object=objects.get(url);
+  assert.equal(request.method,'GET');
+  if(object.equals(end)){stalls++;return holdUntilAborted(request.signal);}
+  return new Response(object);
+ }});
+ await assert.rejects(bounded.restoreToStaging({id:point.id,path,name:'not-complete.bin'}),{code:'S3_TRANSFER_TIMEOUT'});
+ assert.equal(stalls,1);
+ assert.deepEqual(await readdir(stagingRoot),[]);
+});

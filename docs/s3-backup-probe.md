@@ -220,3 +220,8 @@ copy plus 8 MiB of headroom. If capacity is insufficient or cannot be
 checked, the job stops before contacting S3 and requires a new review.
 This is a preflight, not a reservation; concurrent writers or quotas may
 still exhaust space.
+
+Native transfer operations share a two-minute network deadline across the
+manifest and all objects, as well as individual request timeouts. A stalled
+transfer cannot publish a recovery point or expose an incomplete staged
+file. The deadline does not include the initial local source copy.
