@@ -29,3 +29,16 @@ test('backup schedule and job detail distinguish success history, estimated time
  assert.match(detail,/Last successful run: 2026-12-11T05:00:00Z/);
  assert.match(detail,/does not prove a restore/);
 });
+
+test('retention target is not an observed count and copy jobs show no snapshot policy',async()=>{
+ const context={document:{addEventListener:()=>{}},window:{},setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ context.jobs={...data.protection,tasks:[
+  {id:'Snapshot',kind:'snapshot',enabled:true,schedule:{frequency:'daily'},retention:7,runtime:{lastRetentionReview:{state:'deferred',candidateCount:3}}},
+  {id:'Copy',kind:'rsync',enabled:true,schedule:{frequency:'on-demand'},retention:7,runtime:{}},
+ ]};
+ const markup=vm.runInContext('protectionMarkup(jobs)',context);
+ assert.match(markup,/Target: 7 snapshots/);
+ assert.match(markup,/Not applicable/);
+ const detail=vm.runInContext('backupTimingText(jobs.tasks[0])',context);
+ assert.match(detail,/automatic pruning was deferred; 3 candidates were left in place/);
+});

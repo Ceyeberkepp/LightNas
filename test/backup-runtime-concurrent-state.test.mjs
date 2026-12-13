@@ -107,3 +107,26 @@ test('a prior journal success cannot hide a newer persisted failure', async t =>
  assert.equal(task.runtime.status,'failed');
  assert.equal(task.timing.lastSuccess,'2026-12-11T04:00:00Z');
 });
+
+test('completed backup records deferred retention counts without exposing snapshot names and failure keeps history', async t => {
+ const {Operations}=await import('../src/storage-agent/operations.js');
+ const {adapter}=await isolated(t);
+ const job={id:'proof-job',impact:{type:'protection.run',input:{id:'Nightly'}},logs:[]};
+ const owner={features:{protection:adapter,apply:async()=>({retention:{
+  status:'deferred',candidates:[{name:'pool/private@old',expectedGuid:null}],
+ }})},event:async()=>{},recheck:async()=>{}};
+ await Operations.prototype.executeFeature.call(owner,job);
+ const first=(await adapter.runtime()).Nightly.lastRetentionReview;
+ assert.equal(first.state,'deferred');
+ assert.equal(first.candidateCount,1);
+ assert.equal(Object.hasOwn(first,'candidates'),false);
+ owner.features.apply=async()=>{throw Error('Execution failed');};
+ await Operations.prototype.executeFeature.call(owner,{...job,id:'new-failure',logs:[]});
+ let state=(await adapter.runtime()).Nightly;
+ assert.equal(state.status,'failed');
+ assert.deepEqual(state.lastRetentionReview,first);
+ owner.features.apply=async()=>({snapshot:'pool/private@new'});
+ await Operations.prototype.executeFeature.call(owner,{...job,id:'new-success',logs:[]});
+ state=(await adapter.runtime()).Nightly;
+ assert.equal(state.lastRetentionReview,null);
+});
