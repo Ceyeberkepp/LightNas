@@ -151,3 +151,15 @@ protected storage. The index contains recovery IDs and manifest receipts,
 not object contents, bucket credentials or source paths. Export is not
 import or restore; this preview does not install an index into another
 appliance.
+
+Verify a saved copy offline before using it for disaster recovery:
+
+```sh
+node scripts/check-s3-recovery-index.mjs /absolute/private-export recovery-index.json TRUSTED_SHA256
+```
+
+Use the digest kept separately at export time. A verified export can
+serve as a read-only catalog for the recovery library even if the primary
+index is lost. Recovery still needs the correct configured S3 destination,
+credentials, and intact objects. The check neither installs an index nor
+restores files.

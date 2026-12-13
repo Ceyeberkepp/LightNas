@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createS3BackupCatalog } from '../src/s3-backup-catalog.mjs';
+import { createS3BackupCatalog, openExportedS3RecoveryIndex } from '../src/s3-backup-catalog.mjs';
 import { createS3FileBackupJob } from '../src/s3-backup-file-job.mjs';
 import { NATIVE_S3_OBJECT_LIMIT } from '../src/s3-backup-destination.mjs';
 
@@ -114,4 +116,31 @@ test('failed verification leaves no partial staging output', async t => {
   const staged = createS3FileBackupJob({ ...options, stagingRoot });
   await assert.rejects(staged.restoreToStaging({ id: point.id, path, name: 'recovered.txt' }), /integrity verification/);
   assert.deepEqual(await readdir(stagingRoot), []);
+});
+
+test('reopens a digest-pinned recovery index after local catalog loss and verifies restored bytes', async t => {
+  const { root, options, job } = await fixture(t);
+  const exportRoot = await mkdtemp(join(tmpdir(), 'lightnas-s3-index-'));
+  t.after(() => rm(exportRoot, { recursive: true, force: true }));
+  const point = await job.backup({ path, bytes: Buffer.from('recover this from index') });
+  const name = 'recovery.json';
+  const receipt = await options.catalog.exportTo({ outputRoot: exportRoot, name });
+  await rm(root, { recursive: true, force: true });
+  const index = { exportRoot, name, expectedSha256: receipt.sha256 };
+  const cli = fileURLToPath(new URL('../scripts/check-s3-recovery-index.mjs', import.meta.url));
+  const checked = spawnSync(process.execPath, [cli, exportRoot, name, receipt.sha256], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.equal(JSON.parse(checked.stdout).count, 1);
+  const catalog = await openExportedS3RecoveryIndex(index);
+  assert.equal(catalog.count, 1);
+  assert.equal(catalog.publish, undefined);
+  assert.deepEqual(await catalog.read(point.id), point);
+  const recovered = createS3FileBackupJob({ ...options, catalog });
+  assert.equal((await recovered.restore({ id: point.id, path })).toString(), 'recover this from index');
+  await assert.rejects(createS3FileBackupJob({ ...options, catalog, destination: {...destination, prefix:'other/store'} })
+    .restore({ id: point.id, path }), /different S3 destination/);
+  await assert.rejects(openExportedS3RecoveryIndex({ ...index, expectedSha256: '0'.repeat(64) }), /trusted digest/);
+  await writeFile(join(exportRoot, name), 'tampered');
+  await assert.rejects(openExportedS3RecoveryIndex(index), /trusted digest/);
+  await assert.rejects(stat(root), { code: 'ENOENT' });
 });
