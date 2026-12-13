@@ -171,3 +171,20 @@ test('operator recovery stages from a protected index without writing to S3 or r
  assert.ok(requests.slice(before).every(request=>request.method==='GET'));
  assert.deepEqual(await readFile(join(stagingRoot,args.name)),bytes);
 });
+
+test('stages a multi-chunk file, but a bad final chunk leaves no final or temporary file', async t=>{
+ const { root, options, job, objects }=await fixture(t);
+ const stagingRoot=join(root,'staging');
+ await mkdir(stagingRoot,{mode:0o700});
+ const tail=Buffer.from('second object');
+ const bytes=Buffer.concat([Buffer.alloc(NATIVE_S3_OBJECT_LIMIT,37),tail]);
+ const point=await job.backup({path,bytes});
+ const staged=createS3FileBackupJob({...options,stagingRoot});
+ assert.deepEqual(await staged.restoreToStaging({id:point.id,path,name:'complete.bin'}),
+  {name:'complete.bin',size:bytes.length});
+ assert.deepEqual(await readFile(join(stagingRoot,'complete.bin')),bytes);
+ const last=[...objects.entries()].find(([,chunk])=>chunk.equals(tail))[0];
+ objects.set(last,Buffer.alloc(tail.length,7));
+ await assert.rejects(staged.restoreToStaging({id:point.id,path,name:'bad.bin'}), /integrity verification/);
+ assert.deepEqual(await readdir(stagingRoot),['complete.bin']);
+});

@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
+import { lstat, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   getVerifiedS3BackupObject, normalizeS3BackupDestination, NATIVE_S3_OBJECT_LIMIT, putS3BackupObject,
 } from './s3-backup-destination.mjs';
 import {
-  encodeS3BackupManifest, readS3BackupManifest, reconstructS3BackupFile, S3_MANIFEST_FILE_LIMIT, verifyS3BackupFile,
+  encodeS3BackupManifest, readS3BackupManifest, reconstructS3BackupFile, S3_MANIFEST_FILE_LIMIT, verifyS3BackupFile, writeS3BackupFileToTemporaryHandle,
 } from './s3-backup-manifest.mjs';
 
 import {
-  assertBackupOutputName, publishNewBackupFile, withPrivateBackupDirectory,
+  assertBackupOutputName, publishNewBackupStream, withPrivateBackupDirectory,
 } from './s3-backup-local-state.mjs';
 
 const sha256 = hashInput => createHash('sha256').update(hashInput).digest('hex');
@@ -15,7 +17,7 @@ const receiptFor = bytes => ({ sha256: sha256(bytes), size: bytes.byteLength });
 
 // Internal job foundation. The caller supplies bytes from an approved source
 // and trusted host configuration; optional staging writes only to a new name.
-export function createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, stagingRoot }) {
+export function createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, stagingRoot, stagingExcludedRoot }) {
   const checked = normalizeS3BackupDestination(destination, { configuredEndpoint });
   const endpointIdentity = configuredEndpoint === undefined ? 'aws-commercial' : new URL(configuredEndpoint).origin;
   const destinationId = sha256(JSON.stringify({ endpointIdentity, ...checked }));
@@ -92,9 +94,24 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
     async restoreToStaging({ id, path, name }) {
       assertBackupOutputName(name);
       return withPrivateBackupDirectory(stagingRoot, async (dir, directory) => {
-        const bytes = await restore({ id, path });
-        await publishNewBackupFile(dir, directory, name, bytes);
-        return { name, size: bytes.length };
+        if (stagingExcludedRoot) {
+          const [source, target] = await Promise.all([
+            realpath(stagingExcludedRoot), realpath('/proc/self/fd/' + directory.fd),
+          ]);
+          const [sourceInfo, targetInfo] = await Promise.all([lstat(source, { bigint: true }), directory.stat({ bigint: true })]);
+          if (source === target || source.startsWith(target + '/') || target.startsWith(source + '/') ||
+              (sourceInfo.dev === targetInfo.dev && sourceInfo.ino === targetInfo.ino)) {
+            throw new Error('Recovery staging must be separate from the exported index.');
+          }
+          try {
+            await lstat(join(dir, name));
+            throw new Error('The staged recovery filename already exists.');
+          } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        }
+        const { point, bytes } = await readPoint(id);
+        const { size } = await publishNewBackupStream(dir, directory, name,
+          handle => writeS3BackupFileToTemporaryHandle(bytes, point.manifest, path, readObject, handle));
+        return { name, size };
       });
     },
   });

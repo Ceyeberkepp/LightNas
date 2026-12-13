@@ -78,7 +78,7 @@ export function readS3BackupManifest(bytes, receipt) {
 
 // This library returns only complete, verified bytes. It does not open a
 // restore destination, follow symlinks, or overwrite any filesystem paths.
-async function inspectS3BackupFile(manifestBytes, manifestReceipt, path, readObject, collect) {
+async function inspectS3BackupFile(manifestBytes, manifestReceipt, path, readObject, collect, temporaryHandle) {
   const manifest = readS3BackupManifest(manifestBytes, manifestReceipt);
   s3BackupPathComponents(path);
   const file = manifest.files.find(entry => entry.path === path);
@@ -95,6 +95,7 @@ async function inspectS3BackupFile(manifestBytes, manifestReceipt, path, readObj
     if (sha256(chunk) !== receipt.sha256) throw new Error('A backup object failed integrity verification.');
     whole.update(chunk);
     if (bytes) bytes.set(chunk, offset);
+    if (temporaryHandle) await temporaryHandle.writeFile(chunk);
     offset += chunk.length;
   }
   if (offset !== file.size || whole.digest('hex') !== file.sha256) throw new Error('The restored file failed integrity verification.');
@@ -108,4 +109,10 @@ export function reconstructS3BackupFile(manifestBytes, manifestReceipt, path, re
 // Read and discard each verified chunk. No assembled file stays in memory.
 export function verifyS3BackupFile(manifestBytes, manifestReceipt, path, readObject) {
   return inspectS3BackupFile(manifestBytes, manifestReceipt, path, readObject, false);
+}
+
+// Only pass an exclusive private temporary file. Earlier verified chunks
+// may be written before a later chunk or the final digest fails.
+export function writeS3BackupFileToTemporaryHandle(manifestBytes, manifestReceipt, path, readObject, handle) {
+  return inspectS3BackupFile(manifestBytes, manifestReceipt, path, readObject, false, handle);
 }

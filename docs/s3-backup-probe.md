@@ -190,3 +190,9 @@ node scripts/browse-s3-recovery-index.mjs /absolute/private-export recovery-inde
 Listing IDs is offline and includes every record in the export. Listing
 files reads only the manifest from the configured destination. It does
 not download file contents or prove that their data objects are intact.
+
+Staged recovery verifies and writes one S3 object at a time to a private
+temporary file. The final name becomes visible only after the complete
+file digest matches. An error deletes the temporary copy without affecting
+existing files. Browser download remains bounded; the 32 MiB file limit
+is unchanged in this preview.
