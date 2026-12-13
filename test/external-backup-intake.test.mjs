@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { link, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,13 @@ const bundleId = '93cc1918-6748-44a7-8326-caf73da2bdb8';
 const archive = Buffer.from('external application export');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const entry = { name: 'backup.tar', size: archive.length, sha256: hash(archive) };
+const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+const producerPublicKey = publicKey.export({ type: 'spki', format: 'pem' });
+const signed = (fields = {}, key = privateKey) => {
+  const proof = { version: 1, sourceId, bundleId, ...fields };
+  const payload = Buffer.from(`LightNAS external backup intake v1\n${proof.sourceId}\n${proof.bundleId}\n${proof.manifestSha256}\n`);
+  return { ...proof, signature: sign(null, payload, key).toString('base64url') };
+};
 const fixture = async t => {
   const root = await mkdtemp(join(tmpdir(), 'lightnas-incoming-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -20,16 +27,16 @@ const fixture = async t => {
   const saveManifest = async (fields = {}) => {
     const bytes = Buffer.from(JSON.stringify({ version: 1, sourceId, bundleId, artifacts: [entry], ...fields }));
     await writeFile(join(dir, 'manifest.json'), bytes);
-    return { bundleId, manifestSha256: hash(bytes) };
+    return signed({ manifestSha256: hash(bytes) });
   };
-  return { root, dir, saveManifest, verify: createExternalBackupIntake({ root, sourceId }) };
+  return { root, dir, saveManifest, verify: createExternalBackupIntake({ root, sourceId, producerPublicKey }) };
 };
 
 test('verifies a complete externally produced export without modifying incoming files', async t => {
   const { dir, verify, saveManifest } = await fixture(t);
   const receipt = await saveManifest();
   assert.deepEqual(await verify(receipt), {
-    state: 'checksums-verified', sourceId, bundleId, artifactCount: 1, totalBytes: archive.length,
+    state: 'producer-and-checksums-verified', producerKeySha256: hash(publicKey.export({ type: 'spki', format: 'der' })), sourceId, bundleId, artifactCount: 1, totalBytes: archive.length,
     manifestSha256: receipt.manifestSha256, restoreTested: false,
   });
   assert.deepEqual(await readFile(join(dir, entry.name)), archive);
@@ -75,5 +82,33 @@ test('does not read an oversized artifact or accept a symlinked intake source', 
   await assert.rejects(verify(await saveManifest({ artifacts: [{ ...entry, size: oversized }] })), /did not pass verification/);
   const alias = 'alias-source';
   await symlink(join(root, sourceId), join(root, alias));
-  await assert.rejects(createExternalBackupIntake({ root, sourceId: alias })(await saveManifest()), /did not pass verification/);
+  await assert.rejects(createExternalBackupIntake({ root, sourceId: alias, producerPublicKey })(signed({ sourceId: alias, manifestSha256: (await saveManifest()).manifestSha256 })), /did not pass verification/);
+});
+
+test('requires the registered signer and exact proof scope before reading artifacts', async t => {
+  const { root, verify, saveManifest } = await fixture(t);
+  const { manifestSha256, ...proof } = await saveManifest();
+  const receipt = { ...proof, manifestSha256 };
+  const wrong = generateKeyPairSync('ed25519').privateKey;
+  for (const bad of [
+    signed({ manifestSha256 }, wrong),
+    { ...receipt, sourceId: 'other-source' },
+    { ...receipt, bundleId: 'a3cc1918-6748-44a7-8326-caf73da2bdb8' },
+    { ...receipt, manifestSha256: '0'.repeat(64) },
+    { ...receipt, version: 2 },
+    { ...receipt, signature: receipt.signature + '=' },
+    { ...receipt, signature: undefined },
+    { ...receipt, producerPublicKey },
+  ]) await assert.rejects(verify(bad), /did not pass verification/);
+  assert.throws(() => createExternalBackupIntake({ root, sourceId }), /registered Ed25519/);
+  assert.throws(() => createExternalBackupIntake({ root, sourceId,
+    producerPublicKey: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  }), /registered Ed25519/);
+});
+
+test('a valid producer signature does not excuse altered manifest bytes', async t => {
+  const { verify, saveManifest } = await fixture(t);
+  const receipt = await saveManifest();
+  await saveManifest({ artifacts: [{ ...entry, size: entry.size + 1 }] });
+  await assert.rejects(verify(receipt), /did not pass verification/);
 });

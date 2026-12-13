@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, opendir } from 'node:fs/promises';
 import { isAbsolute, join, normalize } from 'node:path';
@@ -75,16 +75,31 @@ async function checkedFile(dir, name, device, limit, { expectedSize, collect = f
   }
 }
 
-// Ingests no data and creates no share. The caller must select an approved
-// source and supply an independently trusted manifest digest; colocated
-// checksums are not proof of sender identity. This is a point-in-time check.
-export function createExternalBackupIntake({ root, sourceId }) {
+// The producer key comes from trusted appliance configuration, never a bundle.
+export function createExternalBackupIntake({ root, sourceId, producerPublicKey }) {
   if (process.platform !== 'linux' || typeof root !== 'string' || !isAbsolute(root) || root === '/' ||
       normalize(root) !== root || root.endsWith('/') || !valid(SOURCE, sourceId)) {
     throw new TypeError('An operator-configured Linux intake root and source are required.');
   }
-  return async function verifyIncomingBundle({ bundleId, manifestSha256 }) {
-    if (!valid(UUID, bundleId) || !valid(SHA, manifestSha256)) throw invalid();
+  let key;
+  try {
+    if (typeof producerPublicKey !== 'string' || producerPublicKey.length > 256 ||
+        !/^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=]+\r?\n-----END PUBLIC KEY-----(?:\r?\n)?$/.test(producerPublicKey)) throw invalid();
+    key = createPublicKey(producerPublicKey);
+    if (key.asymmetricKeyType !== 'ed25519') throw invalid();
+  } catch {
+    throw new TypeError('An operator-registered Ed25519 public key is required.');
+  }
+  const producerKeySha256 = createHash('sha256').update(key.export({ type: 'spki', format: 'der' })).digest('hex');
+  return async function verifyIncomingBundle(proof) {
+    if (!exact(proof, ['version', 'sourceId', 'bundleId', 'manifestSha256', 'signature'])) throw invalid();
+    const { version, sourceId: claimedSource, bundleId, manifestSha256, signature } = proof;
+    if (version !== 1 || claimedSource !== sourceId || !valid(UUID, bundleId) || !valid(SHA, manifestSha256) ||
+        !valid(/^[A-Za-z0-9_-]{86}$/, signature)) throw invalid();
+    const decoded = Buffer.from(signature, 'base64url');
+    if (decoded.length !== 64 || decoded.toString('base64url') !== signature) throw invalid();
+    const payload = Buffer.from(`LightNAS external backup intake v1\n${sourceId}\n${bundleId}\n${manifestSha256}\n`, 'utf8');
+    if (!verify(null, payload, key, decoded)) throw invalid();
     const handles = [];
     try {
       const intake = await open(root, DIR);handles.push(intake);
@@ -110,7 +125,7 @@ export function createExternalBackupIntake({ root, sourceId }) {
       }
       for (const file of checked) if (!sameFile(file.initial, await lstat(file.path, big))) throw invalid();
       if (!sameDir(initial, await bundle.stat(big)) || !sameDir(initial, await lstat(at(source, bundleId), big))) throw invalid();
-      return { state: 'checksums-verified', sourceId, bundleId, artifactCount: artifacts.length, totalBytes, manifestSha256, restoreTested: false };
+      return { state: 'producer-and-checksums-verified', producerKeySha256, sourceId, bundleId, artifactCount: artifacts.length, totalBytes, manifestSha256, restoreTested: false };
     } catch {
       // Untrusted pathnames and operating system errors stay off user-facing results.
       throw invalid();
