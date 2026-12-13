@@ -1,9 +1,10 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import vm from 'node:vm';
+import {createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible} from '../public/s3-backup-ui.js';
 const read=path=>readFile(new URL('../'+path,import.meta.url),'utf8');
 const data={zfs:{available:true,datasets:[{name:'tank/docs',type:'filesystem',mountpoint:'/mnt/docs',used:100,available:200,encryption:'off',keystatus:'-'}]},protection:{tasks:[],cloudRemotes:[],replicationProfiles:[]},certificates:{certificates:[],requests:[],dnsProfiles:[]}};
-async function script(){return (await read('public/nas-features.js')).replace(/^import[^\n]+\n/,'').split('const observer=new MutationObserver')[0];}
+async function script(){return (await read('public/nas-features.js')).replace(/^import[^\n]+\n/gm,'').split('const observer=new MutationObserver')[0];}
 test('feature screens use the existing LightNAS panels/cards/dialogs and escape host data',async()=>{
- const context={document:{addEventListener:()=>{}},window:{},fetch:async()=>{},setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ const context={document:{addEventListener:()=>{}},window:{},createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,fetch:async()=>{},setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
  context.data=data;const markup=vm.runInContext('datasetMarkup(data.zfs)+protectionMarkup(data.protection)+certificatesMarkup(data.certificates)',context);
  for(const label of ['Create dataset','Add volume','Take snapshot','Add','Create CSR','DNS authenticator','ACME certificate'])assert.ok(markup.includes(label));assert.match(markup,/class="panel dataset-card"/);assert.match(markup,/class="storage-row"|class="storage-list"/);assert.doesNotMatch(markup,/TrueNAS|<style|style=/);
  context.evil={available:true,datasets:[{...data.zfs.datasets[0],name:'<script>bad</script>'}]};assert.doesNotMatch(vm.runInContext('datasetMarkup(evil)',context),/<script>/);
@@ -11,6 +12,33 @@ test('feature screens use the existing LightNAS panels/cards/dialogs and escape 
 });
 test('enhancement runs again after existing app replaces its content without adding global navigation',async()=>{
  let host={dataset:{},innerHTML:''};const content={isConnected:true,contains:value=>value===host,querySelector:selector=>selector==='.dataset-workspace'?host:null};
- const context={document:{addEventListener:()=>{},querySelector:selector=>selector==='#content'?content:null},window:{LightNASOverview:{appliance:{role:'administrator'}}},location:{hash:'#pools'},fetch:async()=>({ok:true,json:async()=>data}),setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ const context={document:{addEventListener:()=>{},querySelector:selector=>selector==='#content'?content:null},createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,window:{LightNASOverview:{appliance:{role:'administrator'}}},location:{hash:'#pools'},fetch:async()=>({ok:true,json:async()=>data}),setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
  await vm.runInContext('enhance()',context);assert.match(host.innerHTML,/tank\/docs/);const old=host;host={dataset:{},innerHTML:''};await vm.runInContext('enhance()',context);assert.match(host.innerHTML,/tank\/docs/);assert.notEqual(host,old);
+});
+
+test('backup schedule and job detail distinguish success history, estimated times, and disabled jobs',async()=>{
+ const context={document:{addEventListener:()=>{}},window:{},createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ const timing={scheduleState:'awaiting-scheduler',lastAttempt:'2026-12-12T05:00:00Z',lastSuccess:'2026-12-11T05:00:00Z'};
+ const main={id:'Nightly',kind:'snapshot',enabled:true,schedule:{frequency:'daily'},runtime:{status:'failed'},timing,nextRun:'2026-12-13T05:00:00Z'};
+ context.jobs={...data.protection,tasks:[main,{...main,id:'Disabled',enabled:false}]};
+ const table=vm.runInContext('protectionMarkup(jobs)',context);
+ assert.match(table,/Estimated: 2026-12-13T05:00:00Z/);
+ assert.match(table,/<span>Disabled<\/span>/);
+ const detail=vm.runInContext('backupTimingText(jobs.tasks[0])',context);
+ assert.match(detail,/Latest status: failed/);
+ assert.match(detail,/Last attempt: 2026-12-12T05:00:00Z/);
+ assert.match(detail,/Last successful run: 2026-12-11T05:00:00Z/);
+ assert.match(detail,/does not prove a restore/);
+});
+
+test('the existing backup table shows schedule evidence alongside opt-in native S3 controls', async()=>{
+ const context={document:{addEventListener(){}},window:{LightNASOverview:{appliance:{role:'administrator',nativeS3FileJobs:true}}},
+  createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,setTimeout};
+ vm.createContext(context);vm.runInContext(await script(),context);
+ context.jobs={...data.protection,tasks:[{id:'Offsite',kind:'replication',enabled:true,schedule:{frequency:'daily'},
+  runtime:{status:'failed'},timing:{scheduleState:'due'},nextRun:'2026-12-12T05:00:00Z',retention:7}]};
+ const markup=vm.runInContext('protectionMarkup(jobs)',context);
+ assert.match(markup,/Due: 2026-12-12T05:00:00Z/);
+ assert.match(markup,/S3 recovery points/);
+ assert.match(markup,/Replication connection/);
 });

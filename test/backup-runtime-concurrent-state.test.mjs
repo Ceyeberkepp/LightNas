@@ -60,3 +60,50 @@ test('an errored first state update reports its failure without permanently bloc
  await recovery;
  assert.deepEqual((await adapter.runtime()).CriticalBackup,{status:'failed',error:'Read failed'});
 });
+
+test('retains last successful run independently of a later failed attempt and clears stale errors on recovery', async t => {
+ const {adapter}=await isolated(t);
+ const first='2026-12-12T04:01:00.000Z', failed='2026-12-12T05:01:00.000Z', latest='2026-12-12T06:01:00.000Z';
+ const scheduled={id:'Nightly',enabled:true,schedule:{frequency:'daily',time:'04:00'}};
+ adapter.registry=async()=>({tasks:[scheduled]});
+ await adapter.record('Nightly',{status:'succeeded',lastRun:first});
+ await adapter.record('Nightly',{status:'failed',lastRun:failed,error:'remote unavailable',nextRun:'2001-01-01T04:00:00.000Z'});
+ const [task]=(await adapter.inventory()).tasks;
+ assert.deepEqual(task.timing,{scheduleState:'due',lastAttempt:failed,lastSuccess:first});
+ assert.equal(task.runtime.status,'failed');
+ await adapter.record('Nightly',{status:'succeeded',lastRun:latest,lastJob:'newest'});
+ await adapter.record('Nightly',{status:'queued',lastJob:'newest'});
+ const state=(await adapter.runtime()).Nightly;
+ assert.equal(state.status,'succeeded');
+ assert.equal(state.lastSuccess,latest);
+ assert.equal(state.error,null);
+});
+
+test('does not label an estimate, disabled job, or manual job as actually scheduled', async t => {
+ const {adapter}=await isolated(t);
+ const schedule={frequency:'daily',time:'04:00'};
+ adapter.registry=async()=>({tasks:[
+  {id:'Waiting',enabled:true,schedule},{id:'Disabled',enabled:false,schedule},
+  {id:'Manual',enabled:true,schedule:{frequency:'on-demand'}},
+ ]});
+ const [waiting,disabled,manual]=(await adapter.inventory()).tasks;
+ assert.equal(waiting.timing.scheduleState,'awaiting-scheduler');
+ assert.match(waiting.nextRun,/T04:00:00.000Z$/);
+ assert.equal(disabled.timing.scheduleState,'disabled');
+ assert.equal(manual.timing.scheduleState,'on-demand');
+ assert.equal(disabled.nextRun,null);
+ assert.equal(manual.nextRun,null);
+});
+
+test('a prior journal success cannot hide a newer persisted failure', async t => {
+ const {FeatureAdapter}=await import('../src/storage-agent/features.js');
+ const {adapter}=await isolated(t);
+ adapter.registry=async()=>({tasks:[{id:'Nightly',enabled:true,schedule:{frequency:'daily',time:'04:00'}}]});
+ await adapter.record('Nightly',{lastJob:'old-job',status:'succeeded',lastRun:'2026-12-11T04:00:00Z'});
+ await adapter.record('Nightly',{status:'failed',lastRun:'2026-12-12T04:00:00Z',error:'plan failed'});
+ const features=new FeatureAdapter({protection:adapter,datasets:{},kubernetes:{},certificates:{}});
+ features.ops={jobs:new Map([['old-job',{status:'succeeded',progress:100,logs:[]} ]])};
+ const [task]=(await features.protectionInventory()).tasks;
+ assert.equal(task.runtime.status,'failed');
+ assert.equal(task.timing.lastSuccess,'2026-12-11T04:00:00Z');
+});

@@ -1,0 +1,129 @@
+# Native S3 backup: read-only destination probe
+
+This server-side module uses S3 directly, without rclone or an AWS account
+for self-hosted S3-compatible storage. The probe accepts a path-style HTTPS
+origin from trusted host configuration, not from a user request, and never
+follows redirects. The endpoint must have a certificate trusted by the host.
+AWS remains optional and uses regional endpoints and a required expected
+bucket owner. The probe supports temporary credentials and never returns
+credentials. Existing rclone destinations are unchanged.
+
+[HeadBucket](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html)
+checks bucket access, not object read/write permissions under the reserved
+prefix. The AWS path also checks the expected owner; compatible services do
+not make that AWS ownership claim. The probe does not guess whether generic
+denial statuses mean an inaccessible or missing bucket.
+
+In the existing **Backups** window, an administrator can select **Check native
+S3**. It sends an empty authenticated request; browser-provided endpoints,
+bucket names, prefixes and credentials are rejected. Configure one destination
+from the host (not from a shell command line, web form, or repository). Set the
+following variables in a root-controlled, non-world-readable environment file
+for the LightNAS service, then load it through the normal service configuration:
+
+| Variable | Use |
+| --- | --- |
+| `LIGHTNAS_S3_BACKUP_ENDPOINT` | HTTPS origin for a compatible server; omit for AWS |
+| `LIGHTNAS_S3_BACKUP_REGION` | Signing region |
+| `LIGHTNAS_S3_BACKUP_BUCKET` | Existing bucket |
+| `LIGHTNAS_S3_BACKUP_PREFIX` | Reserved, non-empty backup prefix |
+| `LIGHTNAS_S3_BACKUP_OWNER` | Required 12-digit AWS bucket owner; omit for compatible storage |
+| `LIGHTNAS_S3_BACKUP_ACCESS_KEY_ID` | Scoped service access key |
+| `LIGHTNAS_S3_BACKUP_SECRET_ACCESS_KEY` | Corresponding service secret |
+| `LIGHTNAS_S3_BACKUP_SESSION_TOKEN` | Optional temporary session token |
+
+Use credentials dedicated to the configured destination. This button neither
+writes nor schedules backups.
+
+## Object transfer foundation
+
+The server-side library also supports a bounded single-object transfer (up to
+8 MiB), used by the opt-in file job. It addresses objects by SHA-256
+under the configured prefix, signs the checksum and conditional PUT, and
+requires an independently retained digest-and-length receipt to return any
+restored bytes. A pre-existing object is not considered verified until that
+read succeeds. The test uses a disposable loopback HTTP fixture, not a live
+S3 account. S3-compatible providers still need independent qualification for
+conditional writes and checksum headers.
+
+## Versioned file manifest
+
+A canonical version 1 manifest lists relative file paths, byte counts, whole
+file SHA-256 digests, and ordered object receipts. A trusted catalog must
+retain the manifest receipt separately so the target cannot substitute
+another recovery point. The reader validates the manifest, verifies each
+object, and returns only a complete file that matches its saved digest.
+It never writes to the filesystem. This prototype is bounded to 32 MiB per
+file. Large file and scheduled workflows are not wired yet.
+
+## Local recovery-point catalog
+
+The catalog stores only recovery-point IDs, timestamps, a destination binding
+identifier, and manifest digests and lengths. It separates this trusted record
+from the object store. It publishes a complete record atomically without
+replacing an existing one and verifies stored records when reopening them.
+Select a private local directory owned by the LightNAS service. The catalog backs the opt-in file job. For offsite disaster
+recovery, make a separate protected copy of the catalog; the remote objects
+alone are not a trusted recovery-point index.
+
+## Verified single-file job
+
+The internal file job accepts up to 32 MiB of already-selected source bytes,
+splits them into chunks, and reads each chunk and the manifest back from S3
+before publishing a recovery point. A restore reloads that point from the
+local catalog, checks that it matches the configured destination, and returns
+only verified bytes. No live job, filesystem source picker, restore download,
+or scheduler calls this library yet. Failed jobs do not publish a recovery
+point; some unreferenced remote objects can remain, and the job never deletes
+objects that another recovery point might use.
+
+The file job can also place verified bytes under a new filename in an
+operator-configured private staging directory. The name cannot contain
+directories, and an existing file or symlink is never replaced. The completed
+file is published atomically; failed integrity checks leave no staging file.
+This remains an internal operation, not a live restore-in-place control.
+
+An internal source reader can preview a single file under an
+operator-approved local source directory, then hand the reviewed bytes to
+the verified backup job. It uses relative paths and descriptor-bound reads,
+rejects symlinks, hard links, and other-device mounts, and refuses a file
+that changed or was replaced after the preview. Choose and protect the
+source mount layout on the host; same-device bind mounts are not detected
+by this check. A source revision is not an authorization token; the admin API requires a separate confirmation.
+
+## Opt-in single-file preview and approval API
+
+The file job API is disabled unless the host sets
+`LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS=1` together with the S3 destination and
+credentials above, an approved `LIGHTNAS_S3_BACKUP_SOURCE_ROOT`, and a separate
+private `LIGHTNAS_S3_BACKUP_CATALOG_ROOT`. The latter two cannot overlap.
+The admin-only preview accepts a relative logical file path and shows the exact
+destination. Execution requires affirmative, single-use confirmation in the
+same authenticated browser session, within two minutes. If the source changes
+after preview, the job fails without sending file data. The API is tested
+locally with a simulated S3 endpoint. When enabled on the host, the Backups tab adds **Back up file to S3** for
+administrators. It prompts for the relative source, shows its size and exact
+destination, and requires a separate **Run this backup** confirmation. A
+successful job returns a recovery-point ID. Cancel does not run a backup.
+There is no scheduled job or restore-in-place UI.
+
+## Browse and download a verified recovery point
+
+On a host that enables native file jobs, an administrator can open **S3
+recovery points** in Backups. The list is filtered to the current destination
+and exposes only the recovery-point ID and creation time. Selecting a point
+loads its verified manifest. **Download verified file** streams no partial
+data: the server first validates the manifest, every chunk, and the complete
+file, then responds with a no-cache binary attachment. A download does not
+write to existing appliance paths. This remains a small-file preview, not a
+scheduled backup, restore-in-place, or full system recovery workflow.
+
+## HTTPS qualification
+
+The integration test uses an ephemeral loopback HTTPS endpoint and test-only
+keys. It verifies that the client rejects the untrusted certificate, then
+accepts the same server with explicit CA trust. The fixture checks SigV4 on
+the actual HEAD, conditional PUT, and GET requests, including duplicate
+objects, and the test verifies the recovered bytes. The test requires the
+OpenSSL command-line tool; it does not establish compatibility with any
+production S3 provider.

@@ -112,7 +112,7 @@ export class Operations extends EventEmitter {
   try{j.status='running';await this.event(j,'Rechecking exact object and approved feature policy',10);await this.recheck(j);
    if(j.cancelRequested){j.status='cancelled';await this.event(j,'Cancelled before feature commit',100);return;}
    j.commitStarted=true;await this.event(j,'Entering approved feature commit; cancellation closed',40);
-   j.result=await this.features.apply(j.impact);j.status='succeeded';if(j.impact.type==='protection.run')await this.features.protection?.record?.(j.impact.input.id,{lastJob:j.id,status:j.status,lastRun:new Date().toISOString()});await this.event(j,'Feature operation verified and completed',100);
+   j.result=await this.features.apply(j.impact);j.status='succeeded';if(j.impact.type==='protection.run')await this.features.protection?.record?.(j.impact.input.id,{lastJob:j.id,status:j.status,lastRun:new Date().toISOString(),...(j.result?.verifiedReplica?{verifiedReplica:j.result.verifiedReplica}:{})});await this.event(j,'Feature operation verified and completed',100);
   }catch(error){j.status='failed';j.logs.push(error.message);j.rollback={available:false,inspectionRequired:!!j.commitStarted,reason:j.impact.rollback,recovery:error.recovery||null};if(j.impact.type==='protection.run')try{await this.features.protection?.record?.(j.impact.input.id,{lastJob:j.id,status:j.status,lastRun:new Date().toISOString(),error:error.message});}catch{j.logs.push('Task status could not be persisted');}await this.event(j,'Feature operation failed; inspect recovery metadata',100);}
   finally{this.busy=false;}
  }
