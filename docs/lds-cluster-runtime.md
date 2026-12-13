@@ -1,7 +1,7 @@
 # LDS fixed-membership cluster runtime (development only)
 
 Use explicitly selected private directories on already-mounted storage. No raw disk
-commands are performed. Each of three or more independent replica nodes needs
+commands are performed. Each configured replica node needs
 its own state directory (mode 0700), distinct TLS identity, and cluster CA.
 Place `ca.pem`, `cert.pem`, `key.pem` and `cluster.json` inside each directory,
 owned by the service user with mode 0600. Certificates must match the endpoint
@@ -14,7 +14,7 @@ Replica configuration example (replace address and pin):
 Run `bash scripts/lds-cluster.sh /absolute/private/state serve` on each replica.
 
 The single namespace owner uses configuration mode `namespace` and a `peers`
-array of exactly 3, 5, 7 or 9 entries, each with unique `id`, `domain`,
+array of exactly 2, 3, 5, 7 or 9 entries, each with unique `id`, `domain`,
 `url` (HTTPS origin), and `fingerprint` (colon-separated uppercase SHA-256).
 Replica certificates and endpoints must be distinct. The configured failure
 domains are operator assertions, not verified hardware isolation.
@@ -39,7 +39,14 @@ metadata WAL through another process. Cluster identity, endpoints and
 credentials are bound at initialization; changes require a deliberate
 migration. Never remove the binding to bypass this check.
 
-Chunk writes require a durable majority. Missing copies can be repaired from
+Chunk writes require a durable majority. A new two-replica namespace requires
+both independent replicas for file data writes. With one down, existing data
+can still be read from the other verified copy while the metadata owner is up;
+an attempted data write cannot replace the committed version. Three replicas
+can tolerate one replica outage for data writes. Do not change a bound
+three-replica namespace to two in place; migrate deliberately instead.
+
+Missing copies can be repaired from
 verified replicas; corrupt copies are not overwritten. Mutable namespace
 metadata still lives on a single owner: this is **not** metadata HA, a fully
 writable FUSE filesystem, or production-qualified storage. A backup of the

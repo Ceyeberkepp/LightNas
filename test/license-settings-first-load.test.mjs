@@ -74,7 +74,7 @@ test('background settings lookup does not erase a key being typed',async()=>{
 
 test('submitting a license keeps Admin Center Settings selected', async () => {
   const state={view:'admin',adminSection:'settings',software:{version:'test'}};
-  const rendered=[], messages=[], fields={};
+  const rendered=[], messages=[], supportRefresh=[], fields={};
   const target={error:{textContent:'old error'},elements:{licenseKey:{value:'fixture-key'}},
     reset(){this.elements.licenseKey.value='';}};
   let submit=null;
@@ -93,7 +93,9 @@ test('submitting a license keeps Admin Center Settings selected', async () => {
       return {version:'0.12.0'};
 
     },
-    render:view=>rendered.push(view), toast:message=>messages.push(message)
+    render:view=>rendered.push(view), toast:message=>messages.push(message),
+    resetSupportStatus:()=>supportRefresh.push('reset'),
+    loadSupportStatus:async force=>supportRefresh.push(force)
   });
   const begin=app.indexOf("  $('[data-license-form]', $('#content'))?.addEventListener('submit'");
   const end=app.indexOf("  $('[data-action=\"open-logs-modal\"]'",begin);
@@ -103,6 +105,7 @@ test('submitting a license keeps Admin Center Settings selected', async () => {
   assert.equal(state.adminSection,'settings');
   await flush();
   assert.deepEqual(rendered,[]);
+  assert.deepEqual(supportRefresh,['reset',true]);
   assert.equal(fields['[data-license-status="verification"]'].textContent,'Verified');
   assert.equal(fields['[data-license-status="instance"]'].textContent,'test-instance');
   assert.equal(state.license.verified,true);
