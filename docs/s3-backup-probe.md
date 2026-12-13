@@ -33,5 +33,18 @@ for the LightNAS service, then load it through the normal service configuration:
 | `LIGHTNAS_S3_BACKUP_SESSION_TOKEN` | Optional temporary session token |
 
 Use credentials dedicated to the configured destination. This button neither
-writes nor schedules backups. Next: test a dedicated object round trip and
-verify restored checksums before enabling scheduled backups.
+writes nor schedules backups.
+
+## Object transfer foundation
+
+The server-side library also supports a bounded single-object transfer (up to
+8 MiB), not yet called by an appliance job. It addresses objects by SHA-256
+under the configured prefix, signs the checksum and conditional PUT, and
+requires an independently retained digest-and-length receipt to return any
+restored bytes. A pre-existing object is not considered verified until that
+read succeeds. The test uses a disposable loopback HTTP fixture, not a live
+S3 account. S3-compatible providers still need independent qualification for
+conditional writes and checksum headers.
+
+Next: durable manifests, chunking for large datasets, and an approved
+file-level job that verifies restore before scheduled backups are enabled.
