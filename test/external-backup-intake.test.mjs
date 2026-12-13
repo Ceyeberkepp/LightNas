@@ -4,7 +4,7 @@ import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createExternalBackupIntake, createExternalBackupRecoveryCheck, createExternalBackupSealer } from '../src/external-backup-intake.mjs';
+import { createExternalBackupIntake, createExternalBackupRecoveryCheck, createExternalBackupRecoveryRehearsal, createExternalBackupSealer } from '../src/external-backup-intake.mjs';
 
 const sourceId = 'external-system';
 const bundleId = '93cc1918-6748-44a7-8326-caf73da2bdb8';
@@ -233,4 +233,43 @@ test('an intact object does not count as a backup without its published index', 
   await rm(join(storeRoot, `${sourceId}.${bundleId}.json`));
   assert.deepEqual(await readdir(storeRoot), [result.object]);
   await assert.rejects(createExternalBackupRecoveryCheck(config)(bundleId), /did not pass recovery verification/);
+});
+
+test('rehearses raw artifact recovery offline and cleans only its disposable copy', async t => {
+  const { root, dir, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const rehearsalRoot = await privateStore(t);
+  const config = { root, sourceId, producerPublicKey, storeRoot, rehearsalRoot };
+  const receipt = await createExternalBackupSealer(config)(await saveManifest());
+  await rm(dir, { recursive: true });
+  await mkdir(join(rehearsalRoot, '.rehearsal-existing'));
+  await writeFile(join(rehearsalRoot, '.rehearsal-existing', 'keep'), 'untouched');
+  const run = createExternalBackupRecoveryRehearsal(config);
+  for (const result of await Promise.all([run(bundleId), run(bundleId)])) {
+    assert.equal(result.state, 'artifact-recovery-rehearsal-passed');
+    assert.equal(result.artifactCopyTested, true);
+    assert.equal(result.restoreTested, false);
+    assert.equal(result.totalBytes, archive.length);
+  }
+  assert.deepEqual(await readdir(rehearsalRoot), ['.rehearsal-existing']);
+  assert.equal(await readFile(join(rehearsalRoot, '.rehearsal-existing', 'keep'), 'utf8'), 'untouched');
+  const stored = join(storeRoot, receipt.object, sourceId, bundleId, entry.name);
+  assert.deepEqual(await readFile(stored), archive);
+  await writeFile(stored, Buffer.alloc(archive.length, 23));
+  await assert.rejects(run(bundleId), /did not pass recovery verification/);
+  assert.deepEqual(await readdir(rehearsalRoot), ['.rehearsal-existing']);
+});
+
+test('rejects a rehearsal in the sealed store or an exposed scratch directory', async t => {
+  const { root, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const config = { root, sourceId, producerPublicKey, storeRoot };
+  await createExternalBackupSealer(config)(await saveManifest());
+  await assert.rejects(createExternalBackupRecoveryRehearsal({ ...config, rehearsalRoot: storeRoot })(bundleId),
+    /separate from the backup store/);
+  const exposed = await privateStore(t);
+  await chmod(exposed, 0o755);
+  await assert.rejects(createExternalBackupRecoveryRehearsal({ ...config, rehearsalRoot: exposed })(bundleId),
+    /private rehearsal root/);
+  assert.deepEqual(await readdir(exposed), []);
 });

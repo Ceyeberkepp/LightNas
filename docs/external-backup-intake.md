@@ -59,7 +59,17 @@ incoming share can be offline. Missing data, corrupt data, or mismatched
 receipt metadata all fail closed. Keep the trusted public key used for the
 backup available after any key rotation.
 
-The verifier, sealer, and recovery check are not wired to the appliance UI or a public
+These functions are not wired to the appliance UI or a public
 endpoint. A sealed copy is protected from this intake operation overwriting
-it, not immutable against administrators. Next: recovery rehearsal to a disposable destination. A byte check is
-not an application restore.
+it, not immutable against administrators. A byte check is not an application restore.
+
+## Disposable recovery rehearsal
+
+Configure a separate service-owned 0700 scratch root that is not a backup
+store, incoming share, live restore path, or alias of any of them. The
+rehearsal checks the indexed receipt, streams a fresh copy of the raw
+artifacts, and verifies that copy against the original signed manifest.
+It removes only the scratch directory it created. It does not publish or
+extract the copied archives, mount volumes, or restore an application.
+`artifactCopyTested: true` records that the artifacts were copied and verified;
+`restoreTested: false` means application recovery still needs a separate test.

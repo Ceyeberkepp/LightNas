@@ -206,7 +206,11 @@ export function createExternalBackupSealer({ storeRoot, ...config }) {
 
 // Rechecks a receipt-indexed object without creating any file or contacting the
 // producer. A successful check is byte-level evidence, not a restore.
-export function createExternalBackupRecoveryCheck({ storeRoot, sourceId, producerPublicKey }) {
+export function createExternalBackupRecoveryCheck(config) {
+  return createRecoveryCheck(config);
+}
+
+function createRecoveryCheck({ storeRoot, sourceId, producerPublicKey }, copyTo) {
   const config = { root: storeRoot, sourceId, producerPublicKey };
   createVerifier(config);
   return async function checkSealedBundle(bundleId) {
@@ -228,18 +232,57 @@ export function createExternalBackupRecoveryCheck({ storeRoot, sourceId, produce
       const original = await object.stat(big);
       if (original.dev !== stat.dev || original.uid !== stat.uid || (original.mode & 0o077n) !== 0n ||
           !sameFile(receiptFile.initial, await lstat(at(object, 'receipt.json'), big))) throw invalid();
-      const evidence = await createVerifier(config, undefined, object)(receipt.proof);
+      const copy = copyTo && await copyTo(bundleId);
+      const evidence = await createVerifier(config, copy?.bundle, object)(receipt.proof);
       for (const key of ['producerKeySha256', 'artifactCount', 'totalBytes', 'manifestSha256']) {
         if (evidence[key] !== receipt[key]) throw invalid();
       }
       if (!sameFile(receiptFile.initial, await lstat(receiptFile.path, big)) ||
           !sameFile(receiptFile.initial, await lstat(at(object, 'receipt.json'), big)) ||
           !sameDir(original, await lstat(at(store, receipt.object), big))) throw invalid();
+      if (copy) {
+        const copied = await createVerifier({ ...config, root: copy.stage })(receipt.proof);
+        if (JSON.stringify(copied) !== JSON.stringify(evidence)) throw invalid();
+        return { ...evidence, state: 'artifact-recovery-rehearsal-passed', artifactCopyTested: true };
+      }
       return { ...evidence, state: 'sealed-copy-reverified' };
     } catch {
       throw new Error('The sealed backup did not pass recovery verification.');
     } finally {
       await Promise.allSettled([object, store].filter(Boolean).map(handle => handle.close()));
+    }
+  };
+}
+
+// Copies only raw artifacts to a new private scratch directory, rechecks them,
+// and then removes that directory. The application itself is never restored.
+export function createExternalBackupRecoveryRehearsal({ rehearsalRoot, ...config }) {
+  createRecoveryCheck(config);
+  if (typeof rehearsalRoot !== 'string' || !isAbsolute(rehearsalRoot) || normalize(rehearsalRoot) !== rehearsalRoot ||
+      rehearsalRoot === '/' || rehearsalRoot.endsWith('/')) throw new TypeError('A private rehearsal root is required.');
+  return async function rehearseSealedBundle(bundleId) {
+    const [scratchPath, storePath] = await Promise.all([realpath(rehearsalRoot), realpath(config.storeRoot)]);
+    if (scratchPath === storePath || scratchPath.startsWith(storePath + '/') || storePath.startsWith(scratchPath + '/')) {
+      throw new Error('The rehearsal root must be separate from the backup store.');
+    }
+    const scratch = await open(rehearsalRoot, DIR);
+    let stage;
+    try {
+      const info = await scratch.stat(big);
+      const storeInfo = await lstat(storePath, big);
+      if (info.uid !== BigInt(process.getuid()) || (info.mode & 0o077n) !== 0n ||
+          (storeInfo.ino === info.ino && storeInfo.dev === info.dev)) throw new Error('A private rehearsal root is required.');
+      return await createRecoveryCheck(config, async id => {
+        stage = await mkdtemp(at(scratch, '.rehearsal-'));
+        const source = join(stage, config.sourceId);
+        const bundle = join(source, id);
+        await mkdir(source, { mode: 0o700 });
+        await mkdir(bundle, { mode: 0o700 });
+        return { stage, bundle };
+      })(bundleId);
+    } finally {
+      try { if (stage) await rm(stage, { recursive: true, force: true }); }
+      finally { await scratch.close(); }
     }
   };
 }
