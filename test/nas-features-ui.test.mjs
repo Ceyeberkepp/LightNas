@@ -57,3 +57,30 @@ test('backup summary calls out failed and due jobs without double-counting or fl
   '3 need attention · 2 latest attempts failed · 2 due · 2 with no recorded success · 1 awaiting scheduler');
  assert.equal(vm.runInContext('backupAttentionSummary([])',context),'No enabled backup jobs.');
 });
+
+test('attention filter shows only enabled failed or due jobs and clears invisible selection',async()=>{
+ let focused=0;
+ const context={document:{addEventListener:()=>{}},window:{},setTimeout,
+  panel:{innerHTML:'',querySelector:()=>({focus(){focused++;}})}};
+ vm.createContext(context);vm.runInContext(await script(),context);
+ const task=(id,enabled,status,state)=>({id,enabled,kind:'snapshot',retention:7,schedule:{frequency:'daily'},
+  runtime:{status},timing:{scheduleState:state}});
+ context.jobs={...data.protection,tasks:[
+  task('Healthy',true,'succeeded','scheduled'),
+  task('Failed',true,'failed','scheduled'),
+  task('Due',true,'succeeded','due'),
+  task('Disabled',false,'failed','due'),
+ ]};
+ vm.runInContext("inventory={protection:jobs};selectedTask='Healthy';toggleBackupAttention(panel);",context);
+ assert.match(context.panel.innerHTML,/aria-pressed="true"/);
+ assert.match(context.panel.innerHTML,/data-nf-select="Failed"/);
+ assert.match(context.panel.innerHTML,/data-nf-select="Due"/);
+ assert.doesNotMatch(context.panel.innerHTML,/data-nf-select="(?:Healthy|Disabled)"/);
+ assert.doesNotMatch(context.panel.innerHTML,/data-nf-action="task-run"/);
+ assert.equal(vm.runInContext('selectedTask',context),'');
+ vm.runInContext("jobs.tasks=[];panel.innerHTML=protectionMarkup(jobs);",context);
+ assert.match(context.panel.innerHTML,/No failed or due enabled jobs/);
+ vm.runInContext('toggleBackupAttention(panel);',context);
+ assert.match(context.panel.innerHTML,/aria-pressed="false"/);
+ assert.equal(focused,2);
+});
