@@ -395,3 +395,37 @@ test('deterministic replacement after final identity read survives fresh-adapter
   assert.deepEqual(commands.map(c=>c.args[0]),['snapshot']);
  }
 });
+
+test('verified offsite snapshot evidence is persisted, bound to the pinned profile and never implies a restore',async()=>{
+ const {adapter,impact}=isolatedJob({replication:true});
+ adapter.retentionDelete=null;
+ const profile={name:'RemoteBackup',host:'backup.example',user:'backup',port:22,hostKeyFingerprint:digest(FIXTURE_HOST_KEY)};
+ const target='backup/data';
+ impact.context.task.target=target;
+ impact.context.task.schedule={frequency:'on-demand'};
+ impact.context.profile=profile;
+ const snapshot=created.split('@')[1],remoteSnapshot=target+'/'+snapshot+'@'+snapshot;
+ impact.context.remoteVerification.snapshot=remoteSnapshot;
+ impact.context.remoteVerification.target.args[impact.context.remoteVerification.target.args.length-1]='zfs get -H -o value guid '+remoteSnapshot;
+ const result=await adapter.apply(impact);
+ assert.equal(result.retention.status,'deferred');
+ assert.equal(result.verifiedReplica.guid,'81234567');
+ assert.equal(result.verifiedReplica.remoteSnapshot,remoteSnapshot);
+ await adapter.record('BackupTask',{status:'succeeded',verifiedReplica:result.verifiedReplica});
+ // Simulate a later unsuccessful backup. The historical verified point stays.
+ await adapter.record('BackupTask',{status:'failed'});
+ const reopened=new ProtectionAdapter({dir:FIXTURE_DIR,run:()=>assert.fail('Inventory must not contact an appliance')});
+ const registry={tasks:[impact.context.task],replicationProfiles:[profile]};
+ reopened.registry=async()=>registry;
+ let [task]=(await reopened.inventory()).tasks;
+ assert.equal(task.runtime.status,'failed');
+ assert.equal(task.runtime.verifiedReplica,undefined);
+ assert.deepEqual(task.recovery,{state:'verified-at-backup',sourceSnapshot:created,remoteSnapshot,guid:'81234567',verifiedAt:result.verifiedReplica.verifiedAt});
+ registry.replicationProfiles=[{...profile,hostKeyFingerprint:digest('replacement host key')}];
+ [task]=(await reopened.inventory()).tasks;
+ assert.deepEqual(task.recovery,{state:'not-verified'});
+ registry.replicationProfiles=[profile];
+ await reopened.record('BackupTask',{verifiedReplica:{...result.verifiedReplica,remoteSnapshot:'wrong/snapshot@backup'}});
+ [task]=(await reopened.inventory()).tasks;
+ assert.deepEqual(task.recovery,{state:'not-verified'});
+});

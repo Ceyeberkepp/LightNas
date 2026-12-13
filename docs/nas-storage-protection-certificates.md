@@ -45,3 +45,9 @@ App logos come from trusted catalog image hosts or the [selfh.st icon collection
 ## Verification limits
 
 Tests execute approved-job, scheduler, rendering and validation paths, use real OpenSSL for certificate/CSR generation, and mock ZFS, SSH, rclone, DNS/provider and privileged filesystem operations. No live pool mutation, cloud transfer, remote receive, DNS challenge, full installer execution or visual browser regression has been verified in this environment. The Chromium download failed, so DOM/rendering checks do not substitute for visual desktop/mobile checks on an appliance.
+
+A verified ZFS replication run records its source and remote snapshot names,
+matching snapshot GUID and verification time in the Backups job details.
+This proof is historical. It is hidden if the replication destination or
+pinned SSH identity changes, and reading it does not contact the other
+appliance, restore data, or prove that the snapshot remains available.

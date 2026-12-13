@@ -18,6 +18,25 @@ export function nextRun(schedule,now=new Date()){
  else{next.setUTCHours(hour,minute);if(schedule.frequency==='weekly'){let days=(schedule.weekday-next.getUTCDay()+7)%7;if(days===0&&next<=now)days=7;next.setUTCDate(next.getUTCDate()+days);}else if(next<=now)next.setUTCDate(next.getUTCDate()+1);}
  return next.toISOString();
 }
+const replicaProfileBinding=profile=>digest([profile.name,profile.host,profile.user,profile.port,profile.hostKeyFingerprint||null]);
+function recoveryEvidence(task,profiles,stored){
+ if(task.kind!=='replication')return undefined;
+ const profile=profiles.find(p=>p.name===task.profile);
+ if(!stored||!profile||stored.profileBinding!==replicaProfileBinding(profile)||
+    stored.source!==task.source||stored.target!==task.target||stored.profile!==task.profile){
+  return {state:'not-verified'};
+ }
+ // Historical evidence only. Reading Backups neither contacts the remote nor
+ // proves the snapshot remains available or has been restored.
+ const {sourceSnapshot,remoteSnapshot,guid,verifiedAt}=stored;
+ const prefix=task.source+'@lightnas-'+task.id+'-';
+ if(typeof sourceSnapshot!=='string'||!sourceSnapshot.startsWith(prefix)||
+    !/^\d+$/.test(sourceSnapshot.slice(prefix.length))||typeof guid!=='string'||!/^\d{1,20}$/.test(guid)||
+    typeof verifiedAt!=='string'||!Number.isFinite(Date.parse(verifiedAt)))return {state:'not-verified'};
+ const snapshot=sourceSnapshot.split('@')[1];
+ if(remoteSnapshot!==task.target+'/'+snapshot+'@'+snapshot)return {state:'not-verified'};
+ return {state:'verified-at-backup',sourceSnapshot,remoteSnapshot,guid,verifiedAt};
+}
 const TRANSPORT_ENV=Object.freeze({PATH:'/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C'});
 export async function replicate(commands,timeout=1800000){
  return new Promise((resolve,reject)=>{
@@ -62,7 +81,15 @@ export class ProtectionAdapter{
  async registry(){return json(join(this.dir,'registry.json'),{tasks:[],cloudRemotes:[],replicationProfiles:[]});}
  async liveRemotes(){let text;try{text=await readFile(join(this.dir,'rclone.conf'),'utf8');}catch(error){if(error.code==='ENOENT')return json(join(this.dir,'remotes.json'),{});throw error;}const remotes={};let current;for(const raw of text.split('\n')){const line=raw.trim();if(!line||line.startsWith('#')||line.startsWith(';'))continue;const section=line.match(/^\[([^\]]+)\]$/);if(section){current=name(section[1]);remotes[current]={};continue;}const field=line.match(/^([a-z_]+)\s*=\s*(.*)$/);if(!current||!field)throw Error('Cloud configuration cannot be safely parsed');remotes[current][field[1]]=field[2];}for(const fields of Object.values(remotes)){const provider=fields.type==='google photos'?'googlephotos':fields.type;const allowed=remoteFields[provider];if(!allowed||Object.keys(fields).some(k=>k!=='type'&&!allowed.includes(k)))throw Error('Cloud configuration contains unsupported options');}return remotes;}
  async runtime(){return json(join(this.dir,'runtime.json'),{});}
- async inventory(){const registry=await this.registry(),runtime=await this.runtime();return {...registry,tasks:registry.tasks.map(t=>({...t,runtime:Object.hasOwn(runtime,t.id)?runtime[t.id]:{},nextRun:t.enabled?((Object.hasOwn(runtime,t.id)?runtime[t.id]?.nextRun:null)||nextRun(t.schedule)):null}))};}
+ async inventory(){
+  const registry=await this.registry(),runtime=await this.runtime();
+  return {...registry,tasks:registry.tasks.map(t=>{
+   const {verifiedReplica,...visibleRuntime}=Object.hasOwn(runtime,t.id)?runtime[t.id]:{};
+   const recovery=recoveryEvidence(t,registry.replicationProfiles,verifiedReplica);
+   return {...t,runtime:visibleRuntime,...(recovery?{recovery}:{}),
+    nextRun:t.enabled?(visibleRuntime.nextRun||nextRun(t.schedule)):null};
+  })};
+ }
  async directory(path){try{path=dataPath(path);}catch(error){const managed=[join(this.dataDir,'files'),join(this.dataDir,'storage')];if(typeof path!=='string'||resolve(path)!==path||/[\r\n\0]/.test(path)||!managed.some(root=>path===root||path.startsWith(root+'/')))throw error;}if(await realpath(path)!==path)throw Error('Source/destination must not traverse a symlink');const st=await lstat(path);if(!st.isDirectory())throw Error('Choose an existing directory');return {path,ino:st.ino,dev:st.dev};}
  prepare(input){return input.type==='protection.run'?{...input,runStamp:input.runStamp||Date.now()}:input;}
  async normalizeTask(input,registry){
@@ -235,12 +262,20 @@ export class ProtectionAdapter{
     // Recheck after a potentially long remote transfer before retention.
     await verifyCreatedSnapshot();
    }
+   const replication=verifiedReplicaGuid&&impact.context.profile&&impact.context.task?.target?{
+    verifiedReplica:{
+     source:impact.context.task.source,target:impact.context.task.target,
+     profile:impact.context.profile.name,profileBinding:replicaProfileBinding(impact.context.profile),
+     sourceSnapshot:impact.context.snapshot,remoteSnapshot:remoteVerification.snapshot,
+     guid:verifiedReplicaGuid,verifiedAt:new Date().toISOString()
+    }
+   }:{};
    // GUID lookup and zfs destroy are NOT atomic. An external ZFS writer can
    // rename or recreate the target between the commands. Production never
    // supplies a retentionDelete executor: pending snapshots are preserved.
    // Only isolated legacy tests inject a fake executor to test ordering.
    if((impact.context.prune||[]).length && typeof this.retentionDelete !== 'function'){
-    return {...impact.result,snapshot:impact.context.snapshot||null,retention:{
+    return {...impact.result,...replication,snapshot:impact.context.snapshot||null,retention:{
      status:'deferred',reason:'atomic-identity-pruning-unavailable',
      candidates:impact.context.prune.map(s=>({name:s,expectedGuid:impact.context.pruneGuids?.[s]||null}))
     }};
@@ -271,7 +306,7 @@ export class ProtectionAdapter{
     const result=await this.retentionDelete(snap,expectedOldGuid);
     if(!result.ok)throw Error('Task completed, but snapshot retention failed; inspect the snapshot list');
    }
-   return {...impact.result,snapshot:impact.context.snapshot||null};
+   return {...impact.result,...replication,snapshot:impact.context.snapshot||null};
    }finally{if(staged)await staged.cleanup();}
   }
   const restore=[];const write=async(path,value)=>{let old=null;try{old=await readFile(path);}catch(e){if(e.code!=='ENOENT')throw e;}restore.push({path,old});await atomic(path,value);};
