@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { constants } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createS3BackupCatalog } from '../src/s3-backup-catalog.mjs';
 import { encodeS3BackupManifest, reconstructS3BackupFile } from '../src/s3-backup-manifest.mjs';
 
@@ -65,4 +67,36 @@ test('refuses malformed receipts, swapped records, symlinks, and non-private cat
   await assert.rejects(catalog.read('38938c24-e780-4d5d-bdd4-969bf4ce8dc9'), /invalid/i);
   await chmod(root, 0o750);
   await assert.rejects(catalog.list(), /directory must be private/);
+});
+
+test('operator export writes a complete private index beyond browser pagination and never replaces it', async t => {
+  const { parent, root, catalog } = await fixture(t);
+  const out = join(parent, 'export');
+  await mkdir(out, { mode: 0o700 });
+  // Simulate the standard on-disk records without repeating fsync per fixture.
+  const ids = Array.from({ length: 105 }, () => randomUUID());
+  for (const [i, id] of ids.entries()) {
+    const record = { version: 1, id, destinationId: i % 2 ? target : hash('second destination'),
+      createdAt: new Date(Date.UTC(2026, 11, 13, 0, i)).toISOString(), manifest: manifest.receipt };
+    await writeFile(join(root, id + '.json'), JSON.stringify(record), { mode: 0o600 });
+  }
+  assert.equal((await catalog.list()).length, 100);
+  const cli = fileURLToPath(new URL('../scripts/export-s3-recovery-index.mjs', import.meta.url));
+  const run = name => spawnSync(process.execPath, [cli, root, out, name], { encoding: 'utf8', timeout: 5000 });
+  const exported = run('recovery-index.json');
+  assert.equal(exported.status, 0, exported.stderr);
+  const file = join(out, 'recovery-index.json');
+  const data = await readFile(file);
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(exported.stdout), { state: 'index-exported', count: 105, size: data.length, sha256: hash(data) });
+  const index = JSON.parse(data);
+  assert.equal(index.format, 'lightnas-native-s3-recovery-index');
+  assert.deepEqual(index.records.map(record => record.id), ids.toReversed());
+  assert.doesNotMatch(data.toString(), /test\.txt|verified recovery-point file/);
+  assert.equal(run('recovery-index.json').status, 1);
+  assert.deepEqual(await readFile(file), data);
+  await writeFile(join(root, ids[0] + '.json'), 'truncated');
+  assert.equal(run('new.json').status, 1);
+  assert.deepEqual(await readdir(out), ['recovery-index.json']);
+  await assert.rejects(catalog.exportTo({ outputRoot: root, name: 'not-allowed.json' }), /separate private/);
 });

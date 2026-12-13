@@ -133,3 +133,21 @@ file picker. LightNAS reads and checks the manifest and each object, then
 checks the assembled file digest incrementally. Only the verification
 result reaches the browser. This is a point-in-time integrity check, not
 a local restore or a guarantee of future availability.
+
+## Keeping a separate copy of the recovery index
+
+Run the offline export as the account that owns the catalog. Both
+directories must be private and separate; use a new filename. The tool
+never contacts the object store, refuses corrupt records, and exports
+every record within the bounded catalog, not just the latest browser
+page.
+
+```sh
+node scripts/export-s3-recovery-index.mjs /absolute/private-catalog /absolute/private-export recovery-index.json
+```
+
+Keep the exported file and the printed SHA-256 digest in independently
+protected storage. The index contains recovery IDs and manifest receipts,
+not object contents, bucket credentials or source paths. Export is not
+import or restore; this preview does not install an index into another
+appliance.
