@@ -82,7 +82,7 @@ else
   git clone --depth 1 "${REPOSITORY_URL}" "${INSTALL_DIRECTORY}"
 fi
 
-python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${LIGHTNAS_ARCH}"
+python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${LIGHTNAS_ARCH}" --report-native-vm
 echo "      Checking system requirements..."
 install_missing_packages \
   ca-certificates curl git gnupg python3 ffmpeg imagemagick qrencode acl novnc iproute2 nftables ufw samba openssh-server \
@@ -274,7 +274,7 @@ LIGHTNAS_PLATFORM_VALIDATED=$([[ "${LIGHTNAS_ARCH}" == "amd64" ]] && echo 1 || e
 EOF
 chown root:lightnas /etc/lightnas/platform.env
 chmod 0640 /etc/lightnas/platform.env
-python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${LIGHTNAS_ARCH}" >/etc/lightnas/platform.json
+python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${LIGHTNAS_ARCH}" --report-native-vm >/etc/lightnas/platform.json
 chown root:lightnas /etc/lightnas/platform.json
 chmod 0640 /etc/lightnas/platform.json
 
