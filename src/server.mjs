@@ -2634,6 +2634,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
         performanceTabsTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsTextColor || '')) ? store.state.config.performanceTabsTextColor : (store.state.config.contentTextColor || '#242b32'),
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
+        ...(isAdmin && !context.apiToken && context.session && s3BackupApproval ? { nativeS3FileJobs: true } : {}),
         permissions,
         timezone: store.state.config.timezone,
         avatar: Boolean(account.avatarExt),

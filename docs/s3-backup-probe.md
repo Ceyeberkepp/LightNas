@@ -106,5 +106,8 @@ The admin-only preview accepts a relative logical file path and shows the exact
 destination. Execution requires affirmative, single-use confirmation in the
 same authenticated browser session, within two minutes. If the source changes
 after preview, the job fails without sending file data. The API is tested
-locally with a simulated S3 endpoint. The Backups tab still exposes only the
-read-only connection check; there is no scheduled job or restore-in-place UI.
+locally with a simulated S3 endpoint. When enabled on the host, the Backups tab adds **Back up file to S3** for
+administrators. It prompts for the relative source, shows its size and exact
+destination, and requires a separate **Run this backup** confirmation. A
+successful job returns a recovery-point ID. Cancel does not run a backup.
+There is no scheduled job or restore-in-place UI.

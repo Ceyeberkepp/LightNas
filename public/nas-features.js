@@ -1,3 +1,4 @@
+import {createNativeS3BackupFlow, nativeS3BackupVisible} from './s3-backup-ui.js';
 import {approveStoragePreview} from './storage-mutation-client.js';
 const q=(selector,root=document)=>root.querySelector(selector);
 const e=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -71,7 +72,7 @@ async function createPool(){
 
 async function operation(input){const preview=await api('/preview',input);try{return await approveStoragePreview(preview);}finally{try{await load(true);}catch{loadedAt=0;}for(const node of document.querySelectorAll('[data-nf-root]'))node.remove();for(const node of document.querySelectorAll('[data-nf-loaded]'))delete node.dataset.nfLoaded;await enhance();}}
 function datasetMarkup(zfs){return `<div class="section-heading"><div><span class="eyebrow">DATASETS</span><h2>ZFS datasets</h2></div><div class="head-actions">${button('Create dataset','dataset-create')}${button('Add volume','zvol-create')}</div></div><label>Search datasets<input data-nf-search placeholder="Dataset name or mount path"></label><div class="dataset-grid">${zfs.datasets.map(d=>`<article class="panel dataset-card" data-nf-dataset="${e(d.name)}"><div><span class="eyebrow">${e(d.type.toUpperCase())}</span><h3>${e(d.name)}</h3><p>${e(d.mountpoint)}</p></div><div class="dataset-stats"><span><b>${size(d.used)}</b><small>Used</small></span><span><b>${size(d.available)}</b><small>Available</small></span><span><b>${e(d.encryption==='off'?'Unencrypted':d.encryption)}</b><small>Encryption · ${e(d.keystatus)}</small></span></div><div class="head-actions">${button('Details','dataset-detail',d.name)}${button('Edit','dataset-edit',d.name)}${button('Take snapshot','snapshot',d.name)}</div></article>`).join('')}</div>`;}
-function protectionMarkup(data){const selected=data.tasks.find(t=>t.id===selectedTask);const control=(label,action)=>selected?button(label,action,selected.id):`<button class="secondary" type="button" disabled>${e(label)}</button>`;return `<div class="backup-toolbar" role="toolbar" aria-label="Protection jobs">${button('Add','task-add')}${control('Remove','task-delete')}${control('Edit','task-edit')}${control('Job Detail','task-detail')}${control('Run now','task-run')}<span class="backup-toolbar-spacer"></span>${button('Cloud connection','cloud-remote')}${button('Check native S3','check-native-s3')}${button('Replication connection','replication-profile')}${button('Saved definitions','legacy-backups')}</div><div class="backup-table-wrap"><div class="backup-table" role="table"><div class="backup-row backup-head" role="row"><span>Enabled</span><span>Type</span><span>Schedule (UTC)</span><span>Next Run</span><span>Destination</span><span>Status</span><span>Retention</span><span>Source</span></div>${data.tasks.map(t=>`<button class="backup-row backup-job-row${selectedTask===t.id?' selected':''}" type="button" role="row" data-nf-select="${e(t.id)}"><span>${t.enabled?'✓':'—'}</span><span>${e(t.kind)}</span><span>${e(t.schedule.frequency)} ${e(t.schedule.time||'')}</span><span>${e(t.nextRun||'on demand')}</span><span>${e(t.target||'local snapshots')}</span><span>${e(t.runtime.status||'not run')}</span><span>${e(t.retention)} snapshots</span><span>${e(t.source)}</span></button>`).join('')||'<div class="backup-empty">No protection jobs configured. Select Add to create a snapshot, rsync, cloud or replication job.</div>'}</div></div><div class="backup-status-line"><span>${data.tasks.length} executable protection policies · Copy preserves unrelated files; mirror requires deletion approval.</span></div><p class="muted">Cloud connections: ${data.cloudRemotes.map(r=>e(r.name)+' ('+e(r.provider)+')').join(', ')||'none'} · SSH profiles: ${data.replicationProfiles.map(p=>e(p.name)).join(', ')||'none'}</p>`;}
+function protectionMarkup(data){const selected=data.tasks.find(t=>t.id===selectedTask);const control=(label,action)=>selected?button(label,action,selected.id):`<button class="secondary" type="button" disabled>${e(label)}</button>`;return `<div class="backup-toolbar" role="toolbar" aria-label="Protection jobs">${button('Add','task-add')}${control('Remove','task-delete')}${control('Edit','task-edit')}${control('Job Detail','task-detail')}${control('Run now','task-run')}<span class="backup-toolbar-spacer"></span>${button('Cloud connection','cloud-remote')}${button('Check native S3','check-native-s3')}${nativeS3BackupVisible(window.LightNASOverview?.appliance)?button('Back up file to S3','run-native-s3'):''}${button('Replication connection','replication-profile')}${button('Saved definitions','legacy-backups')}</div><div class="backup-table-wrap"><div class="backup-table" role="table"><div class="backup-row backup-head" role="row"><span>Enabled</span><span>Type</span><span>Schedule (UTC)</span><span>Next Run</span><span>Destination</span><span>Status</span><span>Retention</span><span>Source</span></div>${data.tasks.map(t=>`<button class="backup-row backup-job-row${selectedTask===t.id?' selected':''}" type="button" role="row" data-nf-select="${e(t.id)}"><span>${t.enabled?'✓':'—'}</span><span>${e(t.kind)}</span><span>${e(t.schedule.frequency)} ${e(t.schedule.time||'')}</span><span>${e(t.nextRun||'on demand')}</span><span>${e(t.target||'local snapshots')}</span><span>${e(t.runtime.status||'not run')}</span><span>${e(t.retention)} snapshots</span><span>${e(t.source)}</span></button>`).join('')||'<div class="backup-empty">No protection jobs configured. Select Add to create a snapshot, rsync, cloud or replication job.</div>'}</div></div><div class="backup-status-line"><span>${data.tasks.length} executable protection policies · Copy preserves unrelated files; mirror requires deletion approval.</span></div><p class="muted">Cloud connections: ${data.cloudRemotes.map(r=>e(r.name)+' ('+e(r.provider)+')').join(', ')||'none'} · SSH profiles: ${data.replicationProfiles.map(p=>e(p.name)).join(', ')||'none'}</p>`;}
 
 function certificatesMarkup(data){return `<section class="panel" data-nf-root><div class="panel-head"><div><span class="eyebrow">CERTIFICATES</span><h2>Certificates & signing requests</h2></div><div class="head-actions">${button('Import','cert-import')}${button('Create CSR','cert-csr')}${button('DNS authenticator','dns-profile')}${button('ACME certificate','cert-acme')}</div></div><p class="muted">Certificate/key storage and DNS validation. Issuing/importing a certificate does not change the active HTTP/TLS listener.</p><div class="storage-list">${data.certificates.map(c=>`<article class="storage-row"><div><h3>${e(c.name)}</h3><p>${e(c.subject)} · ${e(c.subjectAltName)}<br>From ${e(c.validFrom)} until ${e(c.validTo)} · ${c.expired?'EXPIRED':'valid'}</p></div></article>`).join('')||'<p class="muted">No certificates imported or issued.</p>'}${data.requests.map(c=>`<article class="storage-row"><div><h3>${e(c.name)} · Signing request</h3><p>${c.domains.map(e).join(', ')}</p></div>${button('Download CSR','csr-download',c.name)}</article>`).join('')}</div><p class="muted">DNS authenticators: ${data.dnsProfiles.map(p=>e(p.name)+' ('+e(p.provider)+')').join(', ')||'none'}</p></section>`;}
 async function enhance(){
@@ -109,6 +110,49 @@ async function addShare(){
  await operation({type:'shares.add',share});
  document.dispatchEvent(new Event('lightnas-shares-updated'));
 }
+function nativeS3ReviewDialog(title, rows, actionText){
+ const dialog=document.createElement('dialog');dialog.className='lightnas-dialog';
+ const heading=document.createElement('h2');heading.textContent=title;
+ const details=document.createElement('dl');
+ for(const [label,value] of rows){
+  const name=document.createElement('dt');name.textContent=label;
+  const text=document.createElement('dd');text.textContent=String(value);
+  details.append(name,text);
+ }
+ const controls=document.createElement('div');controls.className='head-actions';
+ const cancel=document.createElement('button');cancel.type='button';cancel.className='secondary';
+ cancel.textContent=actionText?'Cancel':'Close';cancel.autofocus=true;
+ cancel.onclick=()=>dialog.close('cancel');controls.append(cancel);
+ if(actionText){
+  const confirm=document.createElement('button');confirm.type='button';confirm.className='primary';
+  confirm.textContent=actionText;confirm.onclick=()=>dialog.close('approved');controls.append(confirm);
+ }
+ dialog.append(heading,details,controls);
+ return new Promise(resolve=>{
+  dialog.addEventListener('close',()=>{resolve(dialog.returnValue==='approved');dialog.remove();},{once:true});
+  openDialog(dialog);
+ });
+}
+const runNativeS3Backup=createNativeS3BackupFlow({
+ active:()=>location.hash==='#backups'&&nativeS3BackupVisible(window.LightNASOverview?.appliance),
+ async request(path, input){
+  const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-LightNAS-Request':'1'},body:JSON.stringify(input)});
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error||'The native S3 backup could not run.');
+  return result;
+ },
+ async selectSource(){
+  const input=await fieldsForm('Back up a file to S3', [{name:'path',label:'File path inside the approved source folder',required:true,maxLength:1024}], {},
+   {description:'Choose one file relative to the configured backup folder. No data is sent until you approve the review.',submitLabel:'Review backup'});
+  return input?.path;
+ },
+ reviewBackup:({path,size,expiresAt,destination})=>nativeS3ReviewDialog('Review native S3 backup',[
+  ['Source file',path],['Size (bytes)',size],['S3 endpoint',destination.endpoint],['Bucket',destination.bucket],
+  ['Backup prefix',destination.prefix],['Signing region',destination.region],
+  ['Review expires',new Date(expiresAt).toLocaleTimeString()],
+ ], 'Run this backup'),
+ showComplete:({recoveryPointId})=>nativeS3ReviewDialog('Native S3 backup verified',[['Recovery point',recoveryPointId]]),
+});
 async function checkNativeS3(){
  const response=await fetch('/api/backups/s3/check',{method:'POST',headers:{'Content-Type':'application/json','X-LightNAS-Request':'1'},body:'{}'});
  const result=await response.json();
@@ -132,6 +176,7 @@ async function checkNativeS3(){
 }
 async function action(kind,name){
  if(kind==='check-native-s3')return checkNativeS3();
+ if(kind==='run-native-s3')return runNativeS3Backup();
  if(kind==='pool-create')return createPool();
  if(kind==='share-add')return addShare();
  const data=await load();const parents=data.zfs.datasets.filter(d=>d.type==='filesystem').map(d=>[d.name,d.name]);let input;

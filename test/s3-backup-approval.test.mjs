@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHostS3BackupApproval, createS3BackupApproval } from '../src/s3-backup-approval.mjs';
+import { createNativeS3BackupFlow } from '../public/s3-backup-ui.js';
 import { createS3BackupCatalog } from '../src/s3-backup-catalog.mjs';
 
 test('approval is session-bound, expiring, exact and consumed before concurrent submits', async () => {
@@ -77,6 +78,9 @@ test('real LightNAS routes publish exactly the approved file to the host destina
   const alternate = (await post('/api/login', { username: 'owner', password })).headers.get('set-cookie').split(';')[0];
   assert.equal((await post('/api/users', { username: 'reader', password }, owner)).status, 201);
   const reader = (await post('/api/login', { username: 'reader', password })).headers.get('set-cookie').split(';')[0];
+  const overview = async cookie => (await fetch(base + '/api/overview', { headers: { Cookie: cookie } })).json();
+  assert.equal((await overview(owner)).appliance.nativeS3FileJobs, true);
+  assert.equal((await overview(reader)).appliance.nativeS3FileJobs, undefined);
   assert.equal((await post(preview, { path: 'sample.txt' })).status, 401);
   assert.equal((await post(preview, { path: 'sample.txt' }, reader)).status, 403);
   assert.equal((await post(preview, { path: 'sample.txt' }, owner, 'https://elsewhere.invalid')).status, 403);
@@ -91,12 +95,21 @@ test('real LightNAS routes publish exactly the approved file to the host destina
   assert.equal((await post(run, approval, alternate)).status, 409);
   assert.equal((await post(run, { ...approval, accessKeyId: 'do-not-use' }, owner)).status, 400);
   assert.deepEqual(s3Calls, []);
-  const completed = await post(run, approval, owner);
-  assert.equal(completed.status, 201);
-  const { recoveryPointId } = await completed.json();
+  let recoveryPointId, consumedApproval;
+  const open = createNativeS3BackupFlow({ active: () => true, selectSource: async () => 'sample.txt',
+    request: async (route, fields) => {
+      if (route.endsWith('/run')) consumedApproval = fields;
+      const response = await post(route, fields, owner);
+      assert.equal(response.status, route.endsWith('/preview') ? 200 : 201);
+      return response.json();
+    },
+    reviewBackup: async view => { assert.deepEqual(view.destination, selected.destination); return true; },
+    showComplete: async result => { recoveryPointId = result.recoveryPointId; },
+  });
+  await open();
   assert.equal((await createS3BackupCatalog(catalog).list())[0].id, recoveryPointId);
   assert.deepEqual(s3Calls, ['PUT', 'GET', 'PUT', 'GET']);
-  assert.equal((await post(run, approval, owner)).status, 409);
+  assert.equal((await post(run, consumedApproval, owner)).status, 409);
   const stale = await (await post(preview, { path: 'sample.txt' }, owner)).json();
   await writeFile(join(source, 'sample.txt'), 'changed after review');
   assert.equal((await post(run, { approvalId: stale.approvalId, confirmed: true }, owner)).status, 422);
