@@ -58,3 +58,14 @@ file; selected-path IO, large files and a persistent catalog are not wired yet.
 
 Next: connect the manifest to an approved file-level job and stage verified
 restores without overwriting existing data.
+
+## Local recovery-point catalog
+
+The catalog stores only recovery-point IDs, timestamps, a destination binding
+identifier, and manifest digests and lengths. It separates this trusted record
+from the object store. It publishes a complete record atomically without
+replacing an existing one and verifies stored records when reopening them.
+Select a private local directory owned by the LightNAS service. The catalog is
+a library, not a backing store for a live job yet. For offsite disaster
+recovery, make a separate protected copy of the catalog; the remote objects
+alone are not a trusted recovery-point index.
