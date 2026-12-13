@@ -43,13 +43,13 @@ function parseManifest(bytes, sourceId, bundleId) {
   return { artifacts, totalBytes };
 }
 
-async function checkedFile(dir, name, device, limit, { expectedSize, collect = false, copyPath } = {}) {
+async function checkedFile(dir, name, device, limit, { expectedSize, collect = false, copyPath, expectedLinks = 1n } = {}) {
   const path = at(dir, name);
   const pinned = await open(path, LINUX_O_PATH | constants.O_NOFOLLOW);
   let file, copy;
   try {
     const initial = await pinned.stat(big);
-    if (!initial.isFile() || initial.dev !== device || initial.nlink !== 1n ||
+    if (!initial.isFile() || initial.dev !== device || initial.nlink !== expectedLinks ||
         initial.size < 0n || initial.size > BigInt(limit) ||
         (expectedSize !== undefined && initial.size !== BigInt(expectedSize))) throw invalid();
     file = await open(at(pinned), constants.O_RDONLY | constants.O_NONBLOCK);
@@ -83,7 +83,7 @@ export function createExternalBackupIntake(config) {
   return createVerifier(config);
 }
 
-function createVerifier({ root, sourceId, producerPublicKey }, copyDirectory) {
+function createVerifier({ root, sourceId, producerPublicKey }, copyDirectory, verifiedRoot) {
   if (process.platform !== 'linux' || typeof root !== 'string' || !isAbsolute(root) || root === '/' ||
       normalize(root) !== root || root.endsWith('/') || !valid(SOURCE, sourceId)) {
     throw new TypeError('An operator-configured Linux intake root and source are required.');
@@ -109,7 +109,8 @@ function createVerifier({ root, sourceId, producerPublicKey }, copyDirectory) {
     if (!verify(null, payload, key, decoded)) throw invalid();
     const handles = [];
     try {
-      const intake = await open(root, DIR);handles.push(intake);
+      const intake = verifiedRoot ?? await open(root, DIR);
+      if (!verifiedRoot) handles.push(intake);
       const device = (await intake.stat(big)).dev;
       const source = await open(at(intake, sourceId), DIR);handles.push(source);
       if ((await source.stat(big)).dev !== device) throw invalid();
@@ -199,6 +200,46 @@ export function createExternalBackupSealer({ storeRoot, ...config }) {
       return receipt;
     } finally {
       if (!published) await rm(stage, { recursive: true, force: true });
+    }
+  };
+}
+
+// Rechecks a receipt-indexed object without creating any file or contacting the
+// producer. A successful check is byte-level evidence, not a restore.
+export function createExternalBackupRecoveryCheck({ storeRoot, sourceId, producerPublicKey }) {
+  const config = { root: storeRoot, sourceId, producerPublicKey };
+  createVerifier(config);
+  return async function checkSealedBundle(bundleId) {
+    if (!valid(UUID, bundleId)) throw invalid();
+    let store, object;
+    try {
+      store = await open(storeRoot, DIR);
+      const stat = await store.stat(big);
+      if (stat.uid !== BigInt(process.getuid()) || (stat.mode & 0o077n) !== 0n) throw invalid();
+      const name = `${sourceId}.${bundleId}.json`;
+      const receiptFile = await checkedFile(store, name, stat.dev, 4096, { collect: true, expectedLinks: 2n });
+      const receipt = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(receiptFile.bytes));
+      if (!exact(receipt, ['version', 'state', 'object', 'sourceId', 'bundleId', 'artifactCount', 'totalBytes',
+          'producerKeySha256', 'manifestSha256', 'restoreTested', 'proof']) || receipt.version !== 1 ||
+          receipt.state !== 'sealed-and-verified' || receipt.sourceId !== sourceId || receipt.bundleId !== bundleId ||
+          receipt.restoreTested !== false || !valid(/^\.bundle-[a-zA-Z0-9]{6}$/, receipt.object) ||
+          receipt.proof?.bundleId !== bundleId) throw invalid();
+      object = await open(at(store, receipt.object), DIR);
+      const original = await object.stat(big);
+      if (original.dev !== stat.dev || original.uid !== stat.uid || (original.mode & 0o077n) !== 0n ||
+          !sameFile(receiptFile.initial, await lstat(at(object, 'receipt.json'), big))) throw invalid();
+      const evidence = await createVerifier(config, undefined, object)(receipt.proof);
+      for (const key of ['producerKeySha256', 'artifactCount', 'totalBytes', 'manifestSha256']) {
+        if (evidence[key] !== receipt[key]) throw invalid();
+      }
+      if (!sameFile(receiptFile.initial, await lstat(receiptFile.path, big)) ||
+          !sameFile(receiptFile.initial, await lstat(at(object, 'receipt.json'), big)) ||
+          !sameDir(original, await lstat(at(store, receipt.object), big))) throw invalid();
+      return { ...evidence, state: 'sealed-copy-reverified' };
+    } catch {
+      throw new Error('The sealed backup did not pass recovery verification.');
+    } finally {
+      await Promise.allSettled([object, store].filter(Boolean).map(handle => handle.close()));
     }
   };
 }

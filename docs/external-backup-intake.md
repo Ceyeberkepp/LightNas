@@ -49,7 +49,17 @@ Interrupted processes can leave unindexed objects; automatic cleanup is
 not implemented. A published receipt whose final sync failed is reported
 as unconfirmed, and the sealer retains the data.
 
-The verifier and sealer are not wired to the appliance UI or a public
+## Rechecking recovery bytes
+
+The read-only recovery check needs only the private store, a source and
+its pinned producer public key, and a bundle ID. It requires the published
+receipt and its matching stored copy. It recomputes the manifest and
+artifact digests and verifies the producer signature again. The original
+incoming share can be offline. Missing data, corrupt data, or mismatched
+receipt metadata all fail closed. Keep the trusted public key used for the
+backup available after any key rotation.
+
+The verifier, sealer, and recovery check are not wired to the appliance UI or a public
 endpoint. A sealed copy is protected from this intake operation overwriting
-it, not immutable against administrators. Next: verified recovery
-rehearsal; no restore is claimed by the receipt.
+it, not immutable against administrators. Next: recovery rehearsal to a disposable destination. A byte check is
+not an application restore.

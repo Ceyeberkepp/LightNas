@@ -4,7 +4,7 @@ import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createExternalBackupIntake, createExternalBackupSealer } from '../src/external-backup-intake.mjs';
+import { createExternalBackupIntake, createExternalBackupRecoveryCheck, createExternalBackupSealer } from '../src/external-backup-intake.mjs';
 
 const sourceId = 'external-system';
 const bundleId = '93cc1918-6748-44a7-8326-caf73da2bdb8';
@@ -181,4 +181,56 @@ test('copies a backup spanning multiple read chunks and an empty artifact exactl
   assert.deepEqual(await readFile(join(stored, entry.name)), payload);
   assert.equal((await readFile(join(stored, zero.name))).length, 0);
   assert.equal(result.totalBytes, payload.length);
+});
+
+test('rechecks the sealed copy after the intake source disappears, without writing anything', async t => {
+  const { root, dir, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const config = { root, sourceId, producerPublicKey, storeRoot };
+  const result = await createExternalBackupSealer(config)(await saveManifest());
+  await rm(dir, { recursive: true });
+  const check = createExternalBackupRecoveryCheck(config);
+  const before = await readdir(storeRoot);
+  const evidence = await check(bundleId);
+  assert.deepEqual(evidence, {
+    state: 'sealed-copy-reverified', producerKeySha256: result.producerKeySha256, sourceId, bundleId,
+    artifactCount: 1, totalBytes: archive.length, manifestSha256: result.manifestSha256, restoreTested: false,
+  });
+  assert.deepEqual(await readdir(storeRoot), before);
+  const stored = join(storeRoot, result.object, sourceId, bundleId, entry.name);
+  await writeFile(stored, Buffer.alloc(archive.length, 13));
+  await assert.rejects(check(bundleId), /did not pass recovery verification/);
+  await rm(stored);
+  await assert.rejects(check(bundleId), /did not pass recovery verification/);
+});
+
+test('refuses altered receipt metadata, wrong signer, missing objects and unindexed staging', async t => {
+  const { root, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const config = { root, sourceId, producerPublicKey, storeRoot };
+  const check = createExternalBackupRecoveryCheck(config);
+  await assert.rejects(check(bundleId), /did not pass recovery verification/);
+  const result = await createExternalBackupSealer(config)(await saveManifest());
+  const wrongKey = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' });
+  await assert.rejects(createExternalBackupRecoveryCheck({ ...config, producerPublicKey: wrongKey })(bundleId),
+    /did not pass recovery verification/);
+  const index = join(storeRoot, `${sourceId}.${bundleId}.json`);
+  const initial = await readFile(index, 'utf8');
+  for (const altered of [{ artifactCount: 2 }, { object: '../outside' }, { restoreTested: true }]) {
+    await writeFile(index, JSON.stringify({ ...result, ...altered }));
+    await assert.rejects(check(bundleId), /did not pass recovery verification/);
+  }
+  await writeFile(index, initial);
+  await rm(join(storeRoot, result.object), { recursive: true });
+  await assert.rejects(check(bundleId), /did not pass recovery verification/);
+});
+
+test('an intact object does not count as a backup without its published index', async t => {
+  const { root, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const config = { root, sourceId, producerPublicKey, storeRoot };
+  const result = await createExternalBackupSealer(config)(await saveManifest());
+  await rm(join(storeRoot, `${sourceId}.${bundleId}.json`));
+  assert.deepEqual(await readdir(storeRoot), [result.object]);
+  await assert.rejects(createExternalBackupRecoveryCheck(config)(bundleId), /did not pass recovery verification/);
 });
