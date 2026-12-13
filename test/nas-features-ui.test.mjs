@@ -14,3 +14,18 @@ test('enhancement runs again after existing app replaces its content without add
  const context={document:{addEventListener:()=>{},querySelector:selector=>selector==='#content'?content:null},window:{LightNASOverview:{appliance:{role:'administrator'}}},location:{hash:'#pools'},fetch:async()=>({ok:true,json:async()=>data}),setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
  await vm.runInContext('enhance()',context);assert.match(host.innerHTML,/tank\/docs/);const old=host;host={dataset:{},innerHTML:''};await vm.runInContext('enhance()',context);assert.match(host.innerHTML,/tank\/docs/);assert.notEqual(host,old);
 });
+
+test('backup schedule and job detail distinguish success history, estimated times, and disabled jobs',async()=>{
+ const context={document:{addEventListener:()=>{}},window:{},setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ const timing={scheduleState:'awaiting-scheduler',lastAttempt:'2026-12-12T05:00:00Z',lastSuccess:'2026-12-11T05:00:00Z'};
+ const main={id:'Nightly',kind:'snapshot',enabled:true,schedule:{frequency:'daily'},runtime:{status:'failed'},timing,nextRun:'2026-12-13T05:00:00Z'};
+ context.jobs={...data.protection,tasks:[main,{...main,id:'Disabled',enabled:false}]};
+ const table=vm.runInContext('protectionMarkup(jobs)',context);
+ assert.match(table,/Estimated: 2026-12-13T05:00:00Z/);
+ assert.match(table,/<span>Disabled<\/span>/);
+ const detail=vm.runInContext('backupTimingText(jobs.tasks[0])',context);
+ assert.match(detail,/Latest status: failed/);
+ assert.match(detail,/Last attempt: 2026-12-12T05:00:00Z/);
+ assert.match(detail,/Last successful run: 2026-12-11T05:00:00Z/);
+ assert.match(detail,/does not prove a restore/);
+});
