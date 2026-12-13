@@ -111,3 +111,14 @@ administrators. It prompts for the relative source, shows its size and exact
 destination, and requires a separate **Run this backup** confirmation. A
 successful job returns a recovery-point ID. Cancel does not run a backup.
 There is no scheduled job or restore-in-place UI.
+
+## Browse and download a verified recovery point
+
+On a host that enables native file jobs, an administrator can open **S3
+recovery points** in Backups. The list is filtered to the current destination
+and exposes only the recovery-point ID and creation time. Selecting a point
+loads its verified manifest. **Download verified file** streams no partial
+data: the server first validates the manifest, every chunk, and the complete
+file, then responds with a no-cache binary attachment. A download does not
+write to existing appliance paths. This remains a small-file preview, not a
+scheduled backup, restore-in-place, or full system recovery workflow.

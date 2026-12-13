@@ -19,7 +19,29 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
   const sweep = timestamp => {
     for (const [id, entry] of requests) if (entry.expiresAt <= timestamp) requests.delete(id);
   };
+  async function recovery(session, action, input) {
+    if (!session || typeof session !== 'object') return unavailable(403);
+    const fields = action === 'list' ? [] : action === 'details' ? ['id'] : ['id', 'path'];
+    if (!exact(input, fields) || (action !== 'list' && (typeof input.id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.id))) ||
+        (action === 'download' && typeof input.path !== 'string')) {
+      return reply(400, { error: 'Choose a recovery point and a file from its manifest.' });
+    }
+    if (running) return reply(409, { error: 'Another native S3 operation is still running.' });
+    running = true;
+    try {
+      if (action === 'list') return reply(200, { recoveryPoints: await job.listRecoveryPoints() });
+      if (action === 'details') return reply(200, await job.describeRecoveryPoint(input.id));
+      return { status: 200, bytes: await job.restore({ id: input.id, path: input.path }), name: input.path.split('/').at(-1) };
+    } catch {
+      return reply(422, { error: 'The recovery point or requested file could not be verified for this destination.' });
+    } finally {
+      running = false;
+    }
+  }
   return Object.freeze({
+    list: (session, input) => recovery(session, 'list', input),
+    details: (session, input) => recovery(session, 'details', input),
+    download: (session, input) => recovery(session, 'download', input),
     async preview(session, input) {
       if (!session || typeof session !== 'object') return unavailable(403);
       if (!exact(input, ['path']) || typeof input.path !== 'string') return unavailable(400);

@@ -30,3 +30,32 @@ export function createNativeS3BackupFlow({ request, selectSource, reviewBackup, 
     }
   };
 }
+
+export function createNativeS3RecoveryFlow({ request, choosePoint, chooseFile, saveFile, showEmpty, active }) {
+  let busy = false;
+  return async function openNativeS3Recovery() {
+    if (busy || !active()) return;
+    busy = true;
+    try {
+      const { recoveryPoints } = await request('/api/backups/s3/recovery/list', {});
+      if (!active()) return;
+      if (!Array.isArray(recoveryPoints)) throw Error('Native S3 recovery points could not be read.');
+      if (!recoveryPoints.length) return await showEmpty();
+      const id = await choosePoint(recoveryPoints);
+      if (!id || !active()) return;
+      if (!ID.test(id) || !recoveryPoints.some(point => point.id === id)) throw Error('Choose one of the listed recovery points.');
+      const details = await request('/api/backups/s3/recovery/details', { id });
+      if (!active()) return;
+      if (details.id !== id || !Array.isArray(details.files)) throw Error('The recovery point could not be verified.');
+      const path = await chooseFile(details.files);
+      if (!path || !active()) return;
+      const file = details.files.find(entry => entry.path === path);
+      if (!file || !Number.isSafeInteger(file.size) || file.size < 0) throw Error('Choose a verified file from this recovery point.');
+      const blob = await request('/api/backups/s3/recovery/download', { id, path }, 'blob');
+      if (blob.size !== file.size) throw Error('The verified file length did not match the recovery point.');
+      if (active()) await saveFile(blob, path.split('/').at(-1));
+    } finally {
+      busy = false;
+    }
+  };
+}

@@ -115,4 +115,30 @@ test('real LightNAS routes publish exactly the approved file to the host destina
   assert.equal((await post(run, { approvalId: stale.approvalId, confirmed: true }, owner)).status, 422);
   assert.equal(s3Calls.length, 4);
   assert.equal((await createS3BackupCatalog(catalog).list()).length, 1);
+  const local = createS3BackupCatalog(catalog);
+  const point = await local.read(recoveryPointId);
+  const foreign = await local.publish({ destinationId: '0'.repeat(64), manifest: point.manifest });
+  const recovery = '/api/backups/s3/recovery/';
+  assert.equal((await post(recovery + 'list', {}, reader)).status, 403);
+  assert.equal((await post(recovery + 'download', { id: point.id, path: 'sample.txt' }, reader)).status, 403);
+  assert.deepEqual((await (await post(recovery + 'list', {}, owner)).json()).recoveryPoints,
+    [{ id: point.id, createdAt: point.createdAt }]);
+  assert.equal((await post(recovery + 'details', { id: foreign.id }, owner)).status, 422);
+  assert.deepEqual(await (await post(recovery + 'details', { id: point.id }, owner)).json(),
+    { id: point.id, createdAt: point.createdAt, files: [{ path: 'sample.txt', size: 11 }] });
+  assert.equal((await post(recovery + 'download', { id: point.id, path: '/etc/shadow' }, owner)).status, 422);
+  assert.equal((await post(recovery + 'download', { id: point.id, path: 'sample.txt', destination: '/tmp/unsafe' }, owner)).status, 400);
+  const download = await post(recovery + 'download', { id: point.id, path: 'sample.txt' }, owner);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get('cache-control'), 'no-store');
+  assert.equal(download.headers.get('content-type'), 'application/octet-stream');
+  assert.match(download.headers.get('content-disposition'), /^attachment;.*filename\*=UTF-8''sample\.txt$/);
+  assert.equal(await download.text(), 'test backup');
+  const manifestUrl = [...objects.keys()].find(url => url.endsWith('/' + point.manifest.sha256));
+  objects.set(manifestUrl, Buffer.alloc(point.manifest.size, 65));
+  const corrupt = await post(recovery + 'download', { id: point.id, path: 'sample.txt' }, owner);
+  assert.equal(corrupt.status, 422);
+  assert.equal(corrupt.headers.get('content-disposition'), null);
+  assert.doesNotMatch(await corrupt.text(), /fixture|secret|test backup/);
+
 });

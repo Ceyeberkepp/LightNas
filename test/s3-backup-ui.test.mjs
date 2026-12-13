@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createNativeS3BackupFlow, nativeS3BackupVisible } from '../public/s3-backup-ui.js';
+import { createNativeS3BackupFlow, createNativeS3RecoveryFlow, nativeS3BackupVisible } from '../public/s3-backup-ui.js';
 
 const approvalId = '67ace829-28f2-48a7-ac3d-efc57e5f2229';
 const pointId = 'ab1d34d0-de47-4b40-9d70-161901be9c6f';
@@ -65,4 +65,34 @@ test('a second click during review does not rerun the flow, and failure is not s
   await assert.rejects(first, /no verified recovery point/);
   assert.equal(f.calls.length, 2);
   assert.deepEqual(f.completed, []);
+});
+
+
+test('recovery browser downloads only the chosen manifest file and rejects an incomplete body', async () => {
+  const calls = [], saved = [];
+  let select = path, incomplete = false;
+  const recovery = createNativeS3RecoveryFlow({
+    active: () => true, choosePoint: async () => pointId, chooseFile: async () => select,
+    showEmpty: () => assert.fail('Expected a recovery point'),
+    saveFile: async (blob, name) => saved.push([await blob.text(), name]),
+    request: async (route, data, type) => {
+      calls.push([route, data, type]);
+      if (route.endsWith('/list')) return { recoveryPoints: [{ id: pointId }] };
+      if (route.endsWith('/details')) return { id: pointId, files: [{ path, size: 3 }] };
+      assert.equal(type, 'blob');
+      return new Blob([incomplete ? 'no' : 'yes']);
+    },
+  });
+  await recovery();
+  assert.deepEqual(saved, [['yes', 'test.txt']]);
+  assert.deepEqual(calls.at(-1), ['/api/backups/s3/recovery/download', { id: pointId, path }, 'blob']);
+  select = undefined;
+  await recovery();
+  assert.match(calls.at(-1)[0], /details$/);
+  select = 'other.txt';
+  await assert.rejects(recovery(), /Choose a verified file/);
+  select = path;
+  incomplete = true;
+  await assert.rejects(recovery(), /file length did not match/);
+  assert.equal(saved.length, 1);
 });

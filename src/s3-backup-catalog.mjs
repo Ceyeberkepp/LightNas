@@ -77,7 +77,8 @@ export function createS3BackupCatalog(root) {
     async read(id) {
       return within(dir => readRecord(dir, id, uid));
     },
-    async list({ limit = 100 } = {}) {
+    async list({ limit = 100, destinationId } = {}) {
+      if (destinationId !== undefined && !isMatch(SHA, destinationId)) throw invalid();
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new TypeError('Backup catalog limit must be 1–100.');
       return within(async dir => {
         const records = [];
@@ -86,7 +87,9 @@ export function createS3BackupCatalog(root) {
           if (++scanned > MAX_SCAN) throw new Error('Backup catalog exceeds its scan limit.');
           if (!entry.name.endsWith('.json')) continue;
           const id = entry.name.slice(0, -5);
-          if (isMatch(UUID, id)) records.push(await readRecord(dir, id, uid));
+          if (!isMatch(UUID, id)) continue;
+          const record = await readRecord(dir, id, uid);
+          if (destinationId === undefined || record.destinationId === destinationId) records.push(record);
         }
         records.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
         return records.slice(0, limit);

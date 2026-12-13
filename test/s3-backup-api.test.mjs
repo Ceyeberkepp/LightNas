@@ -46,6 +46,7 @@ test('native S3 check requires an administrator browser session and never accept
   assert.equal(setup.status, 201);
   const owner = setup.headers.get('set-cookie').split(';')[0];
   assert.equal((await post(check, {})).status, 401);
+  assert.equal((await post('/api/backups/s3/recovery/list', {}, { Cookie: owner })).status, 409);
   assert.equal((await post(check, {}, { Cookie: owner, Origin: 'https://elsewhere.invalid' })).status, 403);
   assert.equal((await post(check, {}, { Cookie: owner, 'X-LightNAS-Request': '0' })).status, 403);
   const creation = await post('/api/users', { username: 'reader', password: pass }, { Cookie: owner });

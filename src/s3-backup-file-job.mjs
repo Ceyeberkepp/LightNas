@@ -3,7 +3,7 @@ import {
   getVerifiedS3BackupObject, normalizeS3BackupDestination, NATIVE_S3_OBJECT_LIMIT, putS3BackupObject,
 } from './s3-backup-destination.mjs';
 import {
-  encodeS3BackupManifest, reconstructS3BackupFile, S3_MANIFEST_FILE_LIMIT,
+  encodeS3BackupManifest, readS3BackupManifest, reconstructS3BackupFile, S3_MANIFEST_FILE_LIMIT,
 } from './s3-backup-manifest.mjs';
 
 import {
@@ -34,12 +34,17 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
     await readObject(expected);
   }
 
-  async function restore({ id, path }) {
+  async function readPoint(id) {
     const point = await catalog.read(id);
     if (point.destinationId !== destinationId) {
       throw new Error('The recovery point belongs to a different S3 destination.');
     }
     const bytes = await readObject(point.manifest);
+    return { point, bytes };
+  }
+
+  async function restore({ id, path }) {
+    const { point, bytes } = await readPoint(id);
     return reconstructS3BackupFile(bytes, point.manifest, path, readObject);
   }
 
@@ -68,6 +73,15 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
       // A failed or interrupted job may leave unreferenced objects. Never
       // delete them here; another recovery point might reference those hashes.
       return catalog.publish({ destinationId, manifest: manifest.receipt });
+    },
+    async listRecoveryPoints() {
+      const points = await catalog.list({ destinationId });
+      return points.map(({ id, createdAt }) => ({ id, createdAt }));
+    },
+    async describeRecoveryPoint(id) {
+      const { point, bytes } = await readPoint(id);
+      const { files } = readS3BackupManifest(bytes, point.manifest);
+      return { id: point.id, createdAt: point.createdAt, files: files.map(({ path, size }) => ({ path, size })) };
     },
     restore,
     async restoreToStaging({ id, path, name }) {

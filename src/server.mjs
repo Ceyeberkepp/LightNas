@@ -2517,6 +2517,23 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
     return send(res, 202, result);
   }
 
+  if (req.method === 'POST' && ['/api/backups/s3/recovery/list', '/api/backups/s3/recovery/details', '/api/backups/s3/recovery/download'].includes(url.pathname)) {
+    if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
+    if (!s3BackupApproval) return send(res, 409, { error: 'Native S3 file jobs are not configured on this appliance.' });
+    const action = url.pathname.split('/').at(-1);
+    const result = await s3BackupApproval[action](context.session, await bodyJson(req));
+    if (!result.bytes) return send(res, result.status, result.body);
+    const encodedName = encodeURIComponent(result.name).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="lightnas-restore"; filename*=UTF-8''${encodedName}`,
+      'Content-Length': result.bytes.length,
+      'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    });
+    return res.end(result.bytes);
+  }
+
   if (req.method === 'POST' && ['/api/backups/s3/preview', '/api/backups/s3/run'].includes(url.pathname)) {
     if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
     if (!s3BackupApproval) return send(res, 409, { error: 'Native S3 file jobs are not configured on this appliance.' });
