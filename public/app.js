@@ -1,4 +1,5 @@
 import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
+import {ldsWorkspaceMarkup, renderLdsClusterOverview} from './lds-workspace.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
@@ -1012,9 +1013,7 @@ function storageView() {
 function ldsView() {
   const admin = state.overview.appliance.role === 'administrator';
   return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
-    ${admin ? '<section class="panel"><h2>Cluster setup &amp; health</h2><div id="lds-cluster" aria-live="polite">Checking cluster…</div></section>' : ''}
-    ${admin ? '<section class="panel"><h2>Writable mount (experimental)</h2><div id="lds-live-mount" aria-live="polite"></div></section>' : ''}
-    <section class="panel"><h2>Native filesystem</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>`;
+    ${ldsWorkspaceMarkup(admin)}`;
 }
 
 async function loadLdsCluster(target, mountTarget) {
@@ -1031,14 +1030,7 @@ async function loadLdsCluster(target, mountTarget) {
       target.textContent = messages[cluster.phase];
       return;
     }
-    const ready = cluster.phase === 'initialized';
-    const peers = Array.isArray(cluster.peers) ? cluster.peers : [];
-    target.innerHTML = `<p><strong>${escapeHtml(cluster.cluster)}</strong> · ${ready ? 'Namespace initialized' : 'Namespace not initialized'}</p>
-      <p>${Number(cluster.reachable)} of ${peers.length} replicas reachable. Writes require at least ${Number(cluster.required)} replicas. This check verifies connectivity and certificate identity, not data integrity.</p>
-      <div class="storage-list">${peers.map(peer => `<article class="storage-row"><div><h3>${escapeHtml(peer.id)}</h3><p>Failure domain: ${escapeHtml(peer.domain)}</p></div><span>${peer.reachable ? 'Authenticated · ' + Number(peer.latencyMs) + ' ms' : 'Unreachable or authentication failed'}</span></article>`).join('')}</div>
-      ${ready ? '<p class="muted">The namespace has a single metadata owner. Automatic metadata failover is not available.</p>' :
-        cluster.canInitialize ? '<form id="lds-initialize"><p>Creates a new LDS metadata namespace in the configured directory. No disks are formatted or enrolled.</p><label><input name="confirmed" type="checkbox" required> Initialize this LDS namespace</label> <button class="primary" type="submit">Initialize namespace</button></form>' :
-        '<p>Bring all configured replicas online, then refresh to continue setup.</p>'}`;
+    target.innerHTML = renderLdsClusterOverview(cluster);
     const form = target.querySelector('#lds-initialize');
     if (form) form.onsubmit = async event => {
       event.preventDefault();

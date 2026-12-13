@@ -2,25 +2,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {ldsWorkspaceMarkup} from '../public/lds-workspace.js';
 
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const renderSource = source.slice(source.indexOf('function render(view) {'), source.indexOf('function openMigrationWizardWindow()'));
 
 test('render updates every navigation item and reaches action binding', () => {
   const classes = () => ({values:new Map(), toggle(name, value) {this.values.set(name,value);}});
-  const links = ['home','storage','files','support'].map(view=>({dataset:{view},classList:classes()}));
+  const links = ['home','storage','files','support','lds'].map(view=>({dataset:{view},classList:classes()}));
   const marker = {classList:classes(),closest:()=>({setAttribute(){}})};
   const content = {dataset:{},classList:classes(),focus(){},querySelectorAll(){return [];},innerHTML:''};
   const ticketList = {};
-  content.querySelector = selector => selector === '[data-support-tickets]' ? ticketList : null;
+  const ldsStatus = {};
+  content.querySelector = selector => selector === '[data-support-tickets]' ? ticketList : selector === '#lds-status' ? ldsStatus : null;
   const actions = [];
   const sandbox = vm.createContext({
-    state:{view:'home',uiMode:'nas',runtimes:{docker:{},virtualization:{},catalog:[]}},
+    state:{view:'home',uiMode:'nas',overview:{appliance:{role:'administrator'}},runtimes:{docker:{},virtualization:{},catalog:[]}},
     window:{LIGHTNAS_PRODUCT_MODE:'nas'},
     $:selector=>selector==='#content'?content:marker,
     $$:()=>links,
     canView:()=>true,
     homeView:()=>'<h1>Overview</h1>',
+    ldsWorkspaceMarkup,
+    pageHead: title => '<h1>'+title+'</h1>',
+    loadLdsStatus(target){assert.equal(target,ldsStatus); actions.push('load LDS status');},
     supportPanel:()=>'<h1>Support</h1>',
     applyWorkspaceMode(){},
     bindViewActions(){actions.push('bind');},
@@ -31,7 +36,8 @@ test('render updates every navigation item and reaches action binding', () => {
       actions.push('refresh tickets');
     }
   });
-  vm.runInContext(renderSource+';render("home");',sandbox);
+  const ldsViewSource = source.slice(source.indexOf('function ldsView() {'), source.indexOf('async function loadLdsCluster('));
+  vm.runInContext(ldsViewSource + renderSource+';render("home");',sandbox);
   assert.equal(content.dataset.currentView,'home');
   assert.equal(content.innerHTML,'<h1>Overview</h1>');
   assert.deepEqual(actions,['bind','sync support navigation','load support status']);
@@ -47,4 +53,13 @@ test('render updates every navigation item and reaches action binding', () => {
   assert.equal(links[0].classList.values.get('active'),false);
   assert.equal(links[3].classList.values.get('active'),true);
   assert.deepEqual(actions,['bind','sync support navigation','load support status','refresh tickets']);
+  actions.length = 0;
+  vm.runInContext('render("lds");',sandbox);
+  assert.equal(content.dataset.currentView,'lds');
+  assert.match(content.innerHTML,/id="lds-cluster"/);
+  assert.match(content.innerHTML,/id="lds-live-mount"/);
+  assert.equal(links[3].classList.values.get('active'),false);
+  assert.equal(links[4].classList.values.get('active'),true);
+  assert.deepEqual(actions,['bind','sync support navigation','load support status','load LDS status']);
+
 });
