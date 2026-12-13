@@ -238,7 +238,10 @@ LIGHTNAS_S3_PROVIDER_SMOKE=1 node scripts/qa-native-s3-provider.mjs
 ```
 
 This writes generated fixtures under a unique prefix and checks the real
-provider's bucket probe, conditional no-overwrite behavior, and complete
-backup and recovery. It leaves those objects for inspection and does not
+provider's bucket probe and conditional no-overwrite behavior. It backs up a
+fixture, exports its trusted index, then hides the original catalog and stages
+a byte-verified copy using only the export and the remote objects. Expect
+`provider-smoke-passed` with `recovery: staged-from-export`. It removes private
+local fixtures, leaves the remote objects for inspection, and does not
 delete anything in the bucket. A simulated HTTPS test is not a substitute
 for this provider check.
