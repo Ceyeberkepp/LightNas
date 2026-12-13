@@ -5,7 +5,7 @@ import {
   getVerifiedS3BackupObject, normalizeS3BackupDestination, NATIVE_S3_OBJECT_LIMIT, putS3BackupObject,
 } from './s3-backup-destination.mjs';
 import {
-  encodeS3BackupManifest, readS3BackupManifest, reconstructS3BackupFile, s3BackupPathComponents, S3_MANIFEST_FILE_LIMIT, verifyS3BackupFile, writeS3BackupFileToTemporaryHandle,
+  encodeS3BackupManifest, readS3BackupManifest, reconstructS3BackupFile, s3BackupPathComponents, S3_MANIFEST_FILE_LIMIT, S3_STAGED_FILE_LIMIT, verifyS3BackupFile, writeS3BackupFileToTemporaryHandle,
 } from './s3-backup-manifest.mjs';
 
 import {
@@ -17,7 +17,7 @@ const receiptFor = bytes => ({ sha256: sha256(bytes), size: bytes.byteLength });
 
 // Internal job foundation. The caller supplies bytes from an approved source
 // and trusted host configuration; optional staging writes only to a new name.
-export function createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, stagingRoot, stagingExcludedRoot }) {
+export function createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, stagingRoot, stagingExcludedRoot, largeFiles = false }) {
   const checked = normalizeS3BackupDestination(destination, { configuredEndpoint });
   const endpointIdentity = configuredEndpoint === undefined ? 'aws-commercial' : new URL(configuredEndpoint).origin;
   const destinationId = sha256(JSON.stringify({ endpointIdentity, ...checked }));
@@ -50,10 +50,10 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
     return reconstructS3BackupFile(bytes, point.manifest, path, readObject);
   }
 
-  async function backupChunks(path, size, chunks, complete = async () => {}) {
+  async function backupChunks(path, size, chunks, complete = async () => {}, limit = S3_MANIFEST_FILE_LIMIT) {
     s3BackupPathComponents(path);
-    if (!Number.isSafeInteger(size) || size < 0 || size > S3_MANIFEST_FILE_LIMIT) {
-      throw new TypeError('The native S3 file job accepts at most 32 MiB of file bytes.');
+    if (!Number.isSafeInteger(size) || size < 0 || size > limit) {
+      throw new TypeError('The native S3 file job exceeds its configured file limit.');
     }
     const whole = createHash('sha256');
     const objects = [];
@@ -113,7 +113,7 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
         if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'nlink'].some(key => before[key] !== after[key])) {
           throw new Error('The private backup spool changed.');
         }
-      });
+      }, largeFiles === true ? S3_STAGED_FILE_LIMIT : S3_MANIFEST_FILE_LIMIT);
     },
     async listRecoveryPoints() {
       const points = await catalog.list({ destinationId });

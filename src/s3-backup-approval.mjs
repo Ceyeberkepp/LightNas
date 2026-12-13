@@ -98,8 +98,9 @@ export function createHostS3BackupApproval({ env = process.env, fetchImpl, now }
       catalogRoot.startsWith(sourceRoot + '/') || !credentials.accessKeyId || !credentials.secretAccessKey) return null;
   try {
     const catalog = createS3BackupCatalog(catalogRoot);
-    const source = createS3BackupSource(sourceRoot, { spoolRoot: catalogRoot });
-    const job = createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl });
+    const largeFiles = env.LIGHTNAS_S3_BACKUP_LARGE_FILES === '1';
+    const source = createS3BackupSource(sourceRoot, { spoolRoot: catalogRoot, largeFiles });
+    const job = createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, largeFiles });
     const endpoint = configuredEndpoint === undefined ? `https://s3.${destination.region}.amazonaws.com` : new URL(configuredEndpoint).origin;
     return createS3BackupApproval({ source, job, now,
       destination: { endpoint, bucket: destination.bucket, prefix: destination.prefix, region: destination.region } });

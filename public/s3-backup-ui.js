@@ -62,6 +62,7 @@ export function createNativeS3RecoveryFlow({ request, choosePoint, chooseFile, s
         return;
       }
       if (mode !== 'download') throw Error('Choose file verification or download.');
+      if (file.size > 32 * 1024 * 1024) throw Error('Files over 32 MiB require operator recovery to private staging. Choose Verify only to check this file.');
       const blob = await request('/api/backups/s3/recovery/download', { id, path }, 'blob');
       if (blob.size !== file.size) throw Error('The verified file length did not match the recovery point.');
       if (active()) await saveFile(blob, path.split('/').at(-1));

@@ -53,8 +53,8 @@ file SHA-256 digests, and ordered object receipts. A trusted catalog must
 retain the manifest receipt separately so the target cannot substitute
 another recovery point. The reader validates the manifest, verifies each
 object, and returns only a complete file that matches its saved digest.
-It never writes to the filesystem. This prototype is bounded to 32 MiB per
-file. Large file and scheduled workflows are not wired yet.
+The buffered reader never writes to the filesystem and is bounded to 32 MiB.
+Larger files require the staged path below. There is no scheduled S3 job.
 
 ## Local recovery-point catalog
 
@@ -194,12 +194,22 @@ not download file contents or prove that their data objects are intact.
 Staged recovery verifies and writes one S3 object at a time to a private
 temporary file. The final name becomes visible only after the complete
 file digest matches. An error deletes the temporary copy without affecting
-existing files. Browser download remains bounded; the 32 MiB file limit
-is unchanged in this preview.
+existing files. Browser download remains bounded to 32 MiB.
 
 Approved native file jobs first copy the selected bytes into a private,
 unlinked temporary file on the catalog filesystem. They recheck that the
 source still matches the approval before any upload, then read the checked
 copy in bounded chunks. The catalog filesystem needs temporary free space
 for the selected file. A failed upload publishes no recovery point; verified
-deduplicated objects can remain. The 32 MiB input cap still applies.
+deduplicated objects can remain.
+
+## Larger staged files (opt-in)
+
+The default remains 32 MiB. Administrators may set
+`LIGHTNAS_S3_BACKUP_LARGE_FILES=1` on the host, with the native file jobs
+and private catalog already configured, to accept reviewed files up to
+128 MiB via the private spool. Budget free space for a complete temporary
+copy. Each S3 object remains at most 8 MiB. **Verify only** and the
+operator's private staging command work on larger files; the buffered
+browser download still rejects files over 32 MiB. This is not an image
+backup or a whole-system restore feature.

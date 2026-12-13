@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { NATIVE_S3_OBJECT_LIMIT } from './s3-backup-destination.mjs';
 
 const MAX_MANIFEST = 4 * 1024 * 1024;
+// Keep full-buffer consumers capped independently of staged IO.
 export const S3_MANIFEST_FILE_LIMIT = 32 * 1024 * 1024;
+export const S3_STAGED_FILE_LIMIT = 128 * 1024 * 1024;
 const EMPTY_DIGEST = createHash('sha256').update('').digest('hex');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const isDigest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -27,7 +29,7 @@ function checkedManifest(value) {
   let totalChunks = 0;
   const paths = new Map();
   const files = Array.from(value.files, (file) => {
-    if (!exact(file, ['path', 'size', 'sha256', 'objects']) || !isSize(file.size, S3_MANIFEST_FILE_LIMIT) ||
+    if (!exact(file, ['path', 'size', 'sha256', 'objects']) || !isSize(file.size, S3_STAGED_FILE_LIMIT) ||
         !isDigest(file.sha256) || !Array.isArray(file.objects) || file.objects.length > 128) throw badManifest();
     const components = s3BackupPathComponents(file.path);
     for (let depth = 1; depth <= components.length; depth++) {
@@ -83,6 +85,9 @@ async function inspectS3BackupFile(manifestBytes, manifestReceipt, path, readObj
   s3BackupPathComponents(path);
   const file = manifest.files.find(entry => entry.path === path);
   if (!file) throw new Error('This file is not in the selected backup.');
+  if (collect && file.size > S3_MANIFEST_FILE_LIMIT) {
+    throw new Error('Files over 32 MiB must be recovered into private staging.');
+  }
   const bytes = collect ? Buffer.alloc(file.size) : null;
   const whole = createHash('sha256');
   let offset = 0;

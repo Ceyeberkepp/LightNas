@@ -168,7 +168,7 @@ const openNativeS3Recovery=createNativeS3RecoveryFlow({
   const input=await fieldsForm('Verify or download an S3 file',[{name:'path',label:'File',options:files.map(file=>
    [file.path,file.path+' · '+file.size+' bytes']),required:true},
    {name:'mode',label:'Action',options:[['verify','Verify only'],['download','Download verified file']]}],{},
-   {description:'LightNAS verifies the entire file. Verify only sends no file to your browser.',submitLabel:'Continue'});
+   {description:'Verify only sends no file to your browser. Files over 32 MiB require operator recovery to private staging.',submitLabel:'Continue'});
   return input;
  },
  showVerified:file=>nativeS3ReviewDialog('S3 file verified',[['File',file.path],['Bytes checked',String(file.size)]]),

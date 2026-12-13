@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { lstat, open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assertPrivateBackupRoot, withPrivateBackupDirectory } from './s3-backup-local-state.mjs';
-import { s3BackupPathComponents, S3_MANIFEST_FILE_LIMIT } from './s3-backup-manifest.mjs';
+import { s3BackupPathComponents, S3_MANIFEST_FILE_LIMIT, S3_STAGED_FILE_LIMIT } from './s3-backup-manifest.mjs';
 
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 // Linux O_PATH (not exposed by Node on every supported architecture API).
@@ -16,20 +16,21 @@ const fingerprint = (path, stat) => createHash('sha256').update(JSON.stringify([
 ])).digest('hex');
 const changed = () => new Error('The backup source changed. Review the source again.');
 
-function assertSource(stat, rootDevice) {
+function assertSource(stat, rootDevice, limit) {
   if (!stat.isFile() || stat.dev !== rootDevice || stat.nlink !== 1n) {
     throw new Error('Choose a regular, unlinked source file on the configured filesystem.');
   }
-  if (stat.size < 0n || stat.size > BigInt(S3_MANIFEST_FILE_LIMIT)) {
-    throw new Error('Selected source exceeds the native file job limit of 32 MiB.');
+  if (stat.size < 0n || stat.size > BigInt(limit)) {
+    throw new Error('Selected source exceeds the native file job limit of '+(limit / 1048576)+' MiB.');
   }
 }
 
 // The operator must choose an approved local data root and control its mount
 // configuration. A submitted path never chooses the root or crosses a symlink.
 // The fingerprint is a freshness check, not a substitute for authorization.
-export function createS3BackupSource(root, { spoolRoot } = {}) {
+export function createS3BackupSource(root, { spoolRoot, largeFiles = false } = {}) {
   assertPrivateBackupRoot(root);
+  const limit = spoolRoot && largeFiles === true ? S3_STAGED_FILE_LIMIT : S3_MANIFEST_FILE_LIMIT;
   async function selected(path, task) {
     const components = s3BackupPathComponents(path);
     const handles = [];
@@ -46,11 +47,11 @@ export function createS3BackupSource(root, { spoolRoot } = {}) {
       const pinned = await open(entry, linuxOPath | constants.O_NOFOLLOW);
       handles.push(pinned);
       const before = await pinned.stat(big);
-      assertSource(before, rootDevice);
+      assertSource(before, rootDevice, limit);
       const handle = await open('/proc/self/fd/' + pinned.fd, constants.O_RDONLY | constants.O_NONBLOCK);
       handles.push(handle);
       const stat = await handle.stat(big);
-      assertSource(stat, rootDevice);
+      assertSource(stat, rootDevice, limit);
       const revision = fingerprint(path, stat);
       if (revision !== fingerprint(path, before)) throw changed();
       return await task({ handle, entry, size: Number(stat.size), revision, rootDevice });
@@ -76,7 +77,7 @@ export function createS3BackupSource(root, { spoolRoot } = {}) {
       if ((await handle.read(Buffer.alloc(1), 0, 1, size)).bytesRead) throw changed();
       const after = await handle.stat(big);
       const named = await lstat(entry, big).catch(() => { throw changed(); });
-      assertSource(after, rootDevice);
+      assertSource(after, rootDevice, limit);
       if (!named.isFile() || fingerprint(path, after) !== revision || fingerprint(path, named) !== revision) throw changed();
       return size;
     });
@@ -85,6 +86,7 @@ export function createS3BackupSource(root, { spoolRoot } = {}) {
   async function readReviewed(path, revision) {
     let bytes;
     await transferReviewed(path, revision, (chunk, offset, size) => {
+      if (size > S3_MANIFEST_FILE_LIMIT) throw new Error('A large source requires private staging.');
       bytes ||= Buffer.alloc(size);
       bytes.set(chunk, offset);
     });
