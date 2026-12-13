@@ -10,7 +10,7 @@ test('container console uses Xterm, keepalives and automatic reconnect', async (
     readFile(new URL('../public/vm-console.html', import.meta.url), 'utf8'),
     readFile(new URL('../public/vm-console.js', import.meta.url), 'utf8')
   ]);
-  assert.match(page, /src="\/container-console\.js\?v=20261205-1"/);
+  assert.match(page, /src="\/container-console\.js\?v=20261212-1"/);
   assert.match(page, /href="\/xterm\/css\/xterm\.css"/);
   assert.match(page, /src="\/xterm\/lib\/xterm\.js"/);
   assert.match(page, /src="\/xterm-addon-fit\/lib\/addon-fit\.js"/);
