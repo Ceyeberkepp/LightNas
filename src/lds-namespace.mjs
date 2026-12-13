@@ -82,6 +82,7 @@ export async function openNamespace(path, chunks) {
       if (!dirs.has(op.name) || exists(op.to) || op.to.startsWith(op.name+'/')) throw Error('invalid directory move');
       for (const map of [dirs,names]) {
         const entries = [...map].filter(([key]) => key === op.name || key.startsWith(op.name+'/'));
+        for (const [key] of entries) valid(op.to+key.slice(op.name.length));
         for (const [key] of entries) map.delete(key);
         for (const [key,value] of entries) map.set(op.to+key.slice(op.name.length),value);
       }
@@ -285,6 +286,18 @@ export async function openNamespace(path, chunks) {
         if (!bytes.length) return;
         const size = Math.max(old.size, offset + bytes.length);
         await resizeChunks(name, old, size, offset, bytes);
+      });
+    },
+    appendRange(name, data, {expectedId}={}) {
+      if (!(data instanceof Uint8Array)) return Promise.reject(TypeError('bytes required'));
+      if (data.byteLength > 67108864) return Promise.reject(fsError('EFBIG','file limit exceeded'));
+      const bytes = Buffer.from(data);
+      return serial(async () => {
+        const old = lookup(name);
+        requireIdentity(old,expectedId);
+        // Choose EOF under the WAL serializer, not from an earlier client stat.
+        if (bytes.length > 67108864 - old.size) throw fsError('EFBIG','file limit exceeded');
+        if (bytes.length) await resizeChunks(name, old, old.size + bytes.length, old.size, bytes);
       });
     },
     truncate: (name,size,{expectedId}={}) => serial(async () => {

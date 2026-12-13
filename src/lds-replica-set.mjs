@@ -1,14 +1,17 @@
 import {createHash} from 'node:crypto';
+export const validLdsReplicaCount = count => Number.isSafeInteger(count) &&
+  (count === 2 || (count >= 3 && count % 2 === 1));
+export const ldsWriteQuorum = count => Math.floor(count / 2) + 1;
 /** Experimental immutable chunk replication coordinator. No mutable metadata consensus.
  * Stores must acknowledge only after durable publication. Independent domains must be
  * verified by deployment; this module does not authenticate remote nodes.
  */
 export class LdsReplicaSet {
  constructor(nodes,{replicas=3}={}){
- if(!Array.isArray(nodes)||!Number.isSafeInteger(replicas)||replicas<3||replicas%2!==1||nodes.length!==replicas)throw new TypeError('odd fixed replica set of at least three required');
+ if(!Array.isArray(nodes)||!validLdsReplicaCount(replicas)||nodes.length!==replicas)throw new TypeError('fixed replica set of two or an odd count of at least three required');
  const ids=new Set(),domains=new Set();
  for(const n of nodes){if(!n||typeof n.id!=='string'||!n.id||typeof n.domain!=='string'||!n.domain||ids.has(n.id)||domains.has(n.domain)||typeof n.store?.put!=='function'||typeof n.store?.get!=='function')throw new TypeError('independent replica stores required');ids.add(n.id);domains.add(n.domain)}
- this.nodes=nodes.map(n=>Object.freeze({...n}));this.quorum=Math.floor(replicas/2)+1;
+ this.nodes=nodes.map(n=>Object.freeze({...n}));this.quorum=ldsWriteQuorum(replicas);
  }
  async put(data){
  if(!(data instanceof Uint8Array)||!data.length||data.length>8388608)throw new TypeError('invalid chunk size');
