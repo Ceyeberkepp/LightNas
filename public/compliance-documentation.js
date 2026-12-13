@@ -24,8 +24,11 @@ export function makeComplianceDocumentation(report) {
     '- Owner / evidence location / review date: [to be assigned]',
     ''
   ].join('\n'));
-  const open = checks.filter(check => !['observed','test-passed'].includes(check.result)).map(check =>
-    '- [ ] ' + inline(check.title) + ': ' + (inline(check.nextStep || check.evidence) || 'Collect and review supporting evidence.'));
+  const open = checks.filter(check => check.result !== 'test-passed').map(check => {
+    const evidence = inline(check.nextStep || check.evidence) || 'Collect and review supporting evidence.';
+    const action = check.result === 'observed' ? 'Independently validate this observation against the applicable control. ' : '';
+    return '- [ ] ' + inline(check.title) + ': ' + action + evidence;
+  });
   const policies = checks.filter(check => Object.hasOwn(procedures,check.id)).map(check => {
     const [name,procedure] = procedures[check.id];
     return '### ' + name + '\n' + procedure + '\n\nOwner: [assign] · Schedule: [define] · Approval: [pending]\n';

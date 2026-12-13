@@ -27,3 +27,19 @@ test('unknown statuses fail closed and empty snapshots do not claim compliance',
   const result = makeComplianceDocumentation({checks:[{title:'New check',result:'__proto__'}]});
   assert.match(result,/Result: Not verified/);
 });
+
+test('observations still require review in both downloaded drafts', () => {
+  const snapshot = {checks:[
+    {title:'Local activity records',result:'observed',evidence:'Local records exist. Retention was not checked.'},
+    {title:'Verified restore rehearsal',result:'test-passed',evidence:'The test copy restored successfully.'}
+  ]};
+  for (const make of [makeComplianceDocumentation, makeComplianceAIBrief]) {
+    const draft = make(snapshot);
+    const list = draft.split('## Remediation and evidence to collect')[1].split('## Draft procedures for approval')[0];
+    assert.match(list, /\[ \] Local activity records: Independently validate this observation/);
+    assert.match(list, /Retention was not checked/);
+    assert.doesNotMatch(list, /Verified restore rehearsal|No unresolved items/);
+  }
+  const observedOnly = makeComplianceDocumentation({checks:snapshot.checks.slice(0,1)});
+  assert.doesNotMatch(observedOnly,/No unresolved items/);
+});
