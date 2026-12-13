@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { link, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createExternalBackupIntake } from '../src/external-backup-intake.mjs';
+
+const sourceId = 'external-system';
+const bundleId = '93cc1918-6748-44a7-8326-caf73da2bdb8';
+const archive = Buffer.from('external application export');
+const hash = value => createHash('sha256').update(value).digest('hex');
+const entry = { name: 'backup.tar', size: archive.length, sha256: hash(archive) };
+const fixture = async t => {
+  const root = await mkdtemp(join(tmpdir(), 'lightnas-incoming-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, sourceId, bundleId);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, entry.name), archive);
+  const saveManifest = async (fields = {}) => {
+    const bytes = Buffer.from(JSON.stringify({ version: 1, sourceId, bundleId, artifacts: [entry], ...fields }));
+    await writeFile(join(dir, 'manifest.json'), bytes);
+    return { bundleId, manifestSha256: hash(bytes) };
+  };
+  return { root, dir, saveManifest, verify: createExternalBackupIntake({ root, sourceId }) };
+};
+
+test('verifies a complete externally produced export without modifying incoming files', async t => {
+  const { dir, verify, saveManifest } = await fixture(t);
+  const receipt = await saveManifest();
+  assert.deepEqual(await verify(receipt), {
+    state: 'checksums-verified', sourceId, bundleId, artifactCount: 1, totalBytes: archive.length,
+    manifestSha256: receipt.manifestSha256, restoreTested: false,
+  });
+  assert.deepEqual(await readFile(join(dir, entry.name)), archive);
+  assert.deepEqual(await readdir(dir), ['backup.tar', 'manifest.json']);
+});
+
+test('rejects corrupt bytes, partial uploads, unexpected files and independently mismatched manifests', async t => {
+  const { dir, verify, saveManifest } = await fixture(t);
+  const receipt = await saveManifest();
+  await assert.rejects(verify({ ...receipt, manifestSha256: '0'.repeat(64) }), /did not pass verification/);
+  await truncate(join(dir, entry.name), archive.length - 1);
+  await assert.rejects(verify(receipt), /did not pass verification/);
+  await writeFile(join(dir, entry.name), Buffer.alloc(archive.length, 7));
+  await assert.rejects(verify(receipt), /did not pass verification/);
+  await writeFile(join(dir, entry.name), archive);
+  await writeFile(join(dir, 'partial.tmp'), '');
+  await assert.rejects(verify(receipt), /did not pass verification/);
+});
+
+test('rejects wrong source scope, traversal, symlinks, and hard-linked artifact aliases', async t => {
+  const { root, dir, verify, saveManifest } = await fixture(t);
+  await assert.rejects(verify(await saveManifest({ sourceId: 'other-source' })), /did not pass verification/);
+  await assert.rejects(verify(await saveManifest({ artifacts: [{ ...entry, name: '../backup.tar' }] })), /did not pass verification/);
+  await assert.rejects(verify(await saveManifest({ artifacts: [entry, { ...entry, name: 'BACKUP.tar' }] })), /did not pass verification/);
+  const receipt = await saveManifest();
+  await assert.rejects(verify({ ...receipt, bundleId: '../../escape' }), /did not pass verification/);
+  const outside = join(root, 'outside.tar');
+  const actual = join(dir, entry.name);
+  await writeFile(outside, archive);
+  await rm(actual);
+  await symlink(outside, actual);
+  await assert.rejects(verify(receipt), /did not pass verification/);
+  await rm(actual);
+  await link(outside, actual);
+  await assert.rejects(verify(receipt), /did not pass verification/);
+  assert.deepEqual(await readFile(outside), archive);
+});
+
+test('does not read an oversized artifact or accept a symlinked intake source', async t => {
+  const { root, dir, verify, saveManifest } = await fixture(t);
+  const oversized = 256 * 1024 * 1024 + 1;
+  await truncate(join(dir, entry.name), oversized);
+  await assert.rejects(verify(await saveManifest({ artifacts: [{ ...entry, size: oversized }] })), /did not pass verification/);
+  const alias = 'alias-source';
+  await symlink(join(root, sourceId), join(root, alias));
+  await assert.rejects(createExternalBackupIntake({ root, sourceId: alias })(await saveManifest()), /did not pass verification/);
+});
