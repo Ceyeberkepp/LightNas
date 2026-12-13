@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -70,4 +70,48 @@ test('invalid paths cause no writes, and corruption after publication yields no 
   objects.set(manifestKey, Buffer.alloc(point.manifest.size, 88));
   await assert.rejects(job.restore({ id: point.id, path }), /integrity verification/);
   assert.deepEqual(await catalog.list(), [point]);
+});
+
+test('verified restore stages a new private file and never replaces an existing name or link', async t => {
+  const { root, options, job, requests } = await fixture(t);
+  const stagingRoot = join(root, 'staging');
+  await mkdir(stagingRoot, { mode: 0o700 });
+  const bytes = Buffer.from('restored to a distinct path');
+  const point = await job.backup({ path, bytes });
+  const staged = createS3FileBackupJob({ ...options, stagingRoot });
+  const args = { id: point.id, path, name: 'recovered.txt' };
+  const before = requests.length;
+  await assert.rejects(staged.restoreToStaging({ ...args, name: '../escape' }), /safe single backup output name/);
+  assert.equal(requests.length, before);
+  const result = await Promise.allSettled([staged.restoreToStaging(args), staged.restoreToStaging(args)]);
+  assert.deepEqual(result.find(item => item.status === 'fulfilled').value, { name: args.name, size: bytes.length });
+  assert.equal(result.find(item => item.status === 'rejected').reason.code, 'EEXIST');
+  const restored = join(stagingRoot, args.name);
+  assert.deepEqual(await readFile(restored), bytes);
+  assert.equal((await stat(restored)).mode & 0o777, 0o600);
+  assert.deepEqual(await readdir(stagingRoot), ['recovered.txt']);
+  const original = join(root, 'original.txt');
+  await writeFile(original, 'untouched');
+  await symlink(original, join(stagingRoot, 'alias.txt'));
+  await assert.rejects(staged.restoreToStaging({ ...args, name: 'alias.txt' }), { code: 'EEXIST' });
+  assert.equal(await readFile(original, 'utf8'), 'untouched');
+  const symlinkRoot = join(root, 'alias-directory');
+  await symlink(stagingRoot, symlinkRoot);
+  const redirected = createS3FileBackupJob({ ...options, stagingRoot: symlinkRoot });
+  const count = requests.length;
+  await assert.rejects(redirected.restoreToStaging({ ...args, name: 'unsafe.txt' }), error => ['ELOOP', 'ENOTDIR'].includes(error.code));
+  assert.equal(requests.length, count);
+});
+
+test('failed verification leaves no partial staging output', async t => {
+  const { root, options, job, objects } = await fixture(t);
+  const stagingRoot = join(root, 'staging');
+  await mkdir(stagingRoot, { mode: 0o700 });
+  const bytes = Buffer.from('known source bytes');
+  const point = await job.backup({ path, bytes });
+  const manifestKey = [...objects.keys()].find(key => key.endsWith('/' + point.manifest.sha256));
+  objects.set(manifestKey, Buffer.alloc(point.manifest.size, 88));
+  const staged = createS3FileBackupJob({ ...options, stagingRoot });
+  await assert.rejects(staged.restoreToStaging({ id: point.id, path, name: 'recovered.txt' }), /integrity verification/);
+  assert.deepEqual(await readdir(stagingRoot), []);
 });

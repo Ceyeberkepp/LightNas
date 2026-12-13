@@ -6,12 +6,16 @@ import {
   encodeS3BackupManifest, reconstructS3BackupFile, S3_MANIFEST_FILE_LIMIT,
 } from './s3-backup-manifest.mjs';
 
+import {
+  assertBackupOutputName, publishNewBackupFile, withPrivateBackupDirectory,
+} from './s3-backup-local-state.mjs';
+
 const sha256 = hashInput => createHash('sha256').update(hashInput).digest('hex');
 const receiptFor = bytes => ({ sha256: sha256(bytes), size: bytes.byteLength });
 
 // Internal job foundation. The caller supplies bytes from an approved source
-// and trusted host configuration; there is no browser or filesystem IO here.
-export function createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl }) {
+// and trusted host configuration; optional staging writes only to a new name.
+export function createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, stagingRoot }) {
   const checked = normalizeS3BackupDestination(destination, { configuredEndpoint });
   const endpointIdentity = configuredEndpoint === undefined ? 'aws-commercial' : new URL(configuredEndpoint).origin;
   const destinationId = sha256(JSON.stringify({ endpointIdentity, ...checked }));
@@ -28,6 +32,15 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
     // Also verify pre-existing objects. A duplicate response alone cannot
     // establish that a known key actually contains intact bytes.
     await readObject(expected);
+  }
+
+  async function restore({ id, path }) {
+    const point = await catalog.read(id);
+    if (point.destinationId !== destinationId) {
+      throw new Error('The recovery point belongs to a different S3 destination.');
+    }
+    const bytes = await readObject(point.manifest);
+    return reconstructS3BackupFile(bytes, point.manifest, path, readObject);
   }
 
   return Object.freeze({
@@ -56,13 +69,14 @@ export function createS3FileBackupJob({ catalog, destination, credentials, confi
       // delete them here; another recovery point might reference those hashes.
       return catalog.publish({ destinationId, manifest: manifest.receipt });
     },
-    async restore({ id, path }) {
-      const point = await catalog.read(id);
-      if (point.destinationId !== destinationId) {
-        throw new Error('The recovery point belongs to a different S3 destination.');
-      }
-      const bytes = await readObject(point.manifest);
-      return reconstructS3BackupFile(bytes, point.manifest, path, readObject);
+    restore,
+    async restoreToStaging({ id, path, name }) {
+      assertBackupOutputName(name);
+      return withPrivateBackupDirectory(stagingRoot, async (dir, directory) => {
+        const bytes = await restore({ id, path });
+        await publishNewBackupFile(dir, directory, name, bytes);
+        return { name, size: bytes.length };
+      });
     },
   });
 }

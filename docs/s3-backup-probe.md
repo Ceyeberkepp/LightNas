@@ -80,3 +80,9 @@ only verified bytes. No live job, filesystem source picker, restore download,
 or scheduler calls this library yet. Failed jobs do not publish a recovery
 point; some unreferenced remote objects can remain, and the job never deletes
 objects that another recovery point might use.
+
+The file job can also place verified bytes under a new filename in an
+operator-configured private staging directory. The name cannot contain
+directories, and an existing file or symlink is never replaced. The completed
+file is published atomically; failed integrity checks leave no staging file.
+This remains an internal operation, not a live restore-in-place control.

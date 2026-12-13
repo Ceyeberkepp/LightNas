@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, open, opendir, unlink } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { open, opendir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { assertPrivateBackupRoot, publishNewBackupFile, withPrivateBackupDirectory } from './s3-backup-local-state.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SHA = /^[a-f0-9]{64}$/;
@@ -61,35 +62,15 @@ async function readRecord(dir, id, uid) {
 // store. Open the directory without symlink following and hold its descriptor
 // across each operation so later pathname replacement cannot redirect the IO.
 export function createS3BackupCatalog(root) {
-  if (!isAbsolute(root) || process.platform !== 'linux') throw new TypeError('A private Linux backup catalog path is required.');
+  assertPrivateBackupRoot(root);
   const uid = process.getuid();
-  async function within(task) {
-    const directory = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    try {
-      const stat = await directory.stat();
-      if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o077) !== 0) {
-        throw new Error('The backup catalog directory must be private and owned by the service.');
-      }
-      return await task('/proc/self/fd/' + directory.fd, directory);
-    } finally { await directory.close(); }
-  }
+  const within = task => withPrivateBackupDirectory(root, task);
 
   return Object.freeze({
     async publish({ id = randomUUID(), destinationId, manifest, createdAt = new Date().toISOString() }) {
       const record = recordFor(id, destinationId, manifest, createdAt);
       return within(async (dir, directory) => {
-        const temporary = join(dir, '.' + randomUUID() + '.tmp');
-        const handle = await open(temporary, 'wx', 0o600);
-        try {
-          try {
-            await handle.writeFile(JSON.stringify(record));
-            await handle.sync();
-          } finally { await handle.close(); }
-          // Same-directory link publishes a complete receipt across crashes
-          // without replacing an existing recovery point, even concurrently.
-          await link(temporary, join(dir, recordName(id)));
-        } finally { await unlink(temporary); }
-        await directory.sync();
+        await publishNewBackupFile(dir, directory, recordName(id), JSON.stringify(record));
         return record;
       });
     },
