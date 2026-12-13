@@ -90,6 +90,50 @@ export class ProtectionAdapter{
     nextRun:t.enabled?(visibleRuntime.nextRun||nextRun(t.schedule)):null};
   })};
  }
+ async checkOffsiteRecovery(taskId){
+  const id=name(taskId);
+  if(this.offsiteCheckPending)return {state:'busy'};
+  this.offsiteCheckPending=true;
+  let staged=null;
+  const load=async()=>{
+   const registry=await this.registry(),runtime=await this.runtime(),task=registry.tasks.find(entry=>entry.id===id);
+   if(!task||task.kind!=='replication')return null;
+   const profile=registry.replicationProfiles.find(entry=>entry.name===task.profile);
+   const receipt=Object.hasOwn(runtime,id)?runtime[id]?.verifiedReplica:null;
+   const evidence=recoveryEvidence(task,registry.replicationProfiles,receipt);
+   if(evidence.state!=='verified-at-backup'||!profile||!/^[a-f0-9]{64}$/.test(receipt.hostTrust||'')||
+      !/^[a-f0-9]{64}$/.test(profile.keyFingerprint||'')||!/^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(profile.host)||
+      !/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(profile.user)||!Number.isInteger(profile.port)||profile.port<1||profile.port>65535)return null;
+   return {profile,receipt,evidence};
+  };
+  try{
+   const selected=await load();
+   if(!selected)return {state:'not-verified'};
+   const {profile,receipt,evidence}=selected;
+   try{
+    staged=await pinBackupCredentials({directory:this.dir,kind:'replication',profile:profile.name,
+     expected:{key:profile.keyFingerprint,hostKey:receipt.hostTrust}});
+   }catch{return {state:'profile-unavailable',evidence};}
+   const snapshot=snapshotName(evidence.remoteSnapshot);
+   const args=staged.rewrite(['-T','-F','/dev/null','-o','BatchMode=yes','-o','ConnectTimeout=8',
+    '-o','StrictHostKeyChecking=yes','-o','GlobalKnownHostsFile=/dev/null','-o','VerifyHostKeyDNS=no',
+    '-o','UpdateHostKeys=no','-o','IdentitiesOnly=yes','-o','IdentityAgent=none','-o','ClearAllForwardings=yes',
+    '-o','UserKnownHostsFile='+join(this.dir,profile.name+'.known_hosts'),'-i',join(this.dir,profile.name+'.key'),
+    '-p',String(profile.port),profile.user+'@'+profile.host,'zfs get -H -o value guid '+snapshot]);
+   let observed;
+   try{observed=await this.run('/usr/bin/ssh',args,20000);}
+   catch{return {state:'unavailable',evidence};}
+   const current=await load();
+   if(!current||digest(current.receipt)!==digest(receipt)||digest(current.profile)!==digest(profile))return {state:'changed'};
+   const guid=String(observed?.stdout||'').trim();
+   const checkedAt=new Date().toISOString();
+   if(!observed?.ok||!/^\d{1,20}$/.test(guid))return {state:'unavailable',evidence,checkedAt};
+   if(guid!==evidence.guid)return {state:'snapshot-mismatch',evidence,checkedAt};
+   return {state:'snapshot-verified',evidence,checkedAt};
+  }finally{
+   try{if(staged)await staged.cleanup();}finally{this.offsiteCheckPending=false;}
+  }
+ }
  async directory(path){try{path=dataPath(path);}catch(error){const managed=[join(this.dataDir,'files'),join(this.dataDir,'storage')];if(typeof path!=='string'||resolve(path)!==path||/[\r\n\0]/.test(path)||!managed.some(root=>path===root||path.startsWith(root+'/')))throw error;}if(await realpath(path)!==path)throw Error('Source/destination must not traverse a symlink');const st=await lstat(path);if(!st.isDirectory())throw Error('Choose an existing directory');return {path,ino:st.ino,dev:st.dev};}
  prepare(input){return input.type==='protection.run'?{...input,runStamp:input.runStamp||Date.now()}:input;}
  async normalizeTask(input,registry){
@@ -266,6 +310,7 @@ export class ProtectionAdapter{
     verifiedReplica:{
      source:impact.context.task.source,target:impact.context.task.target,
      profile:impact.context.profile.name,profileBinding:replicaProfileBinding(impact.context.profile),
+     hostTrust:impact.context.credentialState?.hostKey,
      sourceSnapshot:impact.context.snapshot,remoteSnapshot:remoteVerification.snapshot,
      guid:verifiedReplicaGuid,verifiedAt:new Date().toISOString()
     }

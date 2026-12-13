@@ -136,6 +136,29 @@ async function action(kind,name){
    ? 'Offsite snapshot GUID matched when the backup ran. Current availability and restore have not been tested.'
    : 'No verified offsite snapshot is recorded for this destination.';
  dialog.append(evidence);
+ if(task.recovery?.state==='verified-at-backup'){
+  evidence.setAttribute('role','status');
+  const check=document.createElement('button');
+  check.className='secondary';check.type='button';check.textContent='Recheck offsite snapshot';
+  check.onclick=async()=>{
+   check.disabled=true;evidence.textContent='Checking the recorded snapshot using the pinned SSH connection…';
+   try{
+    const result=await api('/protection/offsite-check',{id:task.id});
+    const messages={
+     'snapshot-verified':'Offsite snapshot GUID matches now. No restore was run.',
+     'snapshot-mismatch':'The offsite snapshot GUID differs. Do not use it for recovery.',
+     'profile-unavailable':'The pinned SSH profile could not be verified.',
+     'not-verified':'No verified snapshot is recorded for this destination.',
+     changed:'The saved recovery point or profile changed during the check. Check again.',
+     unavailable:'The current snapshot could not be verified. No restore was run.',
+     busy:'Another offsite check is already running.',
+    };
+    evidence.textContent=messages[result.state]||'The current snapshot could not be verified.';
+   }catch{evidence.textContent='Could not complete the offsite snapshot check.';}
+   finally{check.disabled=false;}
+  };
+  dialog.append(check);
+ }
  }const details=document.createElement('pre');details.textContent=JSON.stringify(task,null,2);const close=document.createElement('button');close.className='secondary';close.textContent='Close';close.onclick=()=>{dialog.close();dialog.remove();};dialog.append(details,close);openDialog(dialog);return;
  }else if(kind==='task-run'||kind==='task-delete'){input={type:kind==='task-run'?'protection.run':'protection.task.delete',id:name};
  }else if(kind==='cloud-remote'){

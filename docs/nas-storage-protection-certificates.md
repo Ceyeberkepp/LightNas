@@ -51,3 +51,10 @@ matching snapshot GUID and verification time in the Backups job details.
 This proof is historical. It is hidden if the replication destination or
 pinned SSH identity changes, and reading it does not contact the other
 appliance, restore data, or prove that the snapshot remains available.
+
+For a new replication run that saved pinned host-trust evidence, an
+administrator can explicitly use **Recheck offsite snapshot** in the job
+details. It queries only the recorded snapshot GUID over the existing SSH
+profile. A missing or replaced snapshot, rotated profile, or unreachable
+host does not get a verified result. The check sends no snapshot data and
+does not run a restore.

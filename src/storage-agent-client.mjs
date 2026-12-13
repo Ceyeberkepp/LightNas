@@ -5,7 +5,7 @@ export function storageAgentRoute(path,method){
  if(!path.startsWith(namespace+'/'))return false;
  const suffix=path.slice(namespace.length);
  if(method==='GET')return /^\/(inventory|creation-options|remote-storage|kubernetes|jobs|shares|features|protection|dataset|csr)$/.test(suffix)||/^\/jobs\/[0-9a-f-]{36}(\/(events|stream))?$/.test(suffix);
- return method==='POST'&&(suffix==='/preview'||/^\/jobs\/[0-9a-f-]{36}\/(approve|cancel|rollback-preview)$/.test(suffix));
+ return method==='POST'&&(suffix==='/preview'||suffix==='/protection/offsite-check'||/^\/jobs\/[0-9a-f-]{36}\/(approve|cancel|rollback-preview)$/.test(suffix));
 }
 export async function forwardStorageAgent(req,res,url,input,{timeoutMs=120000}={}){
  let token;try{token=(await readFile(process.env.LIGHTNAS_STORAGE_AGENT_TOKEN_FILE||'/etc/lightnas/storage-agent.token','utf8')).trim();}catch{throw Object.assign(new Error('Storage operation agent is not installed. Run the updated LightNAS installer.'),{status:503});}
