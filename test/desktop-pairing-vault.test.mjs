@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createDesktopPairingVault } from '../desktop/pairing-vault.mjs';
+import { createDesktopPairingProof } from '../desktop/pairing-proof.mjs';
+import { redeemDesktopPairing } from '../desktop/pairing-client.mjs';
+import { fetchDesktopNasInventory } from '../desktop/nas-inventory.mjs';
+import { desktopPairApprovePath } from '../src/desktop-pairing-route.mjs';
+import { setup, pairCall } from '../test-support/desktop-nas-fixture.mjs';
+
+// This exercise is a Vault contract test, not an OS keychain qualification.
+function mockKeyStore() {
+  const key = randomBytes(32);
+  return {
+    async isAsyncEncryptionAvailable() { return true; },
+    async encryptStringAsync(text) {
+      const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv);
+      const encrypted = Buffer.concat([cipher.update(text), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), encrypted]);
+    },
+    async decryptStringAsync(bytes) {
+      const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+      decipher.setAuthTag(bytes.subarray(12, 28));
+      return { result: Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8'), shouldReEncrypt: false };
+    },
+  };
+}
+
+test('protected pairing reloads with the exact enrollment; the NAS still enforces revocation', async t => {
+  const nas = await setup(t, { portable: process.platform !== 'linux' });
+  const directory = join(nas.dir, 'private-vault');
+  await mkdir(directory, { mode: 0o700 });
+  const proof = createDesktopPairingProof(), deviceId = 'vault-fixture';
+  const approval = await pairCall(nas, desktopPairApprovePath,
+    { shareId: 'share', deviceId, challenge: proof.challenge, allowUploads: true },
+    { Origin: 'https://fixture.nas', Cookie: 'session=fixture', 'X-CSRF-Token': 'fixture-session-proof' });
+  assert.equal(approval.status, 201);
+  const options = { directory: await realpath(directory), origin: nas.client.origin, identity: nas.client.identity,
+    deviceId, ca: nas.client.ca, platform: 'win32', safeStorage: mockKeyStore() };
+  const vault = createDesktopPairingVault(options);
+  const client = await redeemDesktopPairing({
+    origin: options.origin, ca: options.ca, expectedIdentity: options.identity, expectedDeviceId: deviceId,
+    approvalId: approval.body.id, verifier: proof.verifier, allowUploads: true,
+  });
+  assert.equal(await vault.load(), null);
+  const writes = await Promise.allSettled([vault.save(client), vault.save(client)]);
+  assert.equal(writes.filter(item => item.status === 'fulfilled').length, 1);
+  assert.equal(writes.find(item => item.status === 'rejected').reason.code, 'EEXIST');
+  assert.deepEqual(await readdir(directory), ['desktop-pairing.sealed']);
+  const path = join(directory, 'desktop-pairing.sealed');
+  const saved = await readFile(path);
+  assert.ok(!saved.includes(client.token) && !saved.includes(client.createToken) && !saved.includes(proof.verifier));
+  const loaded = await createDesktopPairingVault(options).load();
+  assert.equal((await fetchDesktopNasInventory(loaded)).files.has('approved.txt'), true);
+  await assert.rejects(createDesktopPairingVault({ ...options, identity: 'another-share' }).load(), /invalid/i);
+  await assert.rejects(createDesktopPairingVault({ ...options, ca: 'different-ca' }).load(), /invalid/i);
+  await assert.rejects(createDesktopPairingVault({ ...options, deviceId: 'different-computer' }).load(), /invalid/i);
+  await assert.rejects(createDesktopPairingVault({ ...options, origin: 'https://localhost' }).load(), /invalid/i);
+  await assert.rejects(createDesktopPairingVault({ ...options, safeStorage: mockKeyStore() }).load(), /invalid/i);
+  const bad = Buffer.from(saved); bad[bad.length - 1] ^= 1;
+  await writeFile(path, bad);
+  await assert.rejects(vault.load(), /invalid/i);
+  await nas.desktopStore.revokeDeviceGrants('gus', deviceId);
+  await assert.rejects(fetchDesktopNasInventory(loaded), { status: 403 });
+  await rm(path);
+  await assert.rejects(createDesktopPairingVault({ ...options, platform: 'linux' }).save(client), { code: 'DESKTOP_VAULT_UNAVAILABLE' });
+  const unavailable = { ...options.safeStorage, async isAsyncEncryptionAvailable() { return false; } };
+  await assert.rejects(createDesktopPairingVault({ ...options, safeStorage: unavailable }).save(client), { code: 'DESKTOP_VAULT_UNAVAILABLE' });
+  assert.deepEqual(await readdir(directory), []);
+  if (process.platform !== 'win32') {
+    const other = join(nas.dir, 'do-not-overwrite');
+    await writeFile(other, 'untouched');
+    await symlink(other, path);
+    await assert.rejects(vault.load(), /invalid/i);
+    await assert.rejects(vault.save(client), { code: 'EEXIST' });
+    assert.equal(await readFile(other, 'utf8'), 'untouched');
+  }
+});
