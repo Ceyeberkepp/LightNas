@@ -1,3 +1,5 @@
+import { issueDesktopCreateGrant } from "../src/desktop-create-grant.mjs";
+import { createDesktopCreateRoute, desktopCreatePath } from "../src/desktop-create-route.mjs";
 import { runDesktopPullPass } from "../desktop/sync-pull-pass.mjs";
 import { scanDesktopFolder } from "../desktop/sync-scan.mjs";
 import { downloadMissingDesktopFile } from "../desktop/sync-download-create.mjs";
@@ -27,7 +29,7 @@ async function setup(t, config = {}) {
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1',
     '-addext','subjectAltName=IP:127.0.0.1','-keyout',join(dir,'key'),'-out',join(dir,'cert')],{stdio:'ignore'});
   const cert=await readFile(join(dir,'cert'));
-  const scope={root,identity:'fixture/share',canRead:true};
+  const scope={root,identity:'fixture/share',canRead:true,canCreate:true};
   const lookupScope=async (owner,share)=>owner==='gus' && share==='share' && scope;
   const {record,secret}=await issueDesktopReadGrant({approvedAccountId:'gus',approvedShareId:'share',lookupScope});
   let scopeChecks=0;
@@ -42,26 +44,36 @@ async function setup(t, config = {}) {
   const downloadable=createDesktopDownloadRoute({
     lookupRecord:async id=>id===record.id?record:null,lookupScope,
   });
-  const app=async (req,res)=>{if(!await handler(req,res) && !await downloadable(req,res))res.writeHead(404).end();};
+  const privateDir=join(dir,'create-stage');
+  await mkdir(privateDir,{mode:0o700});
+  const writeGrant=await issueDesktopCreateGrant({approvedAccountId:'gus',approvedShareId:'share',
+    approvedDeviceId:'fixture',lookupScope});
+  let createChecks=0;
+  const creatable=createDesktopCreateRoute({
+    stagingDirectory:privateDir,maxBytes:20,lookupRecord:async id=>id===writeGrant.record.id?writeGrant.record:null,
+    lookupScope:async (...args)=>++createChecks>1 && config.revokeDuringCreate ? null : lookupScope(...args),
+  });
+  const app=async (req,res)=>{if(!await handler(req,res) && !await downloadable(req,res) &&
+    !await creatable(req,res))res.writeHead(404).end();};
   const server=createServer({key:await readFile(join(dir,'key')),cert},app);
   const http=createHttpServer(app);
   for (const listener of [server,http]) {
     await new Promise((done,fail)=>{listener.once('error',fail);listener.listen(0,'127.0.0.1',done);});
     t.after(()=>new Promise(done=>listener.close(done)));
   }
-  function call({path=desktopInventoryPath, method='GET', bearer=secret}={}) {
+  function call({path=desktopInventoryPath, method='GET', bearer=secret, data, headers={}}={}) {
     return new Promise((done,fail)=>{
       const req=request({hostname:'127.0.0.1',port:server.address().port,path,method,ca:cert,
-        headers:{Authorization:'Bearer '+bearer}}, async res=>{
+        headers:{...headers,Authorization:'Bearer '+bearer}}, async res=>{
         try {
           let data=''; for await (const chunk of res)data+=chunk;
           done({status:res.statusCode,cache:res.headers['cache-control'],body:data?JSON.parse(data):null});
         } catch(error){fail(error);}
       });
-      req.once('error',fail);req.end();
+      req.once('error',fail);req.end(data);
     });
   }
-  return {call,record,dir,root,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
+  return {call,record,dir,root,writeGrant,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
 }
 
 test('direct HTTPS returns only the enrolled share inventory with no cache',async t=>{
@@ -175,4 +187,34 @@ test('one pull pass persists only verified matches and a fresh pass recognizes c
   fixture.record.revoked = true;
   await assert.rejects(runDesktopPullPass(config),{status:403});
   assert.deepEqual(JSON.parse(await readFile(saved,'utf8')),record);
+});
+
+function upload(fixture,{name='new.txt',data='new bytes',bearer=fixture.writeGrant.secret,headers={},method='POST'}={}) {
+  return fixture.call({path:desktopCreatePath+'?path='+encodeURIComponent(name),method,bearer,data,
+    headers:{'Content-Length':Buffer.byteLength(data),'Content-Type':'application/octet-stream',
+      'If-None-Match':'*','X-LightNAS-Content-SHA256':createHash('sha256').update(data).digest('hex'),...headers}});
+}
+
+test('direct HTTPS creates verified bytes on the NAS and never overwrites an existing file',async t=>{
+  const f=await setup(t);
+  assert.equal((await upload(f,{bearer:f.client.token})).status,403);
+  assert.equal((await upload(f,{name:'folder/file'})).status,400);
+  assert.equal((await upload(f,{data:'x'.repeat(21)})).status,413);
+  assert.equal((await upload(f,{headers:{'X-LightNAS-Content-SHA256':'a'.repeat(64)}})).status,422);
+  await assert.rejects(readFile(join(f.root,'new.txt')),{code:'ENOENT'});
+  const result=await upload(f);
+  assert.equal(result.status,201);
+  assert.equal(result.body.size,9);
+  assert.equal(await readFile(join(f.root,'new.txt'),'utf8'),'new bytes');
+  assert.equal((await upload(f,{data:'other'})).status,409);
+  assert.equal((await upload(f,{name:'New.txt'})).status,409);
+  assert.equal(await readFile(join(f.root,'new.txt'),'utf8'),'new bytes');
+  const inventory=await fetchDesktopNasInventory(f.client);
+  assert.equal(inventory.files.get('new.txt'),result.body.sha256);
+});
+
+test('a create scope revoked before publication leaves no visible file',async t=>{
+  const f=await setup(t,{revokeDuringCreate:true});
+  assert.equal((await upload(f)).status,403);
+  await assert.rejects(readFile(join(f.root,'new.txt')),{code:'ENOENT'});
 });
