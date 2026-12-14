@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createNativeS3BackupFlow, createNativeS3RecoveryFlow, nativeS3BackupVisible } from '../public/s3-backup-ui.js';
+import { createNativeS3BackupFlow, createNativeS3RecoveryFlow, nativeS3BackupVisible, nativeS3RecoveryVisible } from '../public/s3-backup-ui.js';
 
 const approvalId = '67ace829-28f2-48a7-ac3d-efc57e5f2229';
 const pointId = 'ab1d34d0-de47-4b40-9d70-161901be9c6f';
@@ -116,4 +116,11 @@ test('Verify only requests integrity metadata, never a download', async()=>{
  assert.deepEqual(requests.map(([route])=>route.split('/').at(-1)),['list','details','verify']);
  assert.deepEqual(requests[2].slice(1),[{id,path:file.path},undefined]);
  assert.deepEqual(shown,file);
+});
+
+test('a recovery-only appliance shows recovery without a backup action',()=>{
+  const appliance={role:'administrator',nativeS3Recovery:true};
+  assert.equal(nativeS3RecoveryVisible(appliance),true);
+  assert.equal(nativeS3BackupVisible(appliance),false);
+  assert.equal(nativeS3RecoveryVisible({...appliance,role:'viewer'}),false);
 });

@@ -80,6 +80,7 @@ test('real LightNAS routes publish exactly the approved file to the host destina
   const reader = (await post('/api/login', { username: 'reader', password })).headers.get('set-cookie').split(';')[0];
   const overview = async cookie => (await fetch(base + '/api/overview', { headers: { Cookie: cookie } })).json();
   assert.equal((await overview(owner)).appliance.nativeS3FileJobs, true);
+  assert.equal((await overview(owner)).appliance.nativeS3Recovery, true);
   assert.equal((await overview(reader)).appliance.nativeS3FileJobs, undefined);
   assert.equal((await post(preview, { path: 'sample.txt' })).status, 401);
   assert.equal((await post(preview, { path: 'sample.txt' }, reader)).status, 403);
@@ -144,6 +145,35 @@ test('real LightNAS routes publish exactly the approved file to the host destina
   assert.match(download.headers.get('content-disposition'), /^attachment;.*filename\*=UTF-8''sample\.txt$/);
   assert.equal(await download.text(), 'test backup');
   const manifestUrl = [...objects.keys()].find(url => url.endsWith('/' + point.manifest.sha256));
+  const recoveryEnv = { ...env, LIGHTNAS_S3_BACKUP_ENABLE_RECOVERY: '1' };
+  delete recoveryEnv.LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS;
+  delete recoveryEnv.LIGHTNAS_S3_BACKUP_SOURCE_ROOT;
+  const readOnlyMethods = [];
+  const recoveryServer = createServer({s3Backup:{env:recoveryEnv,fetchImpl:async (url, options)=>{
+    readOnlyMethods.push(options.method);
+    if (options.method !== 'GET') return new Response(null, {status:403});
+    return objects.has(url) ? new Response(objects.get(url)) : new Response(null, {status:404});
+  }}});
+  await new Promise(resolve=>recoveryServer.listen(0,'127.0.0.1',resolve));
+  try {
+    const roBase = 'http://127.0.0.1:' + recoveryServer.address().port;
+    const readAs = (url, input, cookie) => fetch(roBase + url, {method:'POST',body:JSON.stringify(input),
+      headers:{'Content-Type':'application/json','X-LightNAS-Request':'1',Cookie:cookie}});
+    const status = async cookie => (await (await fetch(roBase + '/api/overview',{headers:{Cookie:cookie}})).json()).appliance;
+    assert.equal((await status(owner)).nativeS3Recovery,true);
+    assert.equal((await status(owner)).nativeS3FileJobs,undefined);
+    assert.equal((await status(reader)).nativeS3Recovery,undefined);
+    assert.equal((await readAs(preview,{path:'sample.txt'},owner)).status,409);
+    assert.equal((await readAs(run,consumedApproval,owner)).status,409);
+    assert.equal((await readAs(recovery+'list',{},reader)).status,403);
+    assert.deepEqual((await (await readAs(recovery+'list',{},owner)).json()).recoveryPoints,
+      [{id:point.id,createdAt:point.createdAt}]);
+    const readonlyDownload = await readAs(recovery+'download',verify,owner);
+    assert.equal(readonlyDownload.status,200);
+    assert.equal(await readonlyDownload.text(),'test backup');
+    assert.deepEqual(readOnlyMethods,['GET','GET']);
+  } finally { await new Promise(resolve=>recoveryServer.close(resolve)); }
+
   objects.set(manifestUrl, Buffer.alloc(point.manifest.size, 65));
   assert.equal((await post(recovery + 'verify', verify, owner)).status, 422);
   const corrupt = await post(recovery + 'download', { id: point.id, path: 'sample.txt' }, owner);

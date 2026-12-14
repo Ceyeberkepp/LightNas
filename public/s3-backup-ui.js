@@ -1,5 +1,6 @@
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
+export const nativeS3RecoveryVisible = appliance => appliance?.role === 'administrator' && appliance.nativeS3Recovery === true;
 export const nativeS3BackupVisible = appliance => appliance?.role === 'administrator' && appliance.nativeS3FileJobs === true;
 
 export function createNativeS3BackupFlow({ request, selectSource, reviewBackup, showComplete, active }) {
