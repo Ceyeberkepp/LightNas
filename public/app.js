@@ -2178,6 +2178,8 @@ function chunkUploadRequest(path, file, onProgress) {
     const xhr = new XMLHttpRequest();
     const endpoint = `/api/files/chunk?path=${encodeURIComponent(path)}&uploadId=${encodeURIComponent(uploadId)}&offset=${offset}&total=${file.size}`;
     xhr.open('PUT', endpoint);
+    // Bound one stalled chunk so a single photo cannot block the whole batch.
+    xhr.timeout = 180_000;
     xhr.withCredentials = true;
     xhr.setRequestHeader('X-LightNAS-Request', '1');
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
@@ -2202,6 +2204,9 @@ function chunkUploadRequest(path, file, onProgress) {
         setTimeout(() => sendChunk(blob, offset, attempt + 1).then(resolve, reject), 500 * (attempt + 1));
       } else reject(Object.assign(new Error('The upload connection failed.'), { status:0, retryable:true }));
     });
+    xhr.addEventListener('timeout', () => reject(new Error(
+      'The server did not confirm this upload in time. Check the destination before trying this file again.'
+    )));
     xhr.addEventListener('abort', () => reject(Object.assign(new Error('The upload was cancelled.'), { status:0 })));
     xhr.send(blob);
   });
@@ -2311,7 +2316,9 @@ async function uploadFilesWithProgress(fileList, folderMode = false) {
     if(!force && now-lastProgressUpdate<250)return;
     lastProgressUpdate=now;
     const transferred = transferredBytes;
-    const percent = totalBytes ? Math.round((transferred / totalBytes) * 100) : Math.round((completedCount / targets.length) * 100);
+    // Sent bytes are not confirmation: the last chunk can still fail.
+    const percent = completedCount === targets.length ? 100 : Math.min(99, totalBytes
+      ? Math.round((transferred / totalBytes) * 100) : Math.round((completedCount / targets.length) * 100));
     progress?.update(percent, `${completedCount} of ${targets.length} complete${activeName ? ` · ${activeName}` : ''} · ${bytes(transferred)} of ${bytes(totalBytes)}`);
     updateMobileUploadTask({active:true,percent,text:`${completedCount}/${targets.length} complete · ${bytes(transferred)} / ${bytes(totalBytes)}`});
   };
