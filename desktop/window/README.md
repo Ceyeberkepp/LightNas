@@ -15,3 +15,8 @@ remain in memory. No installer, shell integration, or production usage.
 For a disconnected startup smoke test with Linux Electron, run
 `electron --ozone-platform=headless desktop/window/smoke.mjs`. This checks
 the full logo, isolated renderer, narrow bridge, and disabled sync controls.
+
+To exercise pairing and read-only sync through the actual Linux window, run
+`electron --ozone-platform=headless test-support/desktop-window-sync-smoke.mjs`.
+It starts a disposable HTTPS test NAS on loopback (requires OpenSSL) and
+supplies a test folder instead of opening the native picker.
