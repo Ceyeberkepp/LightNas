@@ -1,3 +1,4 @@
+import {complianceReadiness} from './compliance-readiness.mjs';
 import {createHostS3BackupApproval} from './s3-backup-approval.mjs';
 import {createHostS3BackupProbe} from './s3-backup-host.mjs';
 import {ldsStatus} from './lds-status.mjs';
@@ -1228,6 +1229,21 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
   const context = requireSession(req, res);
   if (!context) return;
   const { username, account, isAdmin, permissions } = context;
+
+  if (req.method === 'GET' && url.pathname === '/api/admin/compliance') {
+    if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    const report = complianceReadiness(url.searchParams.get('profile') || '', {
+      ownerMfa: enabledMfaMethods(account).length > 0,
+      directTls: req.socket.encrypted === true,
+      negotiatedTls: req.socket.encrypted === true ? req.socket.getProtocol?.() : null,
+      updateTrustConfigured: Boolean(process.env.LIGHTNAS_UPDATE_MANIFEST_URL?.trim() && process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE?.trim()),
+      activityCount: Array.isArray(store.state.activity) ? store.state.activity.length : null,
+      backupCount: Array.isArray(store.state.backupJobs) ? store.state.backupJobs.length : null
+    });
+    if (!report) return send(res,400,{error:'Choose a supported compliance profile.'});
+    res.setHeader('Cache-Control','no-store');
+    return send(res,200,report);
+  }
 
   if (url.pathname === '/api/migration/datasets/preflight' && req.method === 'POST') {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { renderLdsClusterOverview } from '../public/lds-workspace.js';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const source = app.slice(app.indexOf('async function loadLdsCluster('), app.indexOf('function poolsView()'));
@@ -17,6 +18,7 @@ function fixture({ fail = false, stale = false } = {}) {
   const cluster = { isConnected:true, querySelector:() => initialized ? null : form };
   const sandbox = vm.createContext({
     $: selector => ({'#lds-refresh':button, '#lds-cluster':cluster, '#lds-live-mount':mount}[selector]),
+    renderLdsClusterOverview,
     escapeHtml: String,
     toast: msg => errors.push(msg),
     async request(path, options) {

@@ -1,4 +1,7 @@
 import importlib.util
+import stat
+import subprocess
+from types import SimpleNamespace
 from pathlib import Path
 import unittest
 
@@ -26,6 +29,43 @@ class PlatformTests(unittest.TestCase):
     def test_cpu_flags_are_common_to_every_cpu(self):
         report = preflight.inspect(architecture='i386', cpuinfo='flags : sse sse2\nflags : sse\n')
         self.assertEqual(report['cpuFlags'], ['sse'])
+
+class NativeVMPreflightTests(unittest.TestCase):
+    def detect(self, container, vm):
+        def mock_run(args, **kwargs):
+            self.assertEqual(args[0], 'systemd-detect-virt')
+            self.assertEqual(kwargs['timeout'], 3)
+            return SimpleNamespace(returncode=container if args[1] == '--container' else vm)
+        return mock_run
+
+    def test_cloud_guest_with_no_nested_kvm_gets_provider_independent_hint(self):
+        def missing(path):
+            self.assertEqual(path, '/dev/kvm')
+            raise FileNotFoundError(path)
+        report = preflight.native_vm_preflight(self.detect(1, 0), missing)
+        self.assertEqual(report, {'environment': 'vm', 'kvmDevice': 'missing', 'vmBootVerified': False})
+        self.assertIn('hypervisor or cloud instance', preflight.native_vm_preflight_message(report))
+
+    def test_device_detection_does_not_claim_boot_or_service_access(self):
+        report = preflight.native_vm_preflight(self.detect(0, 0), lambda _: SimpleNamespace(st_mode=stat.S_IFCHR))
+        self.assertEqual(report['environment'], 'container')
+        self.assertEqual(report['kvmDevice'], 'detected')
+        self.assertFalse(report['vmBootVerified'])
+        self.assertIn('does not verify service access or guest boot', preflight.native_vm_preflight_message(report))
+
+    def test_bare_metal_hint_and_detection_errors_do_not_assume_vm(self):
+        report = preflight.native_vm_preflight(self.detect(1, 1), lambda _: SimpleNamespace(st_mode=stat.S_IFREG))
+        self.assertEqual(report['environment'], 'no-virtualization-detected')
+        self.assertEqual(report['kvmDevice'], 'not-a-device')
+        self.assertIn('Linux KVM support', preflight.native_vm_preflight_message(report))
+        def timeout(*_args, **_kwargs):
+            raise subprocess.TimeoutExpired('systemd-detect-virt', 3)
+        def denied(_):
+            raise PermissionError
+        report = preflight.native_vm_preflight(timeout, denied)
+        self.assertEqual(report['environment'], 'unknown')
+        self.assertEqual(report['kvmDevice'], 'unverified')
+        self.assertIn('not verified', preflight.native_vm_preflight_message(report))
 
 class KubernetesTests(unittest.TestCase):
     def test_supported_server_and_secure_agent(self):
