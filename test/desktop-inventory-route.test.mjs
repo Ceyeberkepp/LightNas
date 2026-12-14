@@ -1,3 +1,4 @@
+import { redeemDesktopPairing } from '../desktop/pairing-client.mjs';
 import { createDesktopPairingProof } from '../desktop/pairing-proof.mjs';
 import { createDesktopGrantStore } from '../src/desktop-grant-store.mjs';
 import { createDesktopPairing } from '../src/desktop-pairing.mjs';
@@ -57,7 +58,7 @@ async function setup(t, config = {}) {
     }, maxBytes:config.maxBytes,
   });
   const downloadable=createDesktopDownloadRoute({
-    lookupRecord:async id=>id===record.id?record:null,lookupScope,
+    lookupRecord:async id=>id===record.id?record:desktopStore.lookupRecord(id),lookupScope,
   });
   const privateDir=join(dir,'create-stage');
   await mkdir(privateDir,{mode:0o700});
@@ -65,7 +66,7 @@ async function setup(t, config = {}) {
     approvedDeviceId:'fixture',lookupScope});
   let createChecks=0;
   const creatable=createDesktopCreateRoute({
-    stagingDirectory:privateDir,maxBytes:20,lookupRecord:async id=>id===writeGrant.record.id?writeGrant.record:null,
+    stagingDirectory:privateDir,maxBytes:20,lookupRecord:async id=>id===writeGrant.record.id?writeGrant.record:desktopStore.lookupRecord(id),
     lookupScope:async (...args)=>++createChecks>1 && config.revokeDuringCreate ? null : lookupScope(...args),
   });
   const app=async (req,res)=>{if(!await handler(req,res) && !await downloadable(req,res) &&
@@ -388,4 +389,43 @@ test('the pairing adapter requires bounded JSON and respects the supplied rate l
   assert.equal((await pairCall(f,desktopPairRedeemPath,{verifier:'x'.repeat(3000)})).status,413);
   const denied=await setup(t,{limitPairing:true});
   assert.equal((await pairCall(denied,desktopPairRedeemPath,{test:true})).status,429);
+});
+
+test('desktop exchanges approved proof for credentials and its worker syncs both directions',async t=>{
+  const f=await setup(t);
+  const proof=createDesktopPairingProof();
+  const session={Origin:'https://fixture.nas',Cookie:'session=fixture','X-CSRF-Token':'fixture-session-proof'};
+  const approval={shareId:'share',deviceId:'desktop',challenge:proof.challenge,allowUploads:true};
+  const approved=await pairCall(f,desktopPairApprovePath,approval,session);
+  assert.equal(approved.status,201);
+  const options={origin:f.client.origin,ca:f.client.ca,approvalId:approved.body.id,
+    verifier:proof.verifier,expectedIdentity:'fixture/share',expectedDeviceId:'desktop',allowUploads:true};
+  await assert.rejects(redeemDesktopPairing({...options,ca:undefined}));
+  await assert.rejects(redeemDesktopPairing({...options,origin:f.client.origin.replace('https:','http:')}),/trusted/);
+  const client=await redeemDesktopPairing(options);
+  await assert.rejects(redeemDesktopPairing(options),{status:401});
+  const localRoot=join(f.dir,'desktop-client'),stateDirectory=join(f.dir,'client-state');
+  await mkdir(localRoot);await mkdir(stateDirectory);
+  await writeFile(join(localRoot,'via-pairing.txt'),'paired upload');
+  const worker=createDesktopSyncWorker({
+    config:{client,localRoot,stateDirectory,stagingDirectory:f.dir,uploadEnabled:true},
+    onUpdate:event=>{
+      assert.deepEqual(event,{status:'checked',downloaded:true,uploaded:true,pending:0,held:0});
+      worker.stop();
+    },
+  });
+  assert.deepEqual(await worker.start(),{status:'stopped'});
+  assert.equal(await readFile(join(f.root,'via-pairing.txt'),'utf8'),'paired upload');
+  assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'sample');
+});
+
+test('desktop rejects a pairing receipt bound to a different device or write scope',async t=>{
+  const f=await setup(t),proof=createDesktopPairingProof();
+  const session={Origin:'https://fixture.nas',Cookie:'session=fixture','X-CSRF-Token':'fixture-session-proof'};
+  const request={shareId:'share',deviceId:'desktop',challenge:proof.challenge,allowUploads:true};
+  const client={origin:f.client.origin,ca:f.client.ca,verifier:proof.verifier,expectedIdentity:'fixture/share'};
+  const device=await pairCall(f,desktopPairApprovePath,request,session);
+  await assert.rejects(redeemDesktopPairing({...client,approvalId:device.body.id,expectedDeviceId:'another',allowUploads:true}),/invalid credentials/i);
+  const write=await pairCall(f,desktopPairApprovePath,request,session);
+  await assert.rejects(redeemDesktopPairing({...client,approvalId:write.body.id,expectedDeviceId:'desktop'}),/invalid credentials/i);
 });
