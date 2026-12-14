@@ -29,3 +29,14 @@ runtime against the checksum from the linked Electron release. It does not
 add Electron to the appliance or include test keys, credentials or server
 configuration. Extract the archive and run `LightNAS-Desktop --smoke-test` to
 verify disconnected startup or `LightNAS-Desktop` to open the preview.
+
+The same offline builder can stage Windows and macOS evaluation bundles on
+Linux, using the matching official Electron 45.7.0 ZIP:
+- `bash desktop/package/portable.sh win-x64 electron-v45.7.0-win32-x64.zip new-preview.zip`
+- `bash desktop/package/portable.sh mac-arm64 electron-v45.7.0-darwin-arm64.zip new-preview.tar.gz`
+
+Targets also include `win-arm64` and `mac-x64` for Windows ARM and Intel Macs.
+Windows builds require `zip` in addition to the base build tools. The macOS
+archive preserves the original Electron.app without editing its contents.
+These are private portable archives, not native or signed installers. Launch
+and sync still need verification on the matching Windows and macOS systems.
