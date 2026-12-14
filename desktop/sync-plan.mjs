@@ -1,7 +1,7 @@
 const sha256 = /^[a-f0-9]{64}$/;
 const reserved = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$)(?:\s*\.|$)/i;
 
-function portableParts(path) {
+export function portableParts(path) {
   if (typeof path !== 'string' || !path || path.length > 4096 ||
       /[\\:*?"<>|\u0000-\u001f\u007f]/.test(path)) return null;
   const parts = path.split('/');
