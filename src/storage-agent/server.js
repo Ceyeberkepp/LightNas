@@ -46,6 +46,17 @@ export function createServer({token,ops,discover,agent=false,socket,ui}){
    if(!agent)return reply(403,{error:'Mutations require the root-owned Unix socket agent'});
    let body='';for await(const chunk of req){body+=chunk;if(Buffer.byteLength(body)>65536){reply(413,{error:'Request too large'});return;}}
    const input=JSON.parse(body||'{}');
+   if(url.pathname==='/v1/protection/offsite-restore-preview'){
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==2||
+       typeof input.id!=='string'||typeof input.name!=='string')
+     return reply(400,{error:'Choose one saved replication task and a new dataset name.'});
+    return reply(200,await ops.features.protection.previewOffsiteRestore(input.id,input.name));
+   }
+   if(url.pathname==='/v1/protection/offsite-check'){
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==1||typeof input.id!=='string')
+     return reply(400,{error:'Choose a saved replication task.'});
+    return reply(200,await ops.features.protection.checkOffsiteRecovery(input.id));
+   }
    if(url.pathname==='/v1/preview')return reply(201,await ops.preview(input));
    if(parts[0]==='v1'&&parts[1]==='jobs'&&parts[3]==='approve')return reply(202,await ops.approve(parts[2],input.approvalHash,input.confirmation));
    if(parts[0]==='v1'&&parts[1]==='jobs'&&parts[3]==='rollback-preview')return reply(201,await ops.previewRollback(parts[2]));

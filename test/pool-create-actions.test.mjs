@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
+import {createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible} from '../public/s3-backup-ui.js';
 import {planVolume} from '../src/storage-agent/volumes.js';
 const read=path=>readFile(new URL('../'+path,import.meta.url),'utf8');
 const disk=(id,path)=>({id,serial:id,path,size:10*1024**3,readOnly:false,children:[],mounts:[],holders:[],signatures:[]});
 const hardware=()=>({disks:[disk('A','/dev/sda'),disk('B','/dev/sdb')],filesystems:[],pools:[],initializationEnabled:true});
 async function context(){
- const context=vm.createContext({document:{addEventListener(){},querySelector:()=>null,createElement:()=>({append(){},addEventListener(){}})},window:{},fetch:async()=>{},setTimeout});
+ const context=vm.createContext({document:{addEventListener(){},querySelector:()=>null,createElement:()=>({append(){},addEventListener(){}})},window:{},createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,fetch:async()=>{},setTimeout});
  const code=(await read('public/nas-features.js')).replace(/^import[^\n]+\n/gm,'').split('const observer=new MutationObserver')[0];vm.runInContext(code,context);return context;
 }
 const plain=value=>JSON.parse(JSON.stringify(value));
