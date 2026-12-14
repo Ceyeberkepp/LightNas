@@ -22,3 +22,21 @@ test('portable preview build rejects a modified archive and preserves existing o
   assert.equal(build().status,2);
   assert.equal(await readFile(output,'utf8'),'previous artifact');
 });
+
+test('Windows and Mac targets require the right extension and pinned input archive',{skip:process.platform!=='linux'},async t=>{
+  const root=await mkdtemp(join(tmpdir(),'lightnas-portable-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const input=join(root,'runtime.zip');
+  await writeFile(input,'not an Electron runtime');
+  const portable=fileURLToPath(new URL('../desktop/package/portable.sh',import.meta.url));
+  const run=(target,output)=>spawnSync('bash',[portable,target,input,join(root,output)],{encoding:'utf8'});
+  assert.equal(run('win-x64','windows.tar.gz').status,2);
+  assert.equal(run('mac-arm64','mac.zip').status,2);
+  assert.equal(run('mac-riscv64','mac.tar.gz').status,2);
+  for (const target of ['win-x64','win-arm64','mac-x64','mac-arm64']) {
+    const result=run(target,target.startsWith('win-')?'preview.zip':'preview.tar.gz');
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/pinned upstream SHA-256/);
+  }
+  assert.deepEqual(await readdir(root),['runtime.zip']);
+});
