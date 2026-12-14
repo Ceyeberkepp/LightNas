@@ -1,7 +1,7 @@
 'use strict';
 const byId=id=>document.getElementById(id);
 const bridge=window.lightnasDesktop;
-let challenge=false,working=false;
+let challenge=false,working=false,shownReview="";
 function render(state) {
   const configured=!state.unconfigured;
   const sync=state.sync??{};
@@ -23,6 +23,14 @@ function render(state) {
   byId('openFolder').disabled=!state.paired || !state.folderSelected || blocked;
   byId('start').disabled=!state.paired || !state.folderSelected || running || blocked;
   byId('stop').disabled=!running || blocked;
+  const items=state.review??[];
+  const nextReview=JSON.stringify(items);
+  if (nextReview!==shownReview) {
+    shownReview=nextReview;
+    byId('reviewFile').replaceChildren(...items.map(item=>new Option(item.path,item.id)));
+  }
+  byId('reviewPanel').hidden=!items.length || running;
+  byId('review').disabled=!items.length || running || blocked;
 }
 async function refresh() {
   if (!bridge) {render({unconfigured:true});return;}
@@ -67,5 +75,14 @@ on('approve',async()=>{
   byId('request').hidden=true;
 });
 for (const action of ['folder','openFolder','start','stop']) on(action,()=>result(bridge[action]()));
+on('review',async()=>{
+  const value=await result(bridge.review(byId('reviewFile').value));
+  const messages={copied:'NAS copy saved. Both originals are unchanged.',
+    'destination-exists':'That folder already has a file with this name. Choose a different folder.',
+    'destination-name-conflict':'That folder already has a similar filename. Choose a different folder.',
+    'version-changed':'The NAS version changed. Start and stop sync again to refresh the list.',
+    'not-a-review-copy':'That file no longer needs a review copy.'};
+  if (messages[value?.status]) byId('notice').textContent=messages[value.status];
+});
 void refresh();
 setInterval(()=>{if (!working) void refresh();},1000);

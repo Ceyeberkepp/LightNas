@@ -28,6 +28,11 @@
       <button id="openFolder" disabled>Open folder</button>
       <button id="start" disabled>Start sync</button><button id="stop" disabled>Stop</button></div>
     </section>
+    <section id="reviewPanel" aria-label="Review held edits" hidden>
+      <label for="reviewFile">NAS version to save</label>
+      <div class="row"><select id="reviewFile"></select>
+      <button id="review" disabled>Save NAS copy…</button></div>
+    </section>
     <p id="notice" role="alert"></p>
   </main>
   <script src="./ui.js" defer></script>

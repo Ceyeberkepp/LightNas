@@ -76,4 +76,12 @@ jobs:
             https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-linux-x64.zip -o "$zip"
           printf '%s  %s\n' '12d485d751fd7b301898d7186704f8826e639d9d246be12edc7f3bb0090e768d' "$zip" | sha256sum -c -
           unzip -q "$zip" -d "$runtime"
-          node test-support/desktop-native-check.mjs "$runtime/electron"
+          # Ubuntu can restrict unprivileged user namespaces. Install only the
+          # pinned Chromium runtime under a root-owned runner directory and
+          # configure its official helper; do not disable the sandbox.
+          sandbox_runtime="$(sudo mktemp -d /opt/lightnas-ci-electron.XXXXXXXX)"
+          sudo chmod 0755 "$sandbox_runtime"
+          sudo cp -a --no-preserve=ownership "$runtime/." "$sandbox_runtime/"
+          sudo chmod 4755 "$sandbox_runtime/chrome-sandbox"
+          test "$(stat -c '%u:%g:%a' "$sandbox_runtime/chrome-sandbox")" = '0:0:4755'
+          node test-support/desktop-native-check.mjs "$sandbox_runtime/electron"

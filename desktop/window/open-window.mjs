@@ -6,7 +6,7 @@ import { createDesktopAppController } from '../app-controller.mjs';
 import { registerDesktopBridge } from './bridge.mjs';
 
 // Options are main-process dependencies, never passed through IPC.
-export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads,revealDirectory}={}) {
+export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads,revealDirectory,pickReviewDirectory}={}) {
   const page=new URL('./index.html',import.meta.url).href;
   const win=new BrowserWindow({
     title:'LightNAS Desktop',width:720,height:760,minWidth:420,minHeight:570,show:false,
@@ -33,6 +33,11 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
       controller=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,
         revealDirectory:revealDirectory??(async folder=>{
           if (await shell.openPath(folder)) throw new Error('Could not open the folder.');
+        }),
+        pickReviewDirectory:pickReviewDirectory??(async()=>{
+          const result=await dialog.showOpenDialog(win,{title:'Choose a separate folder for the NAS review copy',
+            properties:['openDirectory']});
+          return result.canceled?null:result.filePaths[0];
         }),
         pickDirectory:pickDirectory??(async()=>{
           const result=await dialog.showOpenDialog(win,{title:'Choose your LightNAS folder',properties:['openDirectory']});

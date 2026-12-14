@@ -26,6 +26,8 @@ void app.whenReady().then(async()=>{
   const f=await setup({after:cb=>cleanup.push(cb)},{portable});
   const folder=join(f.dir,'desktop-folder');
   const storageRoot=join(f.dir,'desktop-private');
+  const reviewFolder=join(f.dir,'review-copy');
+  await mkdir(reviewFolder,{mode:0o700});
   await mkdir(folder,{mode:0o700});
   await writeFile(join(folder,'local-only.txt'),'new local file');
   process.env.LIGHTNAS_DESKTOP_ORIGIN=f.client.origin;
@@ -34,7 +36,9 @@ void app.whenReady().then(async()=>{
   process.env.LIGHTNAS_DESKTOP_CA=join(f.dir,'cert');
   let localPrompts=0;
   const opened=[];
+  let reviewPrompts=0;
   const win=await openDesktopWindow({storageRoot,pickDirectory:async()=>folder,
+    pickReviewDirectory:async()=>++reviewPrompts===1?null:reviewFolder,
     revealDirectory:async path=>opened.push(path),
     confirmUploads:async()=>++localPrompts>1});
   const read=script=>win.webContents.executeJavaScript(script);
@@ -99,6 +103,17 @@ void app.whenReady().then(async()=>{
   assert.equal(await readFile(join(f.root,'approved.txt'),'utf8'),'different NAS edit');
   await click('stop');
   await until(async()=>await status()==='Folder selected. Sync is stopped.');
+  assert.ok((await read("window.lightnasDesktop.review('11111111-1111-1111-1111-111111111111')")).error);
+  assert.equal(reviewPrompts,0);
+  await click('review');
+  await until(()=>reviewPrompts===1);
+  await assert.rejects(readFile(join(reviewFolder,'approved.txt')),{code:'ENOENT'});
+  await click('review');
+  await until(async()=>(await read("document.querySelector('#notice').textContent")).startsWith('NAS copy saved.'));
+  assert.equal(await readFile(join(reviewFolder,'approved.txt'),'utf8'),'different NAS edit');
+  assert.equal(await readFile(join(folder,'approved.txt'),'utf8'),'local offline edit');
+  assert.equal(await readFile(join(f.root,'approved.txt'),'utf8'),'different NAS edit');
+  console.log('The Desktop review button saved a separate verified NAS copy.');
   console.log('Existing-file edits and conflicts: visible after sync restart, both versions preserved.');
 
   await f.desktopStore.revokeDeviceGrants('gus',deviceId);
