@@ -16,6 +16,7 @@ function render(state) {
   byId('uploads').disabled=byId('begin').disabled=!configured || state.paired || blocked;
   byId('approval').disabled=byId('approve').disabled=!configured || !challenge || state.paired || blocked;
   byId('folder').disabled=!state.paired || running || blocked;
+  byId('openFolder').disabled=!state.paired || !state.folderSelected || blocked;
   byId('start').disabled=!state.paired || !state.folderSelected || running || blocked;
   byId('stop').disabled=!running || blocked;
 }
@@ -61,6 +62,6 @@ on('approve',async()=>{
   byId('request').textContent='';
   byId('request').hidden=true;
 });
-for (const action of ['folder','start','stop']) on(action,()=>result(bridge[action]()));
+for (const action of ['folder','openFolder','start','stop']) on(action,()=>result(bridge[action]()));
 void refresh();
 setInterval(()=>{if (!working) void refresh();},1000);

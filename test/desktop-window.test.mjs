@@ -28,6 +28,7 @@ test('desktop bridge only accepts its own top-level local view and allowlisted c
   frame.url=page;
   assert.deepEqual(await call(event,'begin','yes'),{error:'Action unavailable.'});
   assert.deepEqual(await call(event,'folder','/etc'),{error:'Action unavailable.'});
+  assert.deepEqual(await call(event,'openFolder','/etc'),{error:'Action unavailable.'});
   assert.deepEqual(await call(event,'constructor'),{error:'Action unavailable.'});
   assert.deepEqual(await call(event,'begin',false),{value:{challenge:'public'}});
   assert.deepEqual(calls,[false]);

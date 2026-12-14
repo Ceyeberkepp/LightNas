@@ -21,6 +21,7 @@ export function desktopCommands(controller,confirmUploads=async()=>false) {
       return controller.completePairing(id);
     }],
     ['folder',()=>controller.chooseFolder()],
+    ['openFolder',()=>controller.openFolder()],
     ['start',()=>controller.start()],
     ['stop',()=>controller.stop()],
   ]);

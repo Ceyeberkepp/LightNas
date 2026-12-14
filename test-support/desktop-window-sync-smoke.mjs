@@ -1,6 +1,6 @@
 // Separate Electron entry point. Runs only with a disposable loopback test NAS.
 import assert from 'node:assert/strict';
-import { mkdir,readFile,writeFile } from 'node:fs/promises';
+import { mkdir,realpath,rename,readFile,writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app } from 'electron';
@@ -33,7 +33,9 @@ void app.whenReady().then(async()=>{
   process.env.LIGHTNAS_DESKTOP_DEVICE=deviceId;
   process.env.LIGHTNAS_DESKTOP_CA=join(f.dir,'cert');
   let localPrompts=0;
+  const opened=[];
   const win=await openDesktopWindow({storageRoot,pickDirectory:async()=>folder,
+    revealDirectory:async path=>opened.push(path),
     confirmUploads:async()=>++localPrompts>1});
   const read=script=>win.webContents.executeJavaScript(script);
   const click=async id=>{
@@ -42,6 +44,8 @@ void app.whenReady().then(async()=>{
     await read(`${button}.click()`);
   };
   const status=()=>read("document.querySelector('#status').textContent");
+  assert.equal(await read("document.getElementById('openFolder').disabled"),true);
+  assert.ok((await read("window.lightnasDesktop.openFolder()")).error);
   if (uploads) {
     await until(()=>read("!document.getElementById('uploads').disabled"));
     await read("document.getElementById('uploads').click()");
@@ -69,6 +73,9 @@ void app.whenReady().then(async()=>{
   assert.equal(visible.value.uploads,uploads);
   assert.equal(Object.hasOwn(visible.value,'token'),false);
   assert.equal(JSON.stringify(visible).includes(folder),false);
+  await click('openFolder');
+  await until(()=>opened.length===1);
+  assert.deepEqual(opened,[await realpath(folder)]);
   await assert.rejects(readFile(join(folder,'approved.txt')),{code:'ENOENT'});
   await click('start');
   await until(async()=>(await status()).startsWith('Checked.'));
@@ -85,6 +92,11 @@ void app.whenReady().then(async()=>{
   await until(async()=>(await status()).startsWith('Sync paused.'));
   await assert.rejects(readFile(join(f.root,'after-revoke-local.txt')),{code:'ENOENT'});
   await assert.rejects(readFile(join(folder,'after-revoke.txt')),{code:'ENOENT'});
+  await rename(folder,join(f.dir,'moved-desktop-folder'));
+  await click('openFolder');
+  await until(()=>read("document.getElementById('notice').textContent"));
+  assert.equal(opened.length,1);
+  console.log('Open folder passed: selected directory only, missing folder rejected.');
   console.log('LightNAS Desktop window:',uploads?'opt-in new-file upload and download':'default download only','passed including revocation.');
 }).then(()=>finish(0),error=>{console.error(error);return finish(1);});
 
