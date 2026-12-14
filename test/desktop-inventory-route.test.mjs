@@ -8,6 +8,8 @@ import { mkdir, mkdtemp, realpath, readFile, rm, writeFile } from 'node:fs/promi
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createDesktopInventoryRoute, desktopInventoryPath } from '../src/desktop-inventory-route.mjs';
+import { fetchDesktopNasInventory } from '../desktop/nas-inventory.mjs';
+import { planDesktopSync } from '../desktop/sync-plan.mjs';
 import { issueDesktopReadGrant } from '../src/desktop-read-grant.mjs';
 
 async function setup(t, config = {}) {
@@ -50,7 +52,7 @@ async function setup(t, config = {}) {
       req.once('error',fail);req.end();
     });
   }
-  return {call,record,httpPort:http.address().port};
+  return {call,record,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
 }
 
 test('direct HTTPS returns only the enrolled share inventory with no cache',async t=>{
@@ -77,4 +79,15 @@ test('scope changes during scan and over-budget inventories never return a subse
   const result=await limited.call();
   assert.equal(result.status,503);
   assert.equal(Object.hasOwn(result.body,'files'),false);
+});
+
+test('desktop client feeds an authenticated TLS inventory to the planner, not an empty substitute',async t=>{
+  const fixture=await setup(t);
+  const remote=await fetchDesktopNasInventory(fixture.client);
+  assert.equal(remote.sizes.get('approved.txt'),6);
+  const empty={complete:true,files:new Map()};
+  assert.equal(planDesktopSync({baseline:empty,local:empty,remote})[0].action,'download');
+  await assert.rejects(fetchDesktopNasInventory({...fixture.client,identity:'another-nas/share'}),/unexpected/);
+  fixture.record.revoked=true;
+  await assert.rejects(fetchDesktopNasInventory(fixture.client),{status:403});
 });
