@@ -7,6 +7,7 @@ const MAX_ENTRIES = 250_000;
 const unchanged = (a, b) => a.dev === b.dev && a.ino === b.ino &&
   a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.mode === b.mode;
 const stat = path => lstat(path, { bigint:true });
+const limit = message => Object.assign(new Error(message),{code:'SYNC_SCAN_LIMIT'});
 const changed = () => Object.assign(new Error('Sync folder changed during the scan; retry from a fresh inventory.'), { code:'SYNC_SCAN_CHANGED' });
 
 // No partial inventory is returned. The caller owns selecting and authorizing
@@ -26,7 +27,7 @@ export async function scanDesktopFolder(root, { signal, maxEntries = MAX_ENTRIES
 
   async function walk(folder, relative, depth) {
     signal?.throwIfAborted();
-    if (depth > 64) throw new Error('Sync folder nesting exceeds the supported limit.');
+    if (depth > 64) throw limit('Sync folder nesting exceeds the supported limit.');
     const initial = await stat(folder);
     if (!initial.isDirectory() || await realpath(folder) !== folder) {
       throw new Error('The sync folder contains an unsupported directory link.');
@@ -34,7 +35,7 @@ export async function scanDesktopFolder(root, { signal, maxEntries = MAX_ENTRIES
     observed.set(folder, initial);
     for await (const entry of await opendir(folder)) {
       signal?.throwIfAborted();
-      if (++entries > maxEntries) throw new Error('Sync folder has too many entries for one inventory.');
+      if (++entries > maxEntries) throw limit('Sync folder has too many entries for one inventory.');
       const child = join(folder, entry.name);
       const key = relative ? relative + '/' + entry.name : entry.name;
       if (entry.isDirectory()) {
@@ -50,7 +51,7 @@ export async function scanDesktopFolder(root, { signal, maxEntries = MAX_ENTRIES
       try {
         const opened = await fd.stat({ bigint:true });
         if (!unchanged(before, opened)) throw changed();
-        if (scannedBytes + opened.size > BigInt(maxBytes)) throw new Error('Sync inventory exceeds its byte budget.');
+        if (scannedBytes + opened.size > BigInt(maxBytes)) throw limit('Sync inventory exceeds its byte budget.');
         const hash = createHash('sha256');
         let streamed = 0n;
         for await (const data of fd.createReadStream({autoClose:false, signal})) {
