@@ -9,7 +9,8 @@ can supply LIGHTNAS_DESKTOP_ORIGIN (bare HTTPS origin), LIGHTNAS_DESKTOP_SHARE
 identifier), and optionally LIGHTNAS_DESKTOP_CA (trusted test CA file) in the
 main process environment. Complete the request against a test NAS with the
 desktop approval API enabled. Production appliance routing and approval UI
-are not part of this preview. The preview uses read-only pairing; credentials
+are not part of this preview. Pairing is read-only by default. Sending new files requires local confirmation
+and NAS approval. Existing files are never overwritten or deleted. Credentials
 remain in memory. No installer, shell integration, or production usage.
 
 For a disconnected startup smoke test with Linux Electron, run

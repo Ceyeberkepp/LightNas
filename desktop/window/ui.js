@@ -13,7 +13,7 @@ function render(state) {
     state.paired?(messages[sync.status]??(state.folderSelected?'Folder selected. Sync is stopped.':'Paired. Choose a folder.')):
       'Ready to pair with the configured test NAS.';
   if (byId('status').textContent!==label) byId('status').textContent=label;
-  byId('begin').disabled=!configured || state.paired || blocked;
+  byId('uploads').disabled=byId('begin').disabled=!configured || state.paired || blocked;
   byId('approval').disabled=byId('approve').disabled=!configured || !challenge || state.paired || blocked;
   byId('folder').disabled=!state.paired || running || blocked;
   byId('start').disabled=!state.paired || !state.folderSelected || running || blocked;
@@ -39,11 +39,18 @@ async function result(request) {
   if (response.error) byId('notice').textContent=response.error;
   return response.value;
 }
+byId('uploads').addEventListener('change',()=>{
+  challenge=false;
+  byId('request').textContent='';
+  byId('request').hidden=true;
+  byId('approval').value='';
+  void refresh();
+});
 on('begin',async()=>{
-  const value=await result(bridge.begin());
+  const value=await result(bridge.begin(byId('uploads').checked));
   if (!value) return;
   challenge=true;
-  byId('request').textContent='Device: '+value.deviceId+'\nChallenge: '+value.challenge;
+  byId('request').textContent='Device: '+value.deviceId+'\nChallenge: '+value.challenge+'\nMode: '+(value.allowUploads?'New files both ways':'Downloads only');
   byId('request').hidden=false;
 });
 on('approve',async()=>{

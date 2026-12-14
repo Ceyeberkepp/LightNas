@@ -19,18 +19,21 @@ async function until(check) {
 }
 
 const cleanup=[];
+const uploads=process.argv.includes('--test-upload-opt-in');
 const deviceId='desktop-gui-fixture';
 void app.whenReady().then(async()=>{
   const f=await setup({after:cb=>cleanup.push(cb)});
   const folder=join(f.dir,'desktop-folder');
   const storageRoot=join(f.dir,'desktop-private');
   await mkdir(folder,{mode:0o700});
-  await writeFile(join(folder,'local-only.txt'),'leave on computer');
+  await writeFile(join(folder,'local-only.txt'),'new local file');
   process.env.LIGHTNAS_DESKTOP_ORIGIN=f.client.origin;
   process.env.LIGHTNAS_DESKTOP_SHARE=f.client.identity;
   process.env.LIGHTNAS_DESKTOP_DEVICE=deviceId;
   process.env.LIGHTNAS_DESKTOP_CA=join(f.dir,'cert');
-  const win=await openDesktopWindow({storageRoot,pickDirectory:async()=>folder});
+  let localPrompts=0;
+  const win=await openDesktopWindow({storageRoot,pickDirectory:async()=>folder,
+    confirmUploads:async()=>++localPrompts>1});
   const read=script=>win.webContents.executeJavaScript(script);
   const click=async id=>{
     const button=`document.getElementById(${JSON.stringify(id)})`;
@@ -38,12 +41,21 @@ void app.whenReady().then(async()=>{
     await read(`${button}.click()`);
   };
   const status=()=>read("document.querySelector('#status').textContent");
+  if (uploads) {
+    await until(()=>read("!document.getElementById('uploads').disabled"));
+    await read("document.getElementById('uploads').click()");
+    await click('begin');
+    await until(()=>localPrompts===1);
+    await until(()=>read("!document.getElementById('begin').disabled"));
+    assert.equal(await read("document.querySelector('#request').textContent"),'');
+  }
   await click('begin');
   const [renderedId,challenge]=(await until(()=>read("document.querySelector('#request').textContent")))
     .split('\n').map(s=>s.split(': ')[1]);
   assert.equal(renderedId,deviceId);
   assert.match(challenge,/^[0-9a-f]{64}$/);
-  const approval=await pairCall(f,desktopPairApprovePath,{shareId:'share',deviceId,challenge},{
+  assert.equal(localPrompts,uploads?2:0);
+  const approval=await pairCall(f,desktopPairApprovePath,{shareId:'share',deviceId,challenge,allowUploads:uploads},{
     Origin:'https://fixture.nas',Cookie:'session=fixture','X-CSRF-Token':'fixture-session-proof',
   });
   assert.equal(approval.status,201);
@@ -53,23 +65,26 @@ void app.whenReady().then(async()=>{
   await until(async()=>await status()==='Folder selected. Sync is stopped.');
   const visible=await read('window.lightnasDesktop.status()');
   assert.equal(visible.value.paired,true);
-  assert.equal(visible.value.uploads,false);
+  assert.equal(visible.value.uploads,uploads);
   assert.equal(Object.hasOwn(visible.value,'token'),false);
   assert.equal(JSON.stringify(visible).includes(folder),false);
   await assert.rejects(readFile(join(folder,'approved.txt')),{code:'ENOENT'});
   await click('start');
   await until(async()=>(await status()).startsWith('Checked.'));
   assert.equal(await readFile(join(folder,'approved.txt'),'utf8'),'sample');
-  await assert.rejects(readFile(join(f.root,'local-only.txt')),{code:'ENOENT'});
+  if (uploads) assert.equal(await readFile(join(f.root,'local-only.txt'),'utf8'),'new local file');
+  else await assert.rejects(readFile(join(f.root,'local-only.txt')),{code:'ENOENT'});
   await click('stop');
   await until(async()=>await status()==='Folder selected. Sync is stopped.');
 
   await f.desktopStore.revokeDeviceGrants('gus',deviceId);
   await writeFile(join(f.root,'after-revoke.txt'),'should not sync');
+  await writeFile(join(folder,'after-revoke-local.txt'),'should not upload');
   await click('start');
   await until(async()=>(await status()).startsWith('Sync paused.'));
+  await assert.rejects(readFile(join(f.root,'after-revoke-local.txt')),{code:'ENOENT'});
   await assert.rejects(readFile(join(folder,'after-revoke.txt')),{code:'ENOENT'});
-  console.log('LightNAS Desktop window paired, synced a file, stopped, and respected NAS revocation.');
+  console.log('LightNAS Desktop window:',uploads?'opt-in new-file upload and download':'default download only','passed including revocation.');
 }).then(()=>finish(0),error=>{console.error(error);return finish(1);});
 
 async function finish(code) {
