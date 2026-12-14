@@ -9,7 +9,7 @@ const interval=value=>Number.isSafeInteger(value) && value>=10 && value<=3_600_0
 // One worker per enrolled desktop share. Construction does not start it.
 // App code must wait for user opt-in and an enrolled connection.
 export function createDesktopSyncWorker({
-  config, onUpdate=()=>{}, idleMs=60_000, resumedMs=2_000, maxRetryMs=300_000,
+  config, onUpdate=()=>{}, onReview=()=>{}, idleMs=60_000, resumedMs=2_000, maxRetryMs=300_000,
   runPass=runDesktopSyncPass, sleep=pause,
 }={}) {
   if (!config?.client || typeof onUpdate!=='function' || typeof runPass!=='function' ||
@@ -25,6 +25,7 @@ export function createDesktopSyncWorker({
         result=await runPass({...enrolled,signal});
       } catch (err) {
         if (signal.aborted) break;
+        onReview([]);
         if (err?.status===401 || err?.status===403 || tlsRejected.has(err?.code)) {
           const reason=tlsRejected.has(err?.code)?'certificate-review-required':'authorization-required';
           onUpdate({status:'paused',reason});
@@ -37,6 +38,8 @@ export function createDesktopSyncWorker({
       if (signal.aborted) break;
       if (result) {
         backoff=idleMs;
+        onReview(result.remaining.filter(row=>row.local && row.remote &&
+          (row.action==='download' || row.action==='preserve-conflict')).slice(0,50));
         const downloaded=result.transfers.download?.status==='copied';
         const uploaded=result.transfers.upload?.status==='created';
         const ready=result.remaining.some(row=>!row.held &&

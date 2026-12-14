@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { exportDesktopNasReviewCopy } from './sync-review-copy.mjs';
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { createDesktopPairingProof } from './pairing-proof.mjs';
@@ -19,16 +21,19 @@ async function existingFolder(path) {
 // Main process only. The connection and native picker come from trusted setup,
 // not renderer IPC. Nothing is persisted until an OS credential store is wired.
 export function createDesktopAppController({
-  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,pickDirectory,revealDirectory,
+  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,pickDirectory,revealDirectory,pickReviewDirectory,
 }={}) {
   const url=new URL(origin);
   if (url.protocol!=='https:' || url.origin+'/'!==url.href || !id(expectedIdentity) ||
       !id(deviceId) || typeof pickDirectory!=='function') throw new Error('Invalid desktop app setup.');
   let proof,client,folder,worker,completion,busy;
-  let uploads=false;
+  let uploads=false,reviewAbort;
+  let review=new Map();
   let sync={status:'stopped'};
   const status=()=>({paired:!!client,folderSelected:!!folder,uploads:!!client && uploads,
-    busy:busy??null,sync:{...sync}});
+    busy:busy??null,sync:{...sync},
+    ...(!completion && review.size?{review:[...review].map(([id,row])=>({id,path:row.path}))}:{}),
+  });
   const idle=()=>{
     if (busy || completion) throw new Error('Finish the current desktop operation first.');
   };
@@ -75,6 +80,7 @@ export function createDesktopAppController({
             throw new Error('The sync folder cannot overlap private app storage.');
           }
         }
+        if (candidate!==folder) review.clear();
         folder=candidate;
       } catch {
         throw new Error('Choose an existing local folder outside private app storage.');
@@ -97,13 +103,35 @@ export function createDesktopAppController({
       }
       return status();
     },
+    async saveReviewCopy(id) {
+      idle();
+      const row=review.get(id);
+      if (!client || !folder || !row || typeof pickReviewDirectory!=='function') {
+        throw new Error('Choose a held NAS version before saving a review copy.');
+      }
+      busy='saving-review-copy';
+      reviewAbort=new AbortController();
+      try {
+        const choice=await pickReviewDirectory(row.path);
+        if (choice==null) return {status:'cancelled'};
+        const reviewDirectory=await existingFolder(choice);
+        const result=await exportDesktopNasReviewCopy({
+          client,localRoot:folder,stateDirectory,stagingDirectory,reviewDirectory,
+          name:row.path.split('/').at(-1),file:row.path,expectedRemote:row.remote,signal:reviewAbort.signal,
+        });
+        if (['version-changed','not-a-review-copy'].includes(result.status)) review.delete(id);
+        return {status:result.status};
+      } finally { busy=undefined; reviewAbort=undefined; }
+    },
     start() {
       idle();
       if (!client || !folder) throw new Error('Pair and choose a local folder before starting sync.');
+      review.clear();
       sync={status:'starting'};
       worker=createDesktopSyncWorker({
         config:{client,localRoot:folder,stateDirectory,stagingDirectory,uploadEnabled:uploads},
         onUpdate:event=>{ sync=event; },
+        onReview:rows=>{ review=new Map(rows.map(row=>[randomUUID(),row])); },
       });
       completion=worker.start().then(result=>{
         if (result.status==='stopped') sync={status:'stopped'};
@@ -113,6 +141,7 @@ export function createDesktopAppController({
       return status();
     },
     async stop() {
+      reviewAbort?.abort();
       worker?.stop();
       await completion;
       return status();
