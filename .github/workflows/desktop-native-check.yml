@@ -1,0 +1,57 @@
+name: Desktop native preview checks
+
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'src/desktop-*.mjs'
+      - 'test/desktop-*.test.mjs'
+      - 'test-support/desktop-native-check.mjs'
+      - 'public/assets/lightnas-logo.png'
+      - '.github/workflows/desktop-native-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Launch window and verify local files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'desktop-electron.zip'
+          $runtime = Join-Path $env:RUNNER_TEMP 'desktop-electron'
+          Invoke-WebRequest -Uri 'https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-win32-x64.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -ne '911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82') {
+            throw 'Electron archive SHA-256 mismatch.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $runtime
+          node test-support/desktop-native-check.mjs (Join-Path $runtime 'electron.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  macos-arm64:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Launch window and verify local files
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/desktop-electron.zip"
+          runtime="$RUNNER_TEMP/desktop-electron"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-darwin-arm64.zip -o "$zip"
+          printf '%s  %s\n' '6ccded869a1211225ae94258a0988429fe02aedbdafd979e09fb91c9445a01b3' "$zip" | shasum -a 256 -c -
+          ditto -x -k "$zip" "$runtime"
+          node test-support/desktop-native-check.mjs "$runtime/Electron.app/Contents/MacOS/Electron"
