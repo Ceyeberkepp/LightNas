@@ -6,7 +6,7 @@ import { createDesktopAppController } from '../app-controller.mjs';
 import { registerDesktopBridge } from './bridge.mjs';
 
 // Options are main-process dependencies, never passed through IPC.
-export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory}={}) {
+export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads}={}) {
   const page=new URL('./index.html',import.meta.url).href;
   const win=new BrowserWindow({
     title:'LightNAS Desktop',width:720,height:760,minWidth:420,minHeight:570,show:false,
@@ -40,7 +40,15 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
       console.error('LightNAS Desktop could not load the test connection configuration.');
     }
   }
-  registerDesktopBridge(ipcMain,win,page,controller);
+  registerDesktopBridge(ipcMain,win,page,controller,confirmUploads??(async()=>{
+    const {response}=await dialog.showMessageBox(win,{
+      type:'question',title:'Allow new-file uploads?',
+      message:'Allow this computer to send new files to LightNAS?',
+      detail:`Destination: ${origin} (share ${expectedIdentity}).\nOnly new files in the folder you choose will be uploaded. The NAS must also approve uploads.`,
+      buttons:['Keep uploads off','Allow new-file uploads'],defaultId:0,cancelId:0,noLink:true,
+    });
+    return response===1;
+  }));
   let closing=false;
   win.on('close',event=>{
     if (!controller || closing) return;

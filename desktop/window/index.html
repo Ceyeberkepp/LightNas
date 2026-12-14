@@ -11,10 +11,11 @@
   <main>
     <header><img src="../../public/assets/lightnas-logo.png" alt="LightNAS"><span>Desktop preview</span></header>
     <h1>Your LightNAS folder</h1>
-    <p>Pair this computer, choose a local folder, then start syncing. This preview only downloads new files and never overwrites a local file.</p>
+    <p>Pair this computer, choose a local folder, then start syncing. Downloads only by default. You can opt in to sending new files to LightNAS. Sync does not overwrite or delete existing files.</p>
     <p id="status" role="status">Checking desktop setup…</p>
     <section aria-label="Pair this computer">
       <h2>1. Pair this computer</h2>
+      <label><input id="uploads" type="checkbox" disabled> Allow new-file uploads</label>
       <button id="begin" disabled>Generate pairing request</button>
       <pre id="request" hidden></pre>
       <label for="approval">NAS approval ID</label>
