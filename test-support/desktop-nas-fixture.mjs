@@ -13,20 +13,37 @@ import { createDesktopCreateRoute } from '../src/desktop-create-route.mjs';
 import { createDesktopDownloadRoute } from '../src/desktop-download-route.mjs';
 import { createDesktopInventoryRoute,desktopInventoryPath } from '../src/desktop-inventory-route.mjs';
 
+import { portableTransferFixture } from './desktop-portable-transfers.mjs';
+
+function memoryGrantStore() {
+  const records=new Map();
+  return {
+    persistGrants(batch) { for(const item of batch) records.set(item.id,item); return true; },
+    lookupRecord(id) { return records.get(id); },
+    revokeDeviceGrants(accountId,deviceId) {
+      for(const item of records.values()) if (item.accountId===accountId && item.deviceId===deviceId) {
+        records.set(item.id,{...item,revoked:true});
+      }
+    },
+  };
+}
+
 export async function setup(t, config = {}) {
   const dir=await realpath(await mkdtemp(join(tmpdir(),'ln-desktop-route-')));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const root=join(dir,'share');
   await mkdir(root); await writeFile(join(root,'approved.txt'),'sample');
   await writeFile(join(dir,'outside.txt'),'must not be listed');
-  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1',
-    '-addext','subjectAltName=IP:127.0.0.1','-keyout',join(dir,'key'),'-out',join(dir,'cert')],{stdio:'ignore'});
+  const cnf=join(dir,'openssl.cnf');
+  await writeFile(cnf,'[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=san\n[dn]\nCN=127.0.0.1\n[san]\nsubjectAltName=IP:127.0.0.1\n');
+  execFileSync(process.env.LIGHTNAS_TEST_OPENSSL||'openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-config',cnf,'-keyout',join(dir,'key'),'-out',join(dir,'cert')],{stdio:'ignore'});
   const cert=await readFile(join(dir,'cert'));
   const scope={root,identity:'fixture/share',canRead:true,canCreate:true};
   const lookupScope=async (owner,share)=>owner==='gus' && share==='share' && scope;
   const grantDir=join(dir,'pair-grants');
   await mkdir(grantDir,{mode:0o700});
-  const desktopStore=await createDesktopGrantStore({stateDirectory:grantDir});
+  const desktopStore=config.portable===true?memoryGrantStore():await createDesktopGrantStore({stateDirectory:grantDir});
   const pair=createDesktopPairing({lookupScope,persistGrants:desktopStore.persistGrants});
   const pairingRoute=createDesktopPairingRoute({
     pairing:pair,approvalOrigin:'https://fixture.nas',admitRequest:async()=>config.limitPairing!==true,
@@ -55,8 +72,10 @@ export async function setup(t, config = {}) {
     stagingDirectory:privateDir,maxBytes:20,lookupRecord:async id=>id===writeGrant.record.id?writeGrant.record:desktopStore.lookupRecord(id),
     lookupScope:async (...args)=>++createChecks>1 && config.revokeDuringCreate ? null : lookupScope(...args),
   });
-  const app=async (req,res)=>{if(!await handler(req,res) && !await downloadable(req,res) &&
-    !await creatable(req,res) && !await pairingRoute(req,res))res.writeHead(404).end();};
+  const transfers=config.portable===true?portableTransferFixture({root,lookupRecord:desktopStore.lookupRecord,lookupScope}):
+    async (req,res)=>await downloadable(req,res) || await creatable(req,res);
+  const app=async (req,res)=>{if(!await handler(req,res) && !await transfers(req,res) &&
+    !await pairingRoute(req,res))res.writeHead(404).end();};
   const server=createServer({key:await readFile(join(dir,'key')),cert},app);
   const http=createHttpServer(app);
   for (const listener of [server,http]) {

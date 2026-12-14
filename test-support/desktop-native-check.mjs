@@ -20,7 +20,8 @@ function run(args,options) {
   return result.stdout;
 }
 
-const startup=run(['--disable-gpu',...(process.platform==='linux'?['--ozone-platform=headless']:[]),
+const flags=['--disable-gpu',...(process.platform==='linux'?['--ozone-platform=headless']:[])];
+const startup=run([...flags,
   'desktop/window/smoke.mjs']);
 if (!startup.includes('LightNAS Desktop window smoke passed')) throw new Error('No verified desktop-window startup.');
 
@@ -28,3 +29,8 @@ run(['--test','test/desktop-sync-plan.test.mjs','test/desktop-sync-state.test.mj
   'test/desktop-sync-create.test.mjs','test/desktop-window.test.mjs'],{
   env:{...env,ELECTRON_RUN_AS_NODE:'1'},
 });
+
+const transfer=run([...flags,'test-support/desktop-window-sync-smoke.mjs','--portable-fixture','--test-upload-opt-in']);
+if (!transfer.includes('opt-in new-file upload and download passed including revocation')) {
+  throw new Error('No verified desktop pairing, transfers or revocation.');
+}
