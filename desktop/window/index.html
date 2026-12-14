@@ -21,6 +21,11 @@
       <label for="approval">NAS approval ID</label>
       <div class="row"><input id="approval" maxlength="36" autocomplete="off" spellcheck="false" disabled>
       <button id="approve" disabled>Pair</button></div>
+      <div class="row" id="protectedPairing" hidden>
+        <button id="remember" disabled>Remember device…</button>
+        <button id="forget" disabled>Forget pairing…</button>
+      </div>
+      <p id="pairingState" role="status" hidden></p>
     </section>
     <section aria-label="Choose a folder and start sync">
       <h2>2. Set up sync</h2>

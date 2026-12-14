@@ -26,7 +26,7 @@ const startup=run([...flags,
 if (!startup.includes('LightNAS Desktop window smoke passed')) throw new Error('No verified desktop-window startup.');
 
 run(['--test','test/desktop-sync-plan.test.mjs','test/desktop-sync-state.test.mjs',
-  'test/desktop-sync-create.test.mjs','test/desktop-window.test.mjs','test/desktop-two-device.test.mjs'],{
+  'test/desktop-sync-create.test.mjs','test/desktop-window.test.mjs','test/desktop-two-device.test.mjs','test/desktop-pairing-vault.test.mjs'],{
   env:{...env,ELECTRON_RUN_AS_NODE:'1'},
 });
 
@@ -38,4 +38,24 @@ if (process.platform==='linux' && !transfer.includes('Transfer backend: Linux NA
 }
 if (!transfer.includes('opt-in new-file upload and download passed including revocation')) {
   throw new Error('No verified desktop pairing, transfers or revocation.');
+}
+
+// Separate app processes, real OS encryption, and no plaintext fallback.
+// Restrict this to disposable GitHub-hosted profiles: Keychain/DPAPI state is
+// owned by the current login beyond the lifetime of an Electron data folder.
+if (['win32','darwin'].includes(process.platform) && env.CI==='true' && env.GITHUB_ACTIONS==='true') {
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {randomUUID}=await import('node:crypto');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const root=mkdtempSync(join(tmpdir(),'lightnas-native-vault-'));
+  const id=randomUUID();
+  try {
+    for (const phase of ['save','reopen']) {
+      const output=run([...flags,'test-support/desktop-native-vault-smoke.mjs'],{
+        env:{...env,LIGHTNAS_TEST_VAULT_ROOT:root,LIGHTNAS_TEST_VAULT_ID:id,LIGHTNAS_TEST_VAULT_PHASE:phase},
+      });
+      if (!output.includes('Native protected pairing: '+phase+' passed')) throw new Error('No real OS vault result.');
+    }
+  } finally { rmSync(root,{recursive:true,force:true}); }
 }

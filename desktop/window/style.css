@@ -16,3 +16,5 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere}
 #notice{color:#ffd4a1}
 
 #uploads{width:auto;margin:0 6px 12px 0}
+
+#protectedPairing[hidden]{display:none}

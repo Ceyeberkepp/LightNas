@@ -38,23 +38,41 @@ jobs:
           node test-support/desktop-native-check.mjs (Join-Path $runtime 'electron.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  macos-arm64:
+  macos:
+    name: macos-${{ matrix.arch }}
     if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            machine: arm64
+            runner: macos-15
+            sha256: 6ccded869a1211225ae94258a0988429fe02aedbdafd979e09fb91c9445a01b3
+          - arch: x64
+            machine: x86_64
+            runner: macos-15-intel
+            sha256: 1c1610dd4f2176690ad8b89a4db62f1beef155c05db372bd5c5c4493f5bc3091
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-      - name: Launch window and verify pairing and transfers
+      - name: Verify native window, file transfers, and protected pairing
         shell: bash
+        env:
+          ELECTRON_ARCH: ${{ matrix.arch }}
+          ELECTRON_SHA256: ${{ matrix.sha256 }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
         run: |
           set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
           zip="$RUNNER_TEMP/desktop-electron.zip"
           runtime="$RUNNER_TEMP/desktop-electron"
           curl --fail --silent --show-error --location --retry 2 \
-            https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-darwin-arm64.zip -o "$zip"
-          printf '%s  %s\n' '6ccded869a1211225ae94258a0988429fe02aedbdafd979e09fb91c9445a01b3' "$zip" | shasum -a 256 -c -
+            "https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-darwin-${ELECTRON_ARCH}.zip" -o "$zip"
+          printf '%s  %s\n' "$ELECTRON_SHA256" "$zip" | shasum -a 256 -c -
           ditto -x -k "$zip" "$runtime"
           node test-support/desktop-native-check.mjs "$runtime/Electron.app/Contents/MacOS/Electron"
 
@@ -85,3 +103,13 @@ jobs:
           sudo chmod 4755 "$sandbox_runtime/chrome-sandbox"
           test "$(stat -c '%u:%g:%a' "$sandbox_runtime/chrome-sandbox")" = '0:0:4755'
           node test-support/desktop-native-check.mjs "$sandbox_runtime/electron"
+          # Validate the product archive as well as the source checkout.
+          preview="$RUNNER_TEMP/lightnas-desktop-preview.tar.gz"
+          bash desktop/package/linux-x64.sh "$zip" "$preview"
+          mkdir "$RUNNER_TEMP/desktop-packaged"
+          tar -xf "$preview" -C "$RUNNER_TEMP/desktop-packaged"
+          packed="$RUNNER_TEMP/desktop-packaged/lightnas-desktop-preview-linux-x64/app"
+          cmp desktop/pairing-vault.mjs "$packed/desktop/pairing-vault.mjs"
+          mkdir -m 700 "$RUNNER_TEMP/packaged-config" "$RUNNER_TEMP/packaged-cache"
+          XDG_CONFIG_HOME="$RUNNER_TEMP/packaged-config" XDG_CACHE_HOME="$RUNNER_TEMP/packaged-cache" \
+            "$sandbox_runtime/electron" --disable-gpu --ozone-platform=headless "$packed/desktop/window/smoke.mjs"

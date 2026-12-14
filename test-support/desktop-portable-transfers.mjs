@@ -8,7 +8,10 @@ import { authorizeDesktopCreate } from '../src/desktop-create-grant.mjs';
 import { desktopDownloadPath } from '../src/desktop-download-route.mjs';
 import { desktopCreatePath } from '../src/desktop-create-route.mjs';
 
-const names=new Set(['approved.txt','local-only.txt','after-revoke.txt','after-revoke-local.txt']);
+const names=new Set([
+  'approved.txt','local-only.txt','after-revoke.txt','after-revoke-local.txt',
+  'from-a.txt','from-b.txt','revoked-local.txt','still-paired.txt',
+]);
 export function portableTransferFixture({root,lookupRecord,lookupScope}) {
   return async (req,res)=>{
     const url=new URL(req.url,'https://fixture.invalid');

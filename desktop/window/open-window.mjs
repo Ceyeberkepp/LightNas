@@ -1,8 +1,9 @@
-import { app,BrowserWindow,dialog,ipcMain,shell } from 'electron';
-import { mkdir,readFile } from 'node:fs/promises';
+import { app,BrowserWindow,dialog,ipcMain,safeStorage,shell } from 'electron';
+import { lstat,mkdir,readFile,realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDesktopAppController } from '../app-controller.mjs';
+import { createDesktopPairingVault } from '../pairing-vault.mjs';
 import { registerDesktopBridge } from './bridge.mjs';
 
 // Options are main-process dependencies, never passed through IPC.
@@ -23,14 +24,26 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
 
   const {LIGHTNAS_DESKTOP_ORIGIN:origin,LIGHTNAS_DESKTOP_SHARE:expectedIdentity,
     LIGHTNAS_DESKTOP_DEVICE:deviceId,LIGHTNAS_DESKTOP_CA:caFile}=process.env;
-  let controller;
+  let controller, pairingWarning;
   if (origin && expectedIdentity && deviceId) {
     try {
       const stateDirectory=join(storageRoot,'sync-state');
       const stagingDirectory=join(storageRoot,'sync-staging');
       await Promise.all([stateDirectory,stagingDirectory].map(path=>mkdir(path,{recursive:true,mode:0o700})));
       const ca=caFile?await readFile(caFile):undefined;
-      controller=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,
+      let pairingVault;
+      if (['win32','darwin'].includes(process.platform)) {
+        try {
+          const vaultDirectory=join(stateDirectory,'protected-pairing');
+          await mkdir(vaultDirectory,{recursive:true,mode:0o700});
+          if (!(await lstat(vaultDirectory)).isDirectory() || !(await lstat(stateDirectory)).isDirectory()) {
+            throw new Error('Invalid protected pairing location.');
+          }
+          pairingVault=createDesktopPairingVault({directory:await realpath(vaultDirectory),origin,
+            identity:expectedIdentity,deviceId,ca,safeStorage});
+        } catch { pairingWarning='Protected pairing storage is unavailable. Pairing is for this session only.'; }
+      }
+      controller=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,pairingVault,
         revealDirectory:revealDirectory??(async folder=>{
           if (await shell.openPath(folder)) throw new Error('Could not open the folder.');
         }),
@@ -44,6 +57,14 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
           return result.canceled?null:result.filePaths[0];
         }),
       });
+      if (pairingVault) {
+        try { await controller.restorePairing(); }
+        catch (error) {
+          pairingWarning=error.code==='DESKTOP_VAULT_UNAVAILABLE'
+            ? 'Protected pairing storage is unavailable. Pairing is for this session only.'
+            : 'Saved pairing could not be opened. Forget it on this computer or pair for this session.';
+        }
+      }
     } catch {
       console.error('LightNAS Desktop could not load the test connection configuration.');
     }
@@ -56,7 +77,24 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
       buttons:['Keep uploads off','Allow new-file uploads'],defaultId:0,cancelId:0,noLink:true,
     });
     return response===1;
-  }));
+  }),{
+    pairingWarning:()=>pairingWarning,
+    confirmRemember:async()=>{
+      const {response}=await dialog.showMessageBox(win,{type:'question',title:'Remember this device?',
+        message:'Save this pairing on this computer?',
+        detail:'LightNAS will use this computer’s protected storage. Sync will still be stopped when you reopen the app.',
+        buttons:['Keep for this session','Remember device'],defaultId:0,cancelId:0,noLink:true});
+      return response===1;
+    },
+    confirmForget:async()=>{
+      const {response}=await dialog.showMessageBox(win,{type:'question',title:'Forget this pairing?',
+        message:'Remove this pairing from this computer?',
+        detail:'Your files will stay. To revoke the device’s access, remove it from the LightNAS server as well.',
+        buttons:['Cancel','Forget pairing'],defaultId:0,cancelId:0,noLink:true});
+      return response===1;
+    },
+    onForgot:()=>{ pairingWarning=undefined; },
+  });
   let closing=false;
   win.on('close',event=>{
     if (!controller || closing) return;

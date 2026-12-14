@@ -8,8 +8,11 @@ import { runDesktopSyncPass } from '../desktop/sync-pull-pass.mjs';
 import { desktopPairApprovePath } from '../src/desktop-pairing-route.mjs';
 import { setup, pairCall } from '../test-support/desktop-nas-fixture.mjs';
 
-test('two paired desktops catch up with new files and revocation is per device', async t => {
-  const nas = await setup(t, { portable: process.platform !== 'linux' });
+// Exercise the Windows/macOS fixture on Linux too, so a fixture-only
+// write failure cannot slip through the real Linux route lane.
+for (const portable of (process.platform === 'linux' ? [false, true] : [true]))
+test('two paired desktops catch up and revoke independently (' + (portable ? 'portable fixture' : 'Linux NAS') + ')', async t => {
+  const nas = await setup(t, { portable });
   const session = { Origin: 'https://fixture.nas', Cookie: 'session=fixture',
     'X-CSRF-Token': 'fixture-session-proof' };
   async function pair(deviceId) {
@@ -38,7 +41,8 @@ test('two paired desktops catch up with new files and revocation is per device',
   // B is not running sync while both users work in their own folders.
   await writeFile(join(a.localRoot, 'from-a.txt'), 'added by A');
   await writeFile(join(b.localRoot, 'from-b.txt'), 'added offline by B');
-  await runDesktopSyncPass(a);
+  assert.equal((await runDesktopSyncPass(a)).transfers.upload?.status, 'created');
+  await expectFile(nas.root, 'from-a.txt', 'added by A');
   await assert.rejects(readFile(join(b.localRoot, 'from-a.txt')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(nas.root, 'from-b.txt')), { code: 'ENOENT' });
   await runDesktopSyncPass(b);
