@@ -1,3 +1,5 @@
+import { createDesktopAppController } from "../desktop/app-controller.mjs";
+import { setTimeout as delayForApp } from "node:timers/promises";
 import { redeemDesktopPairing } from '../desktop/pairing-client.mjs';
 import { createDesktopPairingProof } from '../desktop/pairing-proof.mjs';
 import { createDesktopGrantStore } from '../src/desktop-grant-store.mjs';
@@ -428,4 +430,43 @@ test('desktop rejects a pairing receipt bound to a different device or write sco
   await assert.rejects(redeemDesktopPairing({...client,approvalId:device.body.id,expectedDeviceId:'another',allowUploads:true}),/invalid credentials/i);
   const write=await pairCall(f,desktopPairApprovePath,request,session);
   await assert.rejects(redeemDesktopPairing({...client,approvalId:write.body.id,expectedDeviceId:'desktop'}),/invalid credentials/i);
+});
+
+test('desktop app pairs, selects a folder and starts read-only sync only on request',async t=>{
+  const f=await setup(t);
+  const local=join(f.dir,'app-folder'),state=join(f.dir,'app-state'),stage=join(f.dir,'app-stage');
+  await Promise.all([local,state,stage].map(path=>mkdir(path)));
+  await writeFile(join(local,'local-only.txt'),'do not upload');
+  let picked=null;
+  const app=createDesktopAppController({
+    origin:f.client.origin,ca:f.client.ca,expectedIdentity:'fixture/share',deviceId:'app-desktop',
+    stateDirectory:state,stagingDirectory:stage,pickDirectory:async()=>picked,
+  });
+  t.after(()=>app.stop());
+  await assert.rejects(app.chooseFolder(),/Pair with LightNAS/);
+  assert.throws(()=>app.start(),/Pair and choose/);
+  const invalid=app.beginPairing();
+  assert.deepEqual(Object.keys(invalid).sort(),['allowUploads','challenge','deviceId']);
+  await assert.rejects(app.completePairing('not-an-approval'),/Start a new pairing/);
+  await assert.rejects(app.completePairing('not-an-approval'),/Start desktop pairing/);
+  const request=app.beginPairing();
+  const session={Origin:'https://fixture.nas',Cookie:'session=fixture','X-CSRF-Token':'fixture-session-proof'};
+  const approval=await pairCall(f,desktopPairApprovePath,{...request,shareId:'share'},session);
+  assert.equal(approval.status,201);
+  assert.deepEqual(await app.completePairing(approval.body.id),
+    {paired:true,folderSelected:false,uploads:false,busy:null,sync:{status:'stopped'}});
+  assert.equal((await app.chooseFolder()).folderSelected,false);
+  picked=state;
+  await assert.rejects(app.chooseFolder(),/outside private/);
+  picked=local;
+  assert.equal((await app.chooseFolder()).folderSelected,true);
+  await assert.rejects(readFile(join(local,'approved.txt')),{code:'ENOENT'});
+  assert.equal(app.start().sync.status,'starting');
+  assert.throws(()=>app.start(),/Finish the current/);
+  const deadline=Date.now()+3000;
+  while (app.status().sync.status==='starting' && Date.now()<deadline) await delayForApp(15);
+  assert.equal(app.status().sync.status,'checked');
+  assert.equal(await readFile(join(local,'approved.txt'),'utf8'),'sample');
+  await assert.rejects(readFile(join(f.root,'local-only.txt')),{code:'ENOENT'});
+  assert.equal((await app.stop()).sync.status,'stopped');
 });
