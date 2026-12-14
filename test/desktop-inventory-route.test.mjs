@@ -5,6 +5,9 @@ import { createServer } from 'node:https';
 import { createServer as createHttpServer } from 'node:http';
 import { request } from 'node:https';
 import { mkdir, mkdtemp, realpath, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { withVerifiedNasDownload } from '../desktop/nas-download.mjs';
+import { createDesktopDownloadRoute, desktopDownloadPath } from '../src/desktop-download-route.mjs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createDesktopInventoryRoute, desktopInventoryPath } from '../src/desktop-inventory-route.mjs';
@@ -33,7 +36,10 @@ async function setup(t, config = {}) {
       return lookupScope(...args);
     }, maxBytes:config.maxBytes,
   });
-  const app=async (req,res)=>{if(!await handler(req,res))res.writeHead(404).end();};
+  const downloadable=createDesktopDownloadRoute({
+    lookupRecord:async id=>id===record.id?record:null,lookupScope,
+  });
+  const app=async (req,res)=>{if(!await handler(req,res) && !await downloadable(req,res))res.writeHead(404).end();};
   const server=createServer({key:await readFile(join(dir,'key')),cert},app);
   const http=createHttpServer(app);
   for (const listener of [server,http]) {
@@ -52,7 +58,7 @@ async function setup(t, config = {}) {
       req.once('error',fail);req.end();
     });
   }
-  return {call,record,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
+  return {call,record,dir,root,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
 }
 
 test('direct HTTPS returns only the enrolled share inventory with no cache',async t=>{
@@ -90,4 +96,20 @@ test('desktop client feeds an authenticated TLS inventory to the planner, not an
   await assert.rejects(fetchDesktopNasInventory({...fixture.client,identity:'another-nas/share'}),/unexpected/);
   fixture.record.revoked=true;
   await assert.rejects(fetchDesktopNasInventory(fixture.client),{status:403});
+});
+
+test('the planned file passes through the dedicated TLS download into verified staging',async t=>{
+  const fixture=await setup(t);
+  const remote=await fetchDesktopNasInventory(fixture.client);
+  const empty={complete:true,files:new Map()};
+  const [planned]=planDesktopSync({baseline:empty,local:empty,remote});
+  const options={...fixture.client,file:planned.path,sha256:planned.remote,
+    size:remote.sizes.get(planned.path),stagingDirectory:fixture.dir};
+  const result=await withVerifiedNasDownload(options,({path})=>readFile(path,'utf8'));
+  assert.equal(result,'sample');
+  assert.equal(planned.remote,createHash('sha256').update('sample').digest('hex'));
+  assert.equal((await fixture.call({path:desktopDownloadPath+'?path=..%2Foutside.txt'})).status,400);
+  assert.equal((await fixture.call({path:desktopDownloadPath+'?path=approved.txt',bearer:'generic-api-key'})).status,403);
+  fixture.record.revoked=true;
+  await assert.rejects(withVerifiedNasDownload(options,()=>assert.fail('revoked access')),/authorized/);
 });

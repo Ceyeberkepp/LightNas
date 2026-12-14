@@ -43,7 +43,7 @@ export async function withVerifiedNasDownload({
     throw new Error('A scoped credential and a valid planned file download are required.');
   }
   signal?.throwIfAborted();
-  url.pathname = '/api/files/download';
+  url.pathname = '/api/desktop-sync/download';
   url.searchParams.set('path',file);
   const folder = await mkdtemp(join(stagingDirectory,'.ln-nas-'));
   try {
