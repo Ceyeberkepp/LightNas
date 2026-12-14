@@ -1,3 +1,4 @@
+import { runDesktopPullPass } from "../desktop/sync-pull-pass.mjs";
 import { scanDesktopFolder } from "../desktop/sync-scan.mjs";
 import { downloadMissingDesktopFile } from "../desktop/sync-download-create.mjs";
 import test from 'node:test';
@@ -145,4 +146,33 @@ test('verified HTTPS download creates a file in the visible folder without overw
   await writeFile(join(fixture.root,'approved.txt'),'change');
   await assert.rejects(run(approved),/verified inventory/);
   assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'late local edit');
+});
+
+test('one pull pass persists only verified matches and a fresh pass recognizes concurrent edits', async t => {
+  const fixture = await setup(t);
+  const localRoot = join(fixture.dir,'visible');
+  const stateDirectory = join(fixture.dir,'private-state');
+  await mkdir(localRoot);
+  await mkdir(stateDirectory);
+  const config = {client:fixture.client,localRoot,stateDirectory,stagingDirectory:fixture.dir};
+  await writeFile(join(fixture.root,'second.txt'),'pending');
+  const first = await runDesktopPullPass(config);
+  assert.equal(first.transfer.status,'copied');
+  assert.equal(first.transfer.path,'approved.txt');
+  assert.deepEqual(first.remaining.map(({path,action})=>[path,action]),[['second.txt','download']]);
+  const saved = join(stateDirectory,'baseline.json');
+  let record = JSON.parse(await readFile(saved,'utf8'));
+  assert.deepEqual(record.files,[['approved.txt',first.transfer.sha256]]);
+  await writeFile(join(localRoot,'approved.txt'),'edit on desktop');
+  await writeFile(join(fixture.root,'approved.txt'),'edit on NAS');
+  const second = await runDesktopPullPass(config);
+  assert.equal(second.transfer.path,'second.txt');
+  assert.deepEqual(second.remaining.map(({path,action})=>[path,action]),[['approved.txt','preserve-conflict']]);
+  assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'edit on desktop');
+  record = JSON.parse(await readFile(saved,'utf8'));
+  assert.equal(new Map(record.files).get('approved.txt'),first.transfer.sha256);
+  assert.equal(record.revision,second.revision);
+  fixture.record.revoked = true;
+  await assert.rejects(runDesktopPullPass(config),{status:403});
+  assert.deepEqual(JSON.parse(await readFile(saved,'utf8')),record);
 });
