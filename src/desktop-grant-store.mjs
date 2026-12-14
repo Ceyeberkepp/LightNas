@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { open,realpath,rename,unlink } from 'node:fs/promises';
 import { isAbsolute,join } from 'node:path';
 
-const maxRecords=4096,maxBytes=4*1024*1024;
+const maxRecords=4096,maxBytes=4*1024*1024,maxPendingWrites=16;
 const idShape=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const digest=/^[a-f0-9]{64}$/;
 const identifier=value=>typeof value==='string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/.test(value);
@@ -63,7 +63,7 @@ export async function createDesktopGrantStore({stateDirectory,now=Date.now}={}) 
     }
   }
 
-  async function replace(change) {
+  async function replaceOnDisk(change) {
     const dir=await directory();
     let lease,temp;
     try {
@@ -89,21 +89,36 @@ export async function createDesktopGrantStore({stateDirectory,now=Date.now}={}) 
     }
   }
 
+  // Serialize writes made through this store instance only. A different
+  // process or a stale lock must still fail closed at exclusive file creation.
+  let tail=Promise.resolve(),pending=0;
+  function replace(change) {
+    if (pending>=maxPendingWrites) throw new Error('Desktop grant store is busy.');
+    pending++;
+    const result=tail.then(()=>replaceOnDisk(change)).finally(()=>{ pending--; });
+    tail=result.catch(()=>{});
+    return result;
+  }
+
   return {
     async lookupRecord(id) {
       if (!matches(id,idShape)) return null;
       return (await load()).find(record=>record.id===id)??null;
     },
     async persistGrants(entries) {
-      const incoming=checked(entries), time=now();
+      const incoming=checked(entries);
       const first=incoming[0];
       if (!first || incoming.length>2 || first.purpose!=='desktop-sync-read' ||
           incoming.length===2 && incoming[1].purpose!=='desktop-sync-create' ||
-          incoming.some(record=>record.revoked || record.expiresAt<=time ||
+          incoming.some(record=>record.revoked || record.expiresAt<=now() ||
             ['accountId','shareId','deviceId','shareIdentity','shareRootHash'].some(key=>record[key]!==first[key]))) {
         throw new Error('Invalid desktop pairing grant set.');
       }
-      return replace(records=>({records:[...records.filter(record=>record.expiresAt>time),...incoming],changed:true,value:true}));
+      return replace(records=>{
+        const time=now();
+        if (incoming.some(record=>record.expiresAt<=time)) throw new Error('Desktop pairing grants expired.');
+        return {records:[...records.filter(record=>record.expiresAt>time),...incoming],changed:true,value:true};
+      });
     },
     // Revoke issued credentials for this account/device. Unpairing must
     // separately disable the live device in the scope adapter.

@@ -28,8 +28,7 @@ test('two paired desktops catch up with new files and revocation is per device',
     await Promise.all([localRoot, stateDirectory, stagingDirectory].map(path => mkdir(path, { mode: 0o700 })));
     return { client, localRoot, stateDirectory, stagingDirectory, uploadEnabled: true };
   }
-  const a = await pair('workstation-a');
-  const b = await pair('workstation-b');
+  const [a, b] = await Promise.all([pair('workstation-a'), pair('workstation-b')]);
   const expectFile = async (dir, name, contents) => assert.equal(await readFile(join(dir, name), 'utf8'), contents);
   await runDesktopSyncPass(a);
   await runDesktopSyncPass(b);

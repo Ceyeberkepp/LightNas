@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod,mkdtemp,readFile,realpath,rm,stat,writeFile } from 'node:fs/promises';
+import { chmod,mkdtemp,readFile,realpath,rm,stat,unlink,writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDesktopPairingProof } from '../desktop/pairing-proof.mjs';
@@ -58,4 +58,19 @@ test('invalid batch, private mode loss or corruption cannot silently reset a gra
   await assert.rejects(f.store.lookupRecord(id));
   await assert.rejects(f.store.persistGrants(records));
   assert.equal(await readFile(f.path,'utf8'),'corrupt');
+});
+
+test('a held disk lock rejects pending updates without removing it or poisoning later writes',async t=>{
+  const f=await setup(t), existing=await f.pair('existing');
+  const lock=join(f.dir,'desktop-grants.lock'), previous=await readFile(f.path);
+  await writeFile(lock,'other writer',{mode:0o600,flag:'wx'});
+  await assert.rejects(f.store.revokeDeviceGrants('gus','existing'),{code:'EEXIST'});
+  await assert.rejects(f.pair('pending'));
+  assert.deepEqual(await readFile(f.path),previous);
+  assert.equal(await readFile(lock,'utf8'),'other writer');
+  await unlink(lock);
+  assert.equal(await f.store.revokeDeviceGrants('gus','existing'),2);
+  assert.equal((await f.store.lookupRecord(existing.token.split('.')[1])).revoked,true);
+  await f.pair('after-lock-release');
+  assert.equal(JSON.parse(await readFile(f.path,'utf8')).records.length,4);
 });
