@@ -61,8 +61,8 @@ export async function uploadMissingDesktopFile({ client,localRoot,stagingDirecto
   if (row?.action!=='upload') return {status:'not-scheduled'};
   if (row.remote!==null) return {status:'replacement-not-supported'};
   const parts=portableParts(row.path), sha256=row.local;
-  if (parts?.length!==1 || typeof sha256!=='string' || !/^[a-f0-9]{64}$/.test(sha256) ||
-      !Number.isSafeInteger(size) || size<0 || size>desktopUploadMaxBytes) throw new Error('Use a verified file at the sync folder root within the size limit.');
+  if (!parts || parts.length>64 || typeof sha256!=='string' || !/^[a-f0-9]{64}$/.test(sha256) ||
+      !Number.isSafeInteger(size) || size<0 || size>desktopUploadMaxBytes) throw new Error('Use a verified file in the sync folder within the size limit.');
   const {origin,createToken,ca}=client;
   const url=new URL(origin);
   if (url.protocol!=='https:' || url.username || url.password || url.search || url.hash || url.pathname!=='/' ||
@@ -75,7 +75,7 @@ export async function uploadMissingDesktopFile({ client,localRoot,stagingDirecto
     throw new Error('Keep private staging outside the visible desktop sync folder.');
   }
   const runSignal=AbortSignal.any([AbortSignal.timeout(120_000),...(signal?[signal]:[])]);
-  const path=row.path, from=join(root,path);
+  const path=row.path, from=join(root,...parts);
   if (await realpath(from)!==from) throw new Error('The upload source is not in the selected folder.');
   const observed=await lstat(from,{bigint:true});
   if (!observed.isFile() || observed.size!==BigInt(size)) return {status:'source-changed'};

@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:https';
 import { createServer as createHttpServer } from 'node:http';
 import { request } from 'node:https';
-import { mkdir, mkdtemp, realpath, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { withVerifiedNasDownload } from '../desktop/nas-download.mjs';
 import { createDesktopDownloadRoute, desktopDownloadPath } from '../src/desktop-download-route.mjs';
@@ -199,7 +199,7 @@ function upload(fixture,{name='new.txt',data='new bytes',bearer=fixture.writeGra
 test('direct HTTPS creates verified bytes on the NAS and never overwrites an existing file',async t=>{
   const f=await setup(t);
   assert.equal((await upload(f,{bearer:f.client.token})).status,403);
-  assert.equal((await upload(f,{name:'folder/file'})).status,400);
+  assert.equal((await upload(f,{name:'folder/file'})).status,404);
   assert.equal((await upload(f,{data:'x'.repeat(21)})).status,413);
   assert.equal((await upload(f,{headers:{'X-LightNAS-Content-SHA256':'a'.repeat(64)}})).status,422);
   await assert.rejects(readFile(join(f.root,'new.txt')),{code:'ENOENT'});
@@ -276,4 +276,30 @@ test('one explicitly enabled pass moves new files both ways and persists only co
   const edit=await runDesktopSyncPass(enabled);
   assert.equal(edit.remaining.find(row=>row.path==='Z-local.txt').held,'replacement-not-supported');
   assert.equal(await readFile(join(f.root,'Z-local.txt'),'utf8'),'from desktop');
+});
+
+test('desktop uploads into existing NAS subfolders and never creates a missing or linked folder',async t=>{
+  const f=await setup(t);
+  const localRoot=join(f.dir,'visible');
+  const sub=join('Photos','Trips');
+  await mkdir(join(localRoot,sub),{recursive:true});
+  await mkdir(join(f.root,sub),{recursive:true});
+  await writeFile(join(localRoot,sub,'day.txt'),'trip notes');
+  const local=await scanDesktopFolder(localRoot);
+  const remote=await fetchDesktopNasInventory(f.client);
+  const row=planDesktopSync({baseline:{complete:true,files:new Map()},local,remote})
+    .find(row=>row.path==='Photos/Trips/day.txt');
+  assert.equal(row.action,'upload');
+  const options={client:{...f.client,createToken:f.writeGrant.secret},localRoot,
+    stagingDirectory:f.dir,row,size:local.sizes.get(row.path)};
+  assert.equal((await uploadMissingDesktopFile(options)).status,'created');
+  assert.equal(await readFile(join(f.root,sub,'day.txt'),'utf8'),'trip notes');
+  assert.equal((await upload(f,{name:'Photos/Trips/Day.txt'})).status,409);
+  assert.equal((await upload(f,{name:'Photos/New/notes.txt'})).status,404);
+  await assert.rejects(readFile(join(f.root,'Photos','New','notes.txt')),{code:'ENOENT'});
+  const outside=join(f.dir,'not-a-share');
+  await mkdir(outside);
+  await symlink(outside,join(f.root,'linked-folder'),'dir');
+  assert.equal((await upload(f,{name:'linked-folder/notes.txt'})).status,404);
+  await assert.rejects(readFile(join(outside,'notes.txt')),{code:'ENOENT'});
 });
