@@ -9,6 +9,8 @@ import { authorizeDesktopCreate } from './desktop-create-grant.mjs';
 
 export const desktopCreatePath = '/api/desktop-sync/create-file';
 const maxUpload = 64 * 1024 * 1024;
+const directoryFlags=constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW;
+const fdPath=fd=>'/proc/self/fd/'+fd.fd;
 const inside = (a,b) => {
   const p = relative(a,b);
   return !isAbsolute(p) && p !== '..' && !p.startsWith('..'+sep);
@@ -23,7 +25,7 @@ function reply(res,status,value) {
 
 // Isolated Linux route; an appliance adapter must supply durable grants,
 // current scope and a private same-filesystem staging directory outside shares.
-// First version supports files at the share root only. It never makes folders.
+// Only existing real directories are eligible. This route never makes folders.
 export function createDesktopCreateRoute({lookupRecord,lookupScope,stagingDirectory,maxBytes=maxUpload}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > maxUpload) throw new Error('Invalid desktop upload limit.');
   let busy = false;
@@ -51,8 +53,8 @@ export function createDesktopCreateRoute({lookupRecord,lookupScope,stagingDirect
       const scope = await check();
       if (!scope) return error(403,'File creation is not authorized.');
       const file = url.searchParams.get('path'), parts = portableParts(file);
-      if (parts?.length !== 1 || [...url.searchParams.keys()].join(',') !== 'path') {
-        return error(400,'Use one portable filename at the approved share root.');
+      if (!parts || parts.length > 64 || [...url.searchParams.keys()].join(',') !== 'path') {
+        return error(400,'Use a portable relative path within the approved share.');
       }
       if (req.headers['if-none-match'] !== '*') return error(428,'Create-only precondition required.');
       const length=req.headers['content-length'], digest=req.headers['x-lightnas-content-sha256'];
@@ -62,9 +64,22 @@ export function createDesktopCreateRoute({lookupRecord,lookupScope,stagingDirect
           req.headers['transfer-encoding']) return error(400,'Upload size and checksum are required.');
       const size=Number(length);
       if (!Number.isSafeInteger(size) || size>maxBytes) return error(413,'File exceeds the upload limit.');
-      fd=await open(scope.root,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
-      const pinned='/proc/self/fd/'+fd.fd;
-      if (await realpath(pinned)!==scope.root) return error(409,'The approved share changed.');
+      fd=await open(scope.root,directoryFlags);
+      if (await realpath(fdPath(fd))!==scope.root) return error(409,'The approved share changed.');
+      let expectedParent=scope.root;
+      for (const component of parts.slice(0,-1)) {
+        deadline.signal.throwIfAborted();
+        const previous=fd;
+        try { fd=await open(join(fdPath(previous),component),directoryFlags); }
+        catch (e) {
+          if (['ENOENT','ENOTDIR','ELOOP'].includes(e.code)) return error(404,'The destination folder is not available.');
+          throw e;
+        }
+        await previous.close();
+        expectedParent=join(expectedParent,component);
+        if (await realpath(fdPath(fd))!==expectedParent) return error(409,'The destination folder changed.');
+      }
+      const pinned=fdPath(fd), leaf=parts.at(-1);
       const privateDir=await realpath(stagingDirectory), info=await lstat(privateDir);
       if (privateDir!==stagingDirectory || inside(scope.root,privateDir) || inside(privateDir,scope.root) ||
           !info.isDirectory() || (info.mode & 0o077)!==0 || info.uid!==process.getuid() ||
@@ -82,15 +97,15 @@ export function createDesktopCreateRoute({lookupRecord,lookupScope,stagingDirect
       if (!req.complete || count!==size || hash.digest('hex')!==digest) return error(422,'Upload bytes did not match.');
       for await (const entry of await opendir(pinned)) {
         deadline.signal.throwIfAborted();
-        if (nameKey(entry.name)===nameKey(file)) return error(409,'A file or folder already uses that name.');
+        if (nameKey(entry.name)===nameKey(leaf)) return error(409,'A file or folder already uses that name.');
       }
       const current=await check();
       if (current?.identity!==scope.identity || current.root!==scope.root) return error(403,'Upload approval changed.');
-      if (await realpath(pinned)!==scope.root) return error(409,'The approved share changed.');
+      if (await realpath(pinned)!==expectedParent) return error(409,'The destination folder changed.');
       deadline.signal.throwIfAborted();
       if (res.destroyed) return true;
       // Exclusive publication; a same-name concurrent change cannot be overwritten.
-      await link(temp,join(pinned,file));
+      await link(temp,join(pinned,leaf));
       outcome=[201,{path:file,sha256:digest,size}];
       return true;
     } catch (e) {
