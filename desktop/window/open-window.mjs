@@ -1,4 +1,4 @@
-import { app,BrowserWindow,dialog,ipcMain } from 'electron';
+import { app,BrowserWindow,dialog,ipcMain,shell } from 'electron';
 import { mkdir,readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +6,7 @@ import { createDesktopAppController } from '../app-controller.mjs';
 import { registerDesktopBridge } from './bridge.mjs';
 
 // Options are main-process dependencies, never passed through IPC.
-export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads}={}) {
+export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads,revealDirectory}={}) {
   const page=new URL('./index.html',import.meta.url).href;
   const win=new BrowserWindow({
     title:'LightNAS Desktop',width:720,height:760,minWidth:420,minHeight:570,show:false,
@@ -31,6 +31,9 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
       await Promise.all([stateDirectory,stagingDirectory].map(path=>mkdir(path,{recursive:true,mode:0o700})));
       const ca=caFile?await readFile(caFile):undefined;
       controller=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,
+        revealDirectory:revealDirectory??(async folder=>{
+          if (await shell.openPath(folder)) throw new Error('Could not open the folder.');
+        }),
         pickDirectory:pickDirectory??(async()=>{
           const result=await dialog.showOpenDialog(win,{title:'Choose your LightNAS folder',properties:['openDirectory']});
           return result.canceled?null:result.filePaths[0];

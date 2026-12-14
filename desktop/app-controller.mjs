@@ -19,7 +19,7 @@ async function existingFolder(path) {
 // Main process only. The connection and native picker come from trusted setup,
 // not renderer IPC. Nothing is persisted until an OS credential store is wired.
 export function createDesktopAppController({
-  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,pickDirectory,
+  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,pickDirectory,revealDirectory,
 }={}) {
   const url=new URL(origin);
   if (url.protocol!=='https:' || url.origin+'/'!==url.href || !id(expectedIdentity) ||
@@ -78,6 +78,20 @@ export function createDesktopAppController({
         folder=candidate;
       } catch {
         throw new Error('Choose an existing local folder outside private app storage.');
+      } finally {
+        busy=undefined;
+      }
+      return status();
+    },
+    async openFolder() {
+      if (busy || !client || !folder || typeof revealDirectory!=='function') {
+        throw new Error('Choose a LightNAS folder first.');
+      }
+      const selected=folder;
+      busy='opening-folder';
+      try {
+        if (await existingFolder(selected)!==selected) throw new Error('Folder location changed.');
+        await revealDirectory(selected);
       } finally {
         busy=undefined;
       }
