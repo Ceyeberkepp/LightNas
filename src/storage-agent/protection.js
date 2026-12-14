@@ -37,13 +37,29 @@ function recoveryEvidence(task,profiles,stored){
  if(remoteSnapshot!==task.target+'/'+snapshot+'@'+snapshot)return {state:'not-verified'};
  return {state:'verified-at-backup',sourceSnapshot,remoteSnapshot,guid,verifiedAt};
 }
-const isoTime=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)&&Number.isFinite(Date.parse(value))?value:null;
-const lastSuccessfulRun=runtime=>isoTime(runtime?.lastSuccess)||(runtime?.status==='succeeded'?isoTime(runtime.lastRun):null);
+export function backupRunTimestamp(value){
+ if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value))return null;
+ const millis=Date.parse(value);
+ if(!Number.isFinite(millis))return null;
+ const normalized=new Date(millis).toISOString();
+ return normalized===value||normalized.replace(/\.000Z$/,'Z')===value?value:null;
+}
+const RUN_HISTORY_LIMIT=12;
+function backupRunHistory(value){
+ if(!Array.isArray(value))return [];
+ return value.slice(0,RUN_HISTORY_LIMIT).flatMap(entry=>{
+  const at=backupRunTimestamp(entry?.at);
+  if(!at||!['succeeded','failed'].includes(entry?.status))return [];
+  const job=typeof entry.job==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(entry.job)?entry.job:null;
+  return [{at,status:entry.status,job}];
+ });
+}
+const lastSuccessfulRun=runtime=>backupRunTimestamp(runtime?.lastSuccess)||(runtime?.status==='succeeded'?backupRunTimestamp(runtime.lastRun):null);
 function backupTiming(task,runtime,now){
- const lastAttempt=isoTime(runtime.lastRun),lastSuccess=lastSuccessfulRun(runtime);
+ const lastAttempt=backupRunTimestamp(runtime.lastRun),lastSuccess=lastSuccessfulRun(runtime);
  if(!task.enabled)return {scheduleState:'disabled',lastAttempt,lastSuccess};
  if(task.schedule?.frequency==='on-demand')return {scheduleState:'on-demand',lastAttempt,lastSuccess};
- const claimed=isoTime(runtime.nextRun);
+ const claimed=backupRunTimestamp(runtime.nextRun);
  return {scheduleState:!claimed?'awaiting-scheduler':Date.parse(claimed)<=now.getTime()?'due':'scheduled',lastAttempt,lastSuccess};
 }
 const TRANSPORT_ENV=Object.freeze({PATH:'/usr/sbin:/usr/bin:/sbin:/bin',LANG:'C'});
@@ -95,8 +111,8 @@ export class ProtectionAdapter{
   return {...registry,offsiteRestorePreviewEnabled:!!this.offsiteRestoreRoot(),tasks:registry.tasks.map(t=>{
    const {verifiedReplica,...visibleRuntime}=Object.hasOwn(runtime,t.id)?runtime[t.id]||{}:{};
    const recovery=recoveryEvidence(t,registry.replicationProfiles||[],verifiedReplica);
-   return {...t,runtime:visibleRuntime,timing:backupTiming(t,visibleRuntime,now),...(recovery?{recovery}:{}),
-    nextRun:t.enabled&&t.schedule?.frequency!=='on-demand'?(isoTime(visibleRuntime.nextRun)||nextRun(t.schedule,now)):null};
+   return {...t,runtime:{...visibleRuntime,recentRuns:backupRunHistory(visibleRuntime.recentRuns)},timing:backupTiming(t,visibleRuntime,now),...(recovery?{recovery}:{}),
+    nextRun:t.enabled&&t.schedule?.frequency!=='on-demand'?(backupRunTimestamp(visibleRuntime.nextRun)||nextRun(t.schedule,now)):null};
   })};
  }
  offsiteRestoreRoot(){
@@ -441,9 +457,16 @@ export class ProtectionAdapter{
    const previous=Object.hasOwn(runtime,id)?runtime[id]||{}:{};
    if(values.status==='queued'&&values.lastJob===previous.lastJob&&['succeeded','failed','cancelled'].includes(previous.status))return;
    const previousSuccess=lastSuccessfulRun(previous);
-   const success=values.status==='succeeded'&&isoTime(values.lastRun);
+   const success=values.status==='succeeded'&&backupRunTimestamp(values.lastRun);
    runtime[id]={...previous,...values,...(previousSuccess?{lastSuccess:previousSuccess}:{}),
     ...(success?{lastSuccess:success,error:null}:{})};
+   const at=backupRunTimestamp(values.lastRun??previous.lastRun);
+   if(at&&['succeeded','failed'].includes(values.status)){
+    const [entry]=backupRunHistory([{at,status:values.status,job:values.lastJob}]);
+    const prior=backupRunHistory(previous.recentRuns);
+    runtime[id].recentRuns=[entry,...prior.filter(row=>
+     entry.job?row.job!==entry.job:row.job!==null||row.at!==entry.at)].slice(0,RUN_HISTORY_LIMIT);
+   }
    await atomic(join(this.dir,'runtime.json'),JSON.stringify(runtime));
   };
   const pending=(this.recordQueue||Promise.resolve()).catch(()=>{}).then(write);

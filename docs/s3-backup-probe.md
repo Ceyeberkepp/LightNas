@@ -53,8 +53,8 @@ file SHA-256 digests, and ordered object receipts. A trusted catalog must
 retain the manifest receipt separately so the target cannot substitute
 another recovery point. The reader validates the manifest, verifies each
 object, and returns only a complete file that matches its saved digest.
-It never writes to the filesystem. This prototype is bounded to 32 MiB per
-file. Large file and scheduled workflows are not wired yet.
+The buffered reader never writes to the filesystem and is bounded to 32 MiB.
+Larger files require the staged path below. There is no scheduled S3 job.
 
 ## Local recovery-point catalog
 
@@ -127,3 +127,121 @@ the actual HEAD, conditional PUT, and GET requests, including duplicate
 objects, and the test verifies the recovered bytes. The test requires the
 OpenSSL command-line tool; it does not establish compatibility with any
 production S3 provider.
+
+**Verify only** is an alternative to downloading in the recovery point
+file picker. LightNAS reads and checks the manifest and each object, then
+checks the assembled file digest incrementally. Only the verification
+result reaches the browser. This is a point-in-time integrity check, not
+a local restore or a guarantee of future availability.
+
+## Keeping a separate copy of the recovery index
+
+Run the offline export as the account that owns the catalog. Both
+directories must be private and separate; use a new filename. The tool
+never contacts the object store, refuses corrupt records, and exports
+every record within the bounded catalog, not just the latest browser
+page.
+
+```sh
+node scripts/export-s3-recovery-index.mjs /absolute/private-catalog /absolute/private-export recovery-index.json
+```
+
+Keep the exported file and the printed SHA-256 digest in independently
+protected storage. The index contains recovery IDs and manifest receipts,
+not object contents, bucket credentials or source paths. Export is not
+import or restore; this preview does not install an index into another
+appliance.
+
+Verify a saved copy offline before using it for disaster recovery:
+
+```sh
+node scripts/check-s3-recovery-index.mjs /absolute/private-export recovery-index.json TRUSTED_SHA256
+```
+
+Use the digest kept separately at export time. A verified export can
+serve as a read-only catalog for the recovery library even if the primary
+index is lost. Recovery still needs the correct configured S3 destination,
+credentials, and intact objects. The check neither installs an index nor
+restores files.
+
+## Staging one recovered file without the original catalog
+
+On a recovery host, set the same trusted S3 destination configuration
+and use credentials restricted to reading the expected backup objects.
+Choose a private staging directory separate from the index, live data,
+and the S3 catalog.
+
+```sh
+node scripts/stage-s3-recovery-file.mjs /absolute/private-export recovery-index.json TRUSTED_SHA256 /absolute/private-stage RECOVERY_UUID 'share/file.txt' new-file.txt
+```
+
+This is an explicit, local operator action. It verifies every object and
+the final file before publishing a new private file in staging. It does
+not replace files, write to S3, or restore in place.
+
+Use the exported index to find an ID, then inspect its verified manifest
+to get the exact logical filename before staging:
+
+```sh
+node scripts/browse-s3-recovery-index.mjs /absolute/private-export recovery-index.json TRUSTED_SHA256 list
+node scripts/browse-s3-recovery-index.mjs /absolute/private-export recovery-index.json TRUSTED_SHA256 files RECOVERY_UUID
+```
+
+Listing IDs is offline and includes every record in the export. Listing
+files reads only the manifest from the configured destination. It does
+not download file contents or prove that their data objects are intact.
+
+Staged recovery verifies and writes one S3 object at a time to a private
+temporary file. The final name becomes visible only after the complete
+file digest matches. An error deletes the temporary copy without affecting
+existing files. Browser download remains bounded to 32 MiB.
+
+Approved native file jobs first copy the selected bytes into a private,
+unlinked temporary file on the catalog filesystem. They recheck that the
+source still matches the approval before any upload, then read the checked
+copy in bounded chunks. The catalog filesystem needs temporary free space
+for the selected file. A failed upload publishes no recovery point; verified
+deduplicated objects can remain.
+
+## Larger staged files (opt-in)
+
+The default remains 32 MiB. Administrators may set
+`LIGHTNAS_S3_BACKUP_LARGE_FILES=1` on the host, with the native file jobs
+and private catalog already configured, to accept reviewed files up to
+128 MiB via the private spool. Budget free space for a complete temporary
+copy. Each S3 object remains at most 8 MiB. **Verify only** and the
+operator's private staging command work on larger files; the buffered
+browser download still rejects files over 32 MiB. This is not an image
+backup or a whole-system restore feature.
+
+Before copying the approved source, the native file job checks that the
+private catalog filesystem reports enough space for the entire temporary
+copy plus 8 MiB of headroom. If capacity is insufficient or cannot be
+checked, the job stops before contacting S3 and requires a new review.
+This is a preflight, not a reservation; concurrent writers or quotas may
+still exhaust space.
+
+Native transfer operations share a two-minute network deadline across the
+manifest and all objects, as well as individual request timeouts. A stalled
+transfer cannot publish a recovery point or expose an incomplete staged
+file. The deadline does not include the initial local source copy.
+
+### Real-provider smoke test in an isolated lab
+
+For a disposable self-hosted provider listening on loopback HTTPS, create
+a dedicated bucket whose name starts with `fixture-`. Supply test
+credentials only, the trusted provider CA, and the normal native S3
+destination settings. Then run:
+
+```sh
+LIGHTNAS_S3_PROVIDER_SMOKE=1 node scripts/qa-native-s3-provider.mjs
+```
+
+This writes generated fixtures under a unique prefix and checks the real
+provider's bucket probe and conditional no-overwrite behavior. It backs up a
+fixture, exports its trusted index, then hides the original catalog and stages
+a byte-verified copy using only the export and the remote objects. Expect
+`provider-smoke-passed` with `recovery: staged-from-export`. It removes private
+local fixtures, leaves the remote objects for inspection, and does not
+delete anything in the bucket. A simulated HTTPS test is not a substitute
+for this provider check.

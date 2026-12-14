@@ -42,3 +42,103 @@ test('the existing backup table shows schedule evidence alongside opt-in native 
  assert.match(markup,/S3 recovery points/);
  assert.match(markup,/Replication connection/);
 });
+
+test('offsite recovery actions serialize status updates and explain the actual blocker',async()=>{
+ const children=[], requests=[];
+ const context={document:{addEventListener(){},createElement:()=>({setAttribute(){}})},
+  window:{},createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,setTimeout,dialog:{append:node=>children.push(node)},
+  task:{id:'offsite',recovery:{state:'verified-at-backup'}},
+  request:(...args)=>{requests.push(args);return new Promise(resolve=>{context.resolve=resolve;});},
+  choose:async()=>({name:'test-copy'})};
+ vm.createContext(context);vm.runInContext(await script(),context);
+ vm.runInContext('api=request; fieldsForm=choose; addOffsiteRecoveryControls(dialog,task,true)',context);
+ const [status,check,preview]=children;
+ const checking=check.onclick();
+ assert.equal(check.disabled,true);assert.equal(preview.disabled,true);
+ await preview.onclick();
+ assert.equal(requests.length,1);
+ context.resolve({state:'snapshot-verified'}); await checking;
+ assert.match(status.textContent,/GUID matches now/);
+ assert.equal(preview.disabled,false);
+ const previewing=preview.onclick();
+ await new Promise(setImmediate);
+ assert.equal(requests.length,2);
+ assert.match(status.textContent,/proposed local dataset/);
+ context.resolve({state:'remote-not-verified',remoteState:'snapshot-mismatch'});await previewing;
+ assert.match(status.textContent,/GUID differs/);
+ assert.doesNotMatch(status.textContent,/Preview only/);
+ vm.runInContext("fieldsForm=async()=>({name:'../bad'})",context);await preview.onclick();
+ assert.equal(requests.length,2);
+ assert.match(status.textContent,/without slashes/);
+ assert.equal(check.disabled,false);
+ const malformed=vm.runInContext("offsitePreviewMessage({state:'preview-only',restoreExecuted:true})",context);
+ assert.doesNotMatch(malformed,/Preview only/);
+ vm.runInContext("api=async()=>{throw Error('private host details')}",context);
+ await check.onclick();
+ assert.match(status.textContent,/No restore was run/);
+ assert.doesNotMatch(status.textContent,/private host details/);
+});
+
+test('retention target is not an observed count and copy jobs show no snapshot policy',async()=>{
+ const context={document:{addEventListener:()=>{}},window:{},createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ context.jobs={...data.protection,tasks:[
+  {id:'Snapshot',kind:'snapshot',enabled:true,schedule:{frequency:'daily'},retention:7,runtime:{lastRetentionReview:{state:'deferred',candidateCount:3}}},
+  {id:'Copy',kind:'rsync',enabled:true,schedule:{frequency:'on-demand'},retention:7,runtime:{}},
+ ]};
+ const markup=vm.runInContext('protectionMarkup(jobs)',context);
+ assert.match(markup,/Target: 7 snapshots/);
+ assert.match(markup,/Not applicable/);
+ const detail=vm.runInContext('backupTimingText(jobs.tasks[0])',context);
+ assert.match(detail,/automatic pruning was deferred; 3 candidates were left in place/);
+});
+
+test('backup summary calls out failed and due jobs without double-counting or flagging disabled jobs', async()=>{
+ const context={document:{addEventListener:()=>{}},window:{},createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ const task=(enabled,status,scheduleState,lastSuccess)=>({enabled,runtime:{status},timing:{scheduleState,lastSuccess}});
+ context.jobs=[
+  task(true,'failed','due','2026-12-11T05:00:00Z'),
+  task(true,'failed','on-demand',null),
+  task(true,'succeeded','due','2026-12-11T03:00:00Z'),
+  task(true,'unknown','awaiting-scheduler',null),
+  task(false,'failed','due',null),
+ ];
+ assert.equal(vm.runInContext('backupAttentionSummary(jobs)',context),
+  '3 need attention · 2 latest attempts failed · 2 due · 2 with no recorded success · 1 awaiting scheduler');
+ assert.equal(vm.runInContext('backupAttentionSummary([])',context),'No enabled backup jobs.');
+});
+
+test('attention filter shows only enabled failed or due jobs and clears invisible selection',async()=>{
+ let focused=0;
+ const context={document:{addEventListener:()=>{}},window:{},createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,setTimeout,
+  panel:{innerHTML:'',querySelector:()=>({focus(){focused++;}})}};
+ vm.createContext(context);vm.runInContext(await script(),context);
+ const task=(id,enabled,status,state)=>({id,enabled,kind:'snapshot',retention:7,schedule:{frequency:'daily'},
+  runtime:{status},timing:{scheduleState:state}});
+ context.jobs={...data.protection,tasks:[
+  task('Healthy',true,'succeeded','scheduled'),
+  task('Failed',true,'failed','scheduled'),
+  task('Due',true,'succeeded','due'),
+  task('Disabled',false,'failed','due'),
+ ]};
+ vm.runInContext("inventory={protection:jobs};selectedTask='Healthy';toggleBackupAttention(panel);",context);
+ assert.match(context.panel.innerHTML,/aria-pressed="true"/);
+ assert.match(context.panel.innerHTML,/data-nf-select="Failed"/);
+ assert.match(context.panel.innerHTML,/data-nf-select="Due"/);
+ assert.doesNotMatch(context.panel.innerHTML,/data-nf-select="(?:Healthy|Disabled)"/);
+ assert.doesNotMatch(context.panel.innerHTML,/data-nf-action="task-run"/);
+ assert.equal(vm.runInContext('selectedTask',context),'');
+ vm.runInContext("jobs.tasks=[];panel.innerHTML=protectionMarkup(jobs);",context);
+ assert.match(context.panel.innerHTML,/No failed or due enabled jobs/);
+ vm.runInContext('toggleBackupAttention(panel);',context);
+ assert.match(context.panel.innerHTML,/aria-pressed="false"/);
+ assert.equal(focused,2);
+});
+
+test('job detail shows recent outcomes newest first',async()=>{
+ const context={document:{addEventListener:()=>{}},window:{},createNativeS3BackupFlow,createNativeS3RecoveryFlow,nativeS3BackupVisible,setTimeout};vm.createContext(context);vm.runInContext(await script(),context);
+ context.task={kind:'snapshot',enabled:true,schedule:{frequency:'daily'},runtime:{recentRuns:[
+  {at:'2026-12-12T05:00:00Z',status:'failed'},{at:'2026-12-11T05:00:00Z',status:'succeeded'},
+ ]}};
+ const detail=vm.runInContext('backupTimingText(task)',context);
+ assert.match(detail,/Recent outcomes \(UTC\):\n2026-12-12T05:00:00Z · Failed\n2026-12-11T05:00:00Z · Succeeded/);
+});

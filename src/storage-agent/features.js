@@ -1,7 +1,7 @@
 import {KubernetesAdapter,KUBERNETES_TYPES} from './kubernetes.js';
 import {DatasetAdapter,DATASET_TYPES} from './datasets.js';
 import {CertificateAdapter,CERTIFICATE_TYPES} from './certificates.js';
-import {ProtectionAdapter,PROTECTION_TYPES,nextRun} from './protection.js';
+import {ProtectionAdapter,PROTECTION_TYPES,backupRunTimestamp,nextRun} from './protection.js';
 export const FEATURE_TYPES=[...DATASET_TYPES,...CERTIFICATE_TYPES,...PROTECTION_TYPES,...KUBERNETES_TYPES];
 export class FeatureAdapter{
  constructor({dir='/var/lib/lightnas-storage',run,datasets,certificates,protection,kubernetes}={}){this.kubernetes=kubernetes||new KubernetesAdapter({dir,run});this.datasets=datasets||new DatasetAdapter({run});this.certificates=certificates||new CertificateAdapter({dir,run});this.protection=protection||new ProtectionAdapter({dir,datasets:this.datasets,run});}
@@ -26,8 +26,13 @@ export class FeatureAdapter{
     const now=new Date();const registry=await this.protection.registry(),runtime=await this.protection.runtime();
     for(const task of registry.tasks.filter(t=>t.enabled&&t.schedule.frequency!=='on-demand')){
      if(ops.busy)break;const state=runtime[task.id]||{};
-     if(!state.nextRun){await this.protection.record(task.id,{nextRun:nextRun(task.schedule,now)});continue;}
-     if(Date.parse(state.nextRun)>now.getTime())continue;
+     const due=backupRunTimestamp(state.nextRun);
+     if(!due){
+      // An absent or unreadable time is not authorization to run now.
+      await this.protection.record(task.id,{nextRun:nextRun(task.schedule,now)});
+      continue;
+     }
+     if(Date.parse(due)>now.getTime())continue;
      // Claim one run durably before execution; never replay a missed/active run on restart.
      await this.protection.record(task.id,{nextRun:nextRun(task.schedule,now),lastRun:now.toISOString(),status:'starting',lastJob:null,error:null});
      try{const preview=await ops.preview({type:'protection.run',id:task.id});await ops.approve(preview.id,preview.approvalHash,preview.impact?.confirmation);await this.protection.record(task.id,{lastJob:preview.id,status:'queued'});}catch(error){await this.protection.record(task.id,{status:'failed',error:error.message});}

@@ -96,3 +96,24 @@ test('recovery browser downloads only the chosen manifest file and rejects an in
   await assert.rejects(recovery(), /file length did not match/);
   assert.equal(saved.length, 1);
 });
+
+test('Verify only requests integrity metadata, never a download', async()=>{
+ const id='a84f971b-a868-4f81-879b-43270eeda981';
+ const file={path:'data/save.bin',size:7};
+ const requests=[];
+ let shown=null;
+ const flow=createNativeS3RecoveryFlow({
+  request:async(route,fields,mode)=>{
+   requests.push([route,fields,mode]);
+   if(route.endsWith('/list'))return {recoveryPoints:[{id}]};
+   if(route.endsWith('/details'))return {id,files:[file]};
+   return {state:'file-verified',id,...file};
+  }, choosePoint:async()=>id,chooseFile:async()=>({path:file.path,mode:'verify'}),
+  showVerified:async value=>{shown=value;},saveFile:()=>assert.fail('No browser download'),
+  showEmpty:()=>assert.fail('Recovery point exists'),active:()=>true,
+ });
+ await flow();
+ assert.deepEqual(requests.map(([route])=>route.split('/').at(-1)),['list','details','verify']);
+ assert.deepEqual(requests[2].slice(1),[{id,path:file.path},undefined]);
+ assert.deepEqual(shown,file);
+});

@@ -31,7 +31,7 @@ export function createNativeS3BackupFlow({ request, selectSource, reviewBackup, 
   };
 }
 
-export function createNativeS3RecoveryFlow({ request, choosePoint, chooseFile, saveFile, showEmpty, active }) {
+export function createNativeS3RecoveryFlow({ request, choosePoint, chooseFile, saveFile, showVerified, showEmpty, active }) {
   let busy = false;
   return async function openNativeS3Recovery() {
     if (busy || !active()) return;
@@ -47,10 +47,22 @@ export function createNativeS3RecoveryFlow({ request, choosePoint, chooseFile, s
       const details = await request('/api/backups/s3/recovery/details', { id });
       if (!active()) return;
       if (details.id !== id || !Array.isArray(details.files)) throw Error('The recovery point could not be verified.');
-      const path = await chooseFile(details.files);
+      const selection = await chooseFile(details.files);
+      const path = typeof selection === 'string' ? selection : selection?.path;
+      const mode = typeof selection === 'string' ? 'download' : selection?.mode;
       if (!path || !active()) return;
       const file = details.files.find(entry => entry.path === path);
       if (!file || !Number.isSafeInteger(file.size) || file.size < 0) throw Error('Choose a verified file from this recovery point.');
+      if (mode === 'verify') {
+        const result = await request('/api/backups/s3/recovery/verify', { id, path });
+        if (result?.state !== 'file-verified' || result.id !== id || result.path !== path || result.size !== file.size) {
+          throw Error('The S3 file verification result did not match the recovery point.');
+        }
+        if (active()) await showVerified(file);
+        return;
+      }
+      if (mode !== 'download') throw Error('Choose file verification or download.');
+      if (file.size > 32 * 1024 * 1024) throw Error('Files over 32 MiB require operator recovery to private staging. Choose Verify only to check this file.');
       const blob = await request('/api/backups/s3/recovery/download', { id, path }, 'blob');
       if (blob.size !== file.size) throw Error('The verified file length did not match the recovery point.');
       if (active()) await saveFile(blob, path.split('/').at(-1));

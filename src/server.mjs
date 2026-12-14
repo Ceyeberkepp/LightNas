@@ -2517,7 +2517,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
     return send(res, 202, result);
   }
 
-  if (req.method === 'POST' && ['/api/backups/s3/recovery/list', '/api/backups/s3/recovery/details', '/api/backups/s3/recovery/download'].includes(url.pathname)) {
+  if (req.method === 'POST' && ['/api/backups/s3/recovery/list', '/api/backups/s3/recovery/details', '/api/backups/s3/recovery/download', '/api/backups/s3/recovery/verify'].includes(url.pathname)) {
     if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
     if (!s3BackupApproval) return send(res, 409, { error: 'Native S3 file jobs are not configured on this appliance.' });
     const action = url.pathname.split('/').at(-1);

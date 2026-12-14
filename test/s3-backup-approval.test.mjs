@@ -128,6 +128,15 @@ test('real LightNAS routes publish exactly the approved file to the host destina
     { id: point.id, createdAt: point.createdAt, files: [{ path: 'sample.txt', size: 11 }] });
   assert.equal((await post(recovery + 'download', { id: point.id, path: '/etc/shadow' }, owner)).status, 422);
   assert.equal((await post(recovery + 'download', { id: point.id, path: 'sample.txt', destination: '/tmp/unsafe' }, owner)).status, 400);
+  const verify = { id: point.id, path: 'sample.txt' };
+  assert.equal((await post(recovery + 'verify', verify, reader)).status, 403);
+  assert.equal((await post(recovery + 'verify', { ...verify, target: 'other' }, owner)).status, 400);
+  const beforeVerify = s3Calls.length;
+  const checked = await post(recovery + 'verify', verify, owner);
+  assert.equal(checked.status, 200);
+  assert.equal(checked.headers.get('content-disposition'), null);
+  assert.deepEqual(await checked.json(), { state: 'file-verified', ...verify, size: 11 });
+  assert.deepEqual(s3Calls.slice(beforeVerify), ['GET', 'GET']);
   const download = await post(recovery + 'download', { id: point.id, path: 'sample.txt' }, owner);
   assert.equal(download.status, 200);
   assert.equal(download.headers.get('cache-control'), 'no-store');
@@ -136,9 +145,25 @@ test('real LightNAS routes publish exactly the approved file to the host destina
   assert.equal(await download.text(), 'test backup');
   const manifestUrl = [...objects.keys()].find(url => url.endsWith('/' + point.manifest.sha256));
   objects.set(manifestUrl, Buffer.alloc(point.manifest.size, 65));
+  assert.equal((await post(recovery + 'verify', verify, owner)).status, 422);
   const corrupt = await post(recovery + 'download', { id: point.id, path: 'sample.txt' }, owner);
   assert.equal(corrupt.status, 422);
   assert.equal(corrupt.headers.get('content-disposition'), null);
   assert.doesNotMatch(await corrupt.text(), /fixture|secret|test backup/);
 
+});
+
+test('staging capacity failure is reported without private paths and consumes the reviewed attempt',async()=>{
+ const source={preview:async path=>({path,size:12,revision:'fixture'}),backupReviewed:async()=>{
+  throw Object.assign(new Error('/private/catalog'),{code:'S3_SPOOL_CAPACITY'});
+ }};
+ const approval=createS3BackupApproval({source,job:{},destination:{bucket:'fixture'}});
+ const session={};
+ const preview=await approval.preview(session,{path:'files/backup'});
+ const expected={approvalId:preview.body.approvalId,confirmed:true};
+ const failed=await approval.execute(session,expected);
+ assert.equal(failed.status,507);
+ assert.match(failed.body.error,/staging space/);
+ assert.doesNotMatch(failed.body.error,/\/private\/catalog/);
+ assert.equal((await approval.execute(session,expected)).status,409);
 });

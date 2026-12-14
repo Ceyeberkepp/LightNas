@@ -107,3 +107,75 @@ test('a prior journal success cannot hide a newer persisted failure', async t =>
  assert.equal(task.runtime.status,'failed');
  assert.equal(task.timing.lastSuccess,'2026-12-11T04:00:00Z');
 });
+
+test('completed backup records deferred retention counts without exposing snapshot names and failure keeps history', async t => {
+ const {Operations}=await import('../src/storage-agent/operations.js');
+ const {adapter}=await isolated(t);
+ const job={id:'proof-job',impact:{type:'protection.run',input:{id:'Nightly'}},logs:[]};
+ const owner={features:{protection:adapter,apply:async()=>({retention:{
+  status:'deferred',candidates:[{name:'pool/private@old',expectedGuid:null}],
+ }})},event:async()=>{},recheck:async()=>{}};
+ await Operations.prototype.executeFeature.call(owner,job);
+ const first=(await adapter.runtime()).Nightly.lastRetentionReview;
+ assert.equal(first.state,'deferred');
+ assert.equal(first.candidateCount,1);
+ assert.equal(Object.hasOwn(first,'candidates'),false);
+ owner.features.apply=async()=>{throw Error('Execution failed');};
+ await Operations.prototype.executeFeature.call(owner,{...job,id:'new-failure',logs:[]});
+ let state=(await adapter.runtime()).Nightly;
+ assert.equal(state.status,'failed');
+ assert.deepEqual(state.lastRetentionReview,first);
+ owner.features.apply=async()=>({snapshot:'pool/private@new'});
+ await Operations.prototype.executeFeature.call(owner,{...job,id:'new-success',logs:[]});
+ state=(await adapter.runtime()).Nightly;
+ assert.equal(state.lastRetentionReview,null);
+});
+
+test('scheduler repairs missing and malformed timestamps without executing those tasks', async t => {
+ const {FeatureAdapter}=await import('../src/storage-agent/features.js');
+ const {adapter}=await isolated(t);
+ const schedule={frequency:'daily',time:'04:00'};
+ adapter.registry=async()=>({tasks:['Missing','Invalid','Impossible','Future','Due'].map(id=>({id,enabled:true,schedule}))});
+ await adapter.record('Invalid',{nextRun:'unreadable data',status:'failed'});
+ await adapter.record('Impossible',{nextRun:'2001-02-31T04:00:00.000Z'});
+ await adapter.record('Future',{nextRun:'2099-10-01T04:00:00.000Z'});
+ await adapter.record('Due',{nextRun:'2001-01-01T04:00:00.000Z'});
+ const approvals=[];
+ const ops={busy:false,preview:async input=>({id:input.id,approvalHash:'fixture'}),
+  approve:async id=>{approvals.push(id);},jobs:new Map()};
+ const features=new FeatureAdapter({protection:adapter,datasets:{},kubernetes:{},certificates:{}});
+ const scheduler=features.startScheduler(ops);
+ t.after(scheduler.stop);
+ await scheduler.tick();
+ await scheduler.tick();
+ const state=await adapter.runtime();
+ assert.deepEqual(approvals,['Due']);
+ for(const id of ['Invalid','Impossible','Missing']) {
+  assert.ok(Date.parse(state[id].nextRun)>Date.now());
+  assert.equal(Object.hasOwn(state[id],'lastRun'),false);
+ }
+ assert.equal(state.Invalid.status,'failed');
+ assert.equal(state.Future.nextRun,'2099-10-01T04:00:00.000Z');
+ assert.equal(state.Due.status,'queued');
+});
+
+test('recent outcomes persist across restart, are bounded and omit command errors',async t=>{
+ const {adapter,dir}=await isolated(t);
+ const task={id:'Nightly',kind:'snapshot',enabled:true,schedule:{frequency:'on-demand'}};
+ adapter.registry=async()=>({tasks:[task]});
+ const when=i=>new Date(Date.UTC(2026,11,13,0,i)).toISOString();
+ await Promise.all(Array.from({length:14},(_,i)=>adapter.record(task.id,
+  {lastJob:'job-'+i,lastRun:when(i),status:i%2?'failed':'succeeded',error:'private process error'})));
+ await adapter.record(task.id,{lastJob:'job-13',lastRun:when(13),status:'failed',error:'updated error'});
+ await adapter.record(task.id,{nextRun:when(30)});
+ const reopened=new ProtectionAdapter({dir});
+ reopened.registry=adapter.registry;
+ const [result]=(await reopened.inventory()).tasks;
+ const history=result.runtime.recentRuns;
+ assert.equal(history.length,12);
+ assert.deepEqual(history[0],{at:when(13),status:'failed',job:'job-13'});
+ assert.deepEqual(history.at(-1),{at:when(2),status:'succeeded',job:'job-2'});
+ assert.equal(history.filter(x=>x.job==='job-13').length,1);
+ assert.doesNotMatch(JSON.stringify(history),/private|updated error/);
+ assert.equal(result.timing.lastSuccess,when(12));
+});

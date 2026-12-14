@@ -40,6 +40,10 @@ test('native S3 backup and verified recovery run over trusted HTTPS with SigV4 c
   t.after(() => rm(root, { recursive: true, force: true }));
   const catalogRoot = join(root, 'catalog');
   await mkdir(catalogRoot, { mode: 0o700 });
+  const exportRoot = join(root, 'export');
+  const stage = join(root, 'stage');
+  await mkdir(exportRoot, { mode: 0o700 });
+  await mkdir(stage, { mode: 0o700 });
   const certPath = join(root, 'loopback.pem');
   const keyPath = join(root, 'loopback.key');
   try {
@@ -104,16 +108,48 @@ test('native S3 backup and verified recovery run over trusted HTTPS with SigV4 c
       const point = await job.backup({ path, bytes });
       await job.backup({ path, bytes });
       assert.deepEqual(await job.restore({ id: point.id, path }), bytes);
+      const index = await catalog.exportTo({outputRoot: ${JSON.stringify(exportRoot)}, name: 'index.json'});
+      process.stdout.write(JSON.stringify({id:point.id,sha256:index.sha256,path}));
+
     }
   `;
   const env = { PATH: process.env.PATH };
   const cwd = fileURLToPath(new URL('..', import.meta.url));
   await exec(process.execPath, ['--input-type=module', '-e', child, 'no-trust'], { env, cwd, timeout: 8000 });
   assert.deepEqual(requests, []);
-  await exec(process.execPath, ['--input-type=module', '-e', child, 'trusted'], {
+  const checked = await exec(process.execPath, ['--input-type=module', '-e', child, 'trusted'], {
     env: { ...env, NODE_EXTRA_CA_CERTS: certPath }, cwd, timeout: 10000,
   });
+  const { id, sha256, path } = JSON.parse(checked.stdout);
+  const recoveryEnv = { ...env, NODE_EXTRA_CA_CERTS: certPath, LIGHTNAS_S3_BACKUP_ENDPOINT: endpoint,
+    LIGHTNAS_S3_BACKUP_BUCKET: 'fixture-bucket', LIGHTNAS_S3_BACKUP_REGION: 'fixture-1', LIGHTNAS_S3_BACKUP_PREFIX: 'loopback/backup',
+    LIGHTNAS_S3_BACKUP_ACCESS_KEY_ID: accessKey, LIGHTNAS_S3_BACKUP_SECRET_ACCESS_KEY: fixtureKey };
+  const browse = ['scripts/browse-s3-recovery-index.mjs', exportRoot, 'index.json', sha256];
+  const beforeList = requests.length;
+  const listing = await exec(process.execPath, [...browse, 'list'], { env, cwd, timeout: 8000 });
+  assert.equal(JSON.parse(listing.stdout).count, 2);
+  assert.ok(JSON.parse(listing.stdout).recoveryPoints.some(point => point.id === id));
+  assert.equal(requests.length, beforeList);
+  const files = await exec(process.execPath, [...browse, 'files', id], { env: recoveryEnv, cwd, timeout: 8000 });
+  assert.deepEqual(JSON.parse(files.stdout).files, [{path,size: Buffer.byteLength(payload)}]);
+  assert.deepEqual(requests.slice(beforeList), ['GET']);
+  const recovered = await exec(process.execPath, ['scripts/stage-s3-recovery-file.mjs', exportRoot, 'index.json', sha256, stage, id, path, 'recovery.txt'], {
+    env: recoveryEnv, cwd, timeout: 8000,
+  });
+  assert.equal(JSON.parse(recovered.stdout).state, 'file-staged-and-verified');
+  assert.equal(await readFile(join(stage,'recovery.txt'),'utf8'), payload);
   assert.deepEqual(errors, []);
   assert.equal(objects.size, 2);
-  assert.deepEqual(requests, ['HEAD', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'GET']);
+  assert.deepEqual(requests, ['HEAD', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'GET', 'GET', 'GET', 'GET']);
+  const beforeSmoke = requests.length;
+  const smoke = await exec(process.execPath, ['scripts/qa-native-s3-provider.mjs'], {
+    env: { ...recoveryEnv, LIGHTNAS_S3_PROVIDER_SMOKE: '1' }, cwd, timeout: 8000,
+  });
+  const smokeResult = JSON.parse(smoke.stdout);
+  assert.equal(smokeResult.state, 'provider-smoke-passed');
+  assert.equal(smokeResult.recovery, 'staged-from-export');
+  assert.deepEqual(requests.slice(beforeSmoke), ['HEAD', 'PUT', 'PUT', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'GET']);
+  assert.equal(objects.size, 4);
+  assert.deepEqual(errors, []);
+
 });

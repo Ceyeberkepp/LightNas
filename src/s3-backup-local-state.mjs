@@ -31,21 +31,29 @@ export async function withPrivateBackupDirectory(root, task) {
   }
 }
 
-export async function publishNewBackupFile(dir, directory, name, bytes) {
+export function publishNewBackupFile(dir, directory, name, bytes) {
+  return publishNewBackupStream(dir, directory, name, handle => handle.writeFile(bytes));
+}
+
+// Do not publish until the producer finishes all integrity checks.
+export async function publishNewBackupStream(dir, directory, name, write, beforePublish) {
   assertBackupOutputName(name);
   const temporary = join(dir, '.' + randomUUID() + '.tmp');
   const handle = await open(temporary, 'wx', 0o600);
+  let result;
   try {
     try {
-      await handle.writeFile(bytes);
+      result = await write(handle);
       await handle.sync();
     } finally {
       await handle.close();
     }
+    if (beforePublish) beforePublish();
     // Same-directory link is atomic and cannot replace a file or symlink.
     await link(temporary, join(dir, name));
   } finally {
     await unlink(temporary);
   }
   await directory.sync();
+  return result;
 }
