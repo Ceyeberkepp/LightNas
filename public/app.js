@@ -1,3 +1,4 @@
+import { bindMobilePhotoBackup, photoBackupMarkup } from './mobile-photo-backup.js';
 import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
@@ -4145,7 +4146,7 @@ function bindViewActions() {
               <button class="secondary" type="button" data-mobile-file-view="gallery">▦ Photos</button>
             </div>
           </div>
-          ${state.overview.appliance.role === 'administrator' && state.overview.appliance.features?.phoneSync !== false ? '<div class="mobile-files-setting-group"><span class="eyebrow">PHONE LIBRARY</span><button class="secondary" type="button" data-open-phone-sync-from-settings>Phone sync</button></div>' : ''}
+          ${state.overview.appliance.role === 'administrator' && state.overview.appliance.features?.phoneSync !== false ? photoBackupMarkup : ''}
         </div>`;
       document.body.append(dialog);
       dialog.querySelector('[data-mobile-files-settings-close]')?.addEventListener('click', () => dialog.close());
@@ -4155,6 +4156,8 @@ function bindViewActions() {
         dialog.close();
         render('files');
       }));
+      const backupCard = dialog.querySelector('[data-mobile-photo-backup]');
+      if (backupCard) dialog.refreshPhotoBackup = bindMobilePhotoBackup(backupCard, window.LightNASNativePhotoBackup);
       dialog.querySelector('[data-open-phone-sync-from-settings]')?.addEventListener('click', () => {
         dialog.close();
         $('#content .phone-sync-button')?.click();
@@ -4162,6 +4165,7 @@ function bindViewActions() {
     }
     dialog.querySelectorAll('[data-mobile-file-view]').forEach(button => button.classList.toggle('active', button.dataset.mobileFileView === state.fileView));
     dialog.showModal();
+    void dialog.refreshPhotoBackup?.();
   }));
 
   $('[data-phone-sync]', $('#content'))?.addEventListener('click', async () => {
@@ -4189,13 +4193,23 @@ function bindViewActions() {
         </div>`;
       document.body.append(dialog);
       dialog.querySelectorAll('[data-phone-sync-close]').forEach(button => button.addEventListener('click', () => dialog.close()));
+      let secretViewRevision = 0;
+      dialog.addEventListener('close', () => {
+        secretViewRevision++;
+        dialog.querySelector('[data-phone-sync-secret]').classList.add('hidden');
+        dialog.querySelector('[data-phone-sync-url]').value = '';
+        dialog.querySelector('[data-phone-sync-token]').value = '';
+        dialog.querySelector('[data-create-phone-sync]').textContent = 'Create phone sync key';
+      });
       dialog.querySelector('[data-create-phone-sync]').addEventListener('click', async event => {
         const button = event.currentTarget;
         const error = dialog.querySelector('[data-phone-sync-error]');
         error.textContent = '';
         button.disabled = true;
         try {
+          const revision = secretViewRevision;
           const result = await request('/api/mobile-sync/key', { method:'POST', body:'{}' });
+          if (!dialog.open || revision !== secretViewRevision) return;
           const secret = dialog.querySelector('[data-phone-sync-secret]');
           secret.classList.remove('hidden');
           dialog.querySelector('[data-phone-sync-url]').value = location.origin + '/api/mobile-sync/upload?filename=FILE_NAME';
