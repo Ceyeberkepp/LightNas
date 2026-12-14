@@ -21,3 +21,11 @@ To exercise pairing and read-only sync through the actual Linux window, run
 `electron --ozone-platform=headless test-support/desktop-window-sync-smoke.mjs`.
 It starts a disposable HTTPS test NAS on loopback (requires OpenSSL) and
 supplies a test folder instead of opening the native picker.
+
+Build a private Linux x86-64 portable evaluation archive with
+`bash desktop/package/linux-x64.sh electron-v45.7.0-linux-x64.zip /path/to/new-preview.tar.gz`.
+The builder is offline, requires GNU coreutils/tar and unzip, and checks the
+runtime against the checksum from the linked Electron release. It does not
+add Electron to the appliance or include test keys, credentials or server
+configuration. Extract the archive and run `LightNAS-Desktop --smoke-test` to
+verify disconnected startup or `LightNAS-Desktop` to open the preview.
