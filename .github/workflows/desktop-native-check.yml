@@ -6,7 +6,7 @@ on:
       - 'desktop/**'
       - 'src/desktop-*.mjs'
       - 'test/desktop-*.test.mjs'
-      - 'test-support/desktop-native-check.mjs'
+      - 'test-support/desktop-*.mjs'
       - 'public/assets/lightnas-logo.png'
       - '.github/workflows/desktop-native-check.yml'
 
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-      - name: Launch window and verify local files
+      - name: Launch window and verify pairing and transfers
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -33,6 +33,8 @@ jobs:
             throw 'Electron archive SHA-256 mismatch.'
           }
           Expand-Archive -LiteralPath $zip -DestinationPath $runtime
+          $env:LIGHTNAS_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          if (-not (Test-Path -LiteralPath $env:LIGHTNAS_TEST_OPENSSL)) { throw 'Git for Windows OpenSSL not found.' }
           node test-support/desktop-native-check.mjs (Join-Path $runtime 'electron.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -44,7 +46,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-      - name: Launch window and verify local files
+      - name: Launch window and verify pairing and transfers
         shell: bash
         run: |
           set -euo pipefail

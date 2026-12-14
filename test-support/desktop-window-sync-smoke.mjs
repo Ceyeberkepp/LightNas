@@ -22,7 +22,8 @@ const cleanup=[];
 const uploads=process.argv.includes('--test-upload-opt-in');
 const deviceId='desktop-gui-fixture';
 void app.whenReady().then(async()=>{
-  const f=await setup({after:cb=>cleanup.push(cb)});
+  const portable=process.argv.includes('--portable-fixture');
+  const f=await setup({after:cb=>cleanup.push(cb)},{portable});
   const folder=join(f.dir,'desktop-folder');
   const storageRoot=join(f.dir,'desktop-private');
   await mkdir(folder,{mode:0o700});
