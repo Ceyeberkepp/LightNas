@@ -2,6 +2,8 @@
 
 <img src="public/assets/lightnas-logo.png" alt="LightNAS" width="480">
 
+**[Official LightNAS website](https://lightnas.live/)**
+
 ## Try the LightNAS live demo
 
 **[Open LightNAS Demo](https://demoln.cyverax.com/)** — explore the actual LightNAS interface with simulated system data in a safe, read-only environment. No installation required.

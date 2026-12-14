@@ -11,3 +11,33 @@ test('web broker forwards authenticated mutations to Unix agent and fails closed
 test('creation options require authentication and expose root-selected sources',async t=>{const {base}=await server(t,true);assert.equal((await fetch(base+'/v1/creation-options')).status,401);const r=await fetch(base+'/v1/creation-options',{headers:{Authorization:'Bearer '+token}});assert.equal(r.status,200);assert.equal((await r.json()).sources[0].id,'root-source');});
 
 test('inventory reports the actual host disk-initialization policy for pool creation',async t=>{const {base,ops}=await server(t,true);const headers={Authorization:'Bearer '+token};assert.equal((await fetch(base+'/v1/inventory')).status,401);assert.equal((await (await fetch(base+'/v1/inventory',{headers})).json()).initializationEnabled,false);ops.allowInitialization=true;assert.equal((await (await fetch(base+'/v1/inventory',{headers})).json()).initializationEnabled,true);});
+
+test('offsite recheck accepts only a saved task ID on the authenticated agent',async t=>{
+ const {base,ops}=await server(t,true);
+ const {storageAgentRoute}=await import('../src/storage-agent-client.mjs');
+ const suffix='/protection/offsite-check';
+ assert.equal(storageAgentRoute('/api/storage/agent'+suffix,'POST'),true);
+ assert.equal(storageAgentRoute('/api/storage/agent'+suffix,'GET'),false);
+ const route=base+'/v1'+suffix;
+ const calls=[];
+ ops.features={protection:{checkOffsiteRecovery:async id=>{calls.push(id);return {state:'snapshot-verified'};}}};
+ const post=(body,auth=true)=>fetch(route,{method:'POST',headers:auth?{Authorization:'Bearer '+token}:{},body:JSON.stringify(body)});
+ assert.equal((await post({id:'BackupTask'},false)).status,401);
+ assert.equal((await post({id:'BackupTask',host:'other.example'})).status,400);
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(await (await post({id:'BackupTask'})).json(),{state:'snapshot-verified'});
+ assert.deepEqual(calls,['BackupTask']);
+});
+
+test('offsite restore preview is authenticated and cannot accept a destination parent override',async t=>{
+ const {base,ops}=await server(t,true);
+ const calls=[];
+ ops.features={protection:{previewOffsiteRestore:async (id,name)=>{calls.push([id,name]);return {state:'preview-only',restoreExecuted:false};}}};
+ const route=base+'/v1/protection/offsite-restore-preview';
+ const post=(body,auth=true)=>fetch(route,{method:'POST',headers:auth?{Authorization:'Bearer '+token}:{},body:JSON.stringify(body)});
+ assert.equal((await post({id:'BackupTask',name:'new-copy'},false)).status,401);
+ assert.equal((await post({id:'BackupTask',name:'new-copy',parent:'wrong/planned'},true)).status,400);
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(await (await post({id:'BackupTask',name:'new-copy'})).json(),{state:'preview-only',restoreExecuted:false});
+ assert.deepEqual(calls,[['BackupTask','new-copy']]);
+});
