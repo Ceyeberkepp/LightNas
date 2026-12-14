@@ -56,6 +56,36 @@ wait_for_stopped() {
   return 1
 }
 
+# This is a device/tools preflight, not a mount or a permission check.
+report_guest_lds_fuse() {
+  local result
+  if ! result="$(pct exec "$ctid" -- sh -c '
+    if [ ! -c /dev/fuse ]; then
+      printf "%s\n" missing-device
+    elif [ ! -x /usr/bin/fusermount3 ]; then
+      printf "%s\n" missing-tools
+    else
+      printf "%s\n" detected
+    fi
+  ')"; then
+    result=unknown
+  fi
+  case "$result" in
+    detected)
+      echo "LDS: /dev/fuse and fusermount3 detected inside LXC $ctid. Mount permission has not been tested."
+      ;;
+    missing-device)
+      echo "WARNING: LDS mounts unavailable: /dev/fuse is missing inside LXC $ctid. Check host FUSE and the container's fuse=1 feature." >&2
+      ;;
+    missing-tools)
+      echo "WARNING: LDS mounts unavailable: fusermount3 is missing inside LXC $ctid. Repair the guest's fuse3 package." >&2
+      ;;
+    *)
+      echo "WARNING: LDS FUSE readiness could not be verified inside LXC $ctid." >&2
+      ;;
+  esac
+}
+
 # Preserve all operator-selected flags and change only the required keys.
 enable_container_features() {
   local features="$1" option
@@ -168,14 +198,6 @@ pass_device /dev/vhost-net 0666 'VirtIO network acceleration'
 echo "Starting LXC $ctid..."
 pct start "$ctid"
 wait_for_container
-if [[ "$lds_fuse" == 1 ]]; then
-  if pct exec "$ctid" -- test -c /dev/fuse; then
-    echo "Verified /dev/fuse inside LXC $ctid for LDS."
-  else
-    echo "WARNING: Proxmox did not expose /dev/fuse inside LXC $ctid; LDS mounts remain unavailable." >&2
-  fi
-fi
-
 # The existing Proxmox net0 appears inside LightNAS as eth0. LightNAS keeps its
 # management address there and uses macvlan children for inner system LXCs.
 guest_installer="$(mktemp)"
@@ -404,6 +426,8 @@ pct exec "$ctid" -- bash -lc '
   echo "--- Proxmox storage manifest ---"
   cat /etc/lightnas/proxmox-storage.json 2>/dev/null || true
 '
+
+report_guest_lds_fuse
 
 echo "--- Nested runtime self-test ---"
 pct exec "$ctid" -- python3 -c 'import json,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect("/run/lightnas/host-agent.sock"); s.sendall(b"{\"action\":\"runtime-diagnostics\"}\n"); line=s.makefile("rb").readline(); print(json.dumps(json.loads(line), indent=2))'
