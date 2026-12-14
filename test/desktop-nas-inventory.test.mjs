@@ -43,3 +43,12 @@ test('partial, wrong-scope, duplicate and traversal-shaped records cannot enter 
   assert.throws(()=>readDesktopNasInventory({...doc,files:[row,row]},identity),/duplicate/);
   assert.throws(()=>readDesktopNasInventory({...doc,files:[{...row,path:'../photo.jpg'}]},identity),/unsupported/);
 });
+
+test('verified folders include empty descendants but exclude ambiguous paths',()=>{
+  const doc={version:1,complete:true,identity,files:[],directories:['Photos','Photos/Empty','Archive','archive','Archive/Child']};
+  const result=readDesktopNasInventory(doc,identity);
+  assert.deepEqual([...result.uploadableDirectories],['Photos','Photos/Empty']);
+  assert.throws(()=>readDesktopNasInventory({...doc,directories:['Photos/Empty']},identity),/incomplete/i);
+  assert.throws(()=>readDesktopNasInventory({...doc,directories:['Photos','Photos']},identity),/directory inventory/);
+  assert.equal(readDesktopNasInventory({version:1,complete:true,identity,files:[]},identity).uploadableDirectories,undefined);
+});

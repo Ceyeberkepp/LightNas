@@ -20,6 +20,7 @@ export async function scanDesktopFolder(root, { signal, maxEntries = MAX_ENTRIES
   if (directory !== resolve(root)) throw new Error('Choose a sync folder without symlink ancestors.');
   const files = new Map();
   const sizes = new Map();
+  const directories = new Set();
   const observed = new Map();
   let entries = 0, scannedBytes = 0n;
 
@@ -37,6 +38,7 @@ export async function scanDesktopFolder(root, { signal, maxEntries = MAX_ENTRIES
       const child = join(folder, entry.name);
       const key = relative ? relative + '/' + entry.name : entry.name;
       if (entry.isDirectory()) {
+        directories.add(key);
         await walk(child, key, depth + 1);
         continue;
       }
@@ -71,5 +73,5 @@ export async function scanDesktopFolder(root, { signal, maxEntries = MAX_ENTRIES
     signal?.throwIfAborted();
     if (!unchanged(before, await stat(path))) throw changed();
   }
-  return { complete:true, files, sizes };
+  return { complete:true, files, sizes, directories };
 }
