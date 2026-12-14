@@ -1,3 +1,4 @@
+import { exportDesktopNasReviewCopy } from "../desktop/sync-review-copy.mjs";
 import { setup,pairCall } from '../test-support/desktop-nas-fixture.mjs';
 import { createDesktopAppController } from "../desktop/app-controller.mjs";
 import { setTimeout as delayForApp } from "node:timers/promises";
@@ -394,4 +395,34 @@ test('desktop app pairs, selects a folder and starts read-only sync only on requ
   assert.equal(await readFile(join(local,'approved.txt'),'utf8'),'sample');
   await assert.rejects(readFile(join(f.root,'local-only.txt')),{code:'ENOENT'});
   assert.equal((await app.stop()).sync.status,'stopped');
+});
+
+test('review copy exports verified NAS bytes without touching originals or baseline',async t=>{
+  const f=await setup(t);
+  const [localRoot,stateDirectory,stagingDirectory,reviewDirectory]=
+    ['local','state','staging','review'].map(part=>join(f.dir,part));
+  await Promise.all([localRoot,stateDirectory,stagingDirectory,reviewDirectory].map(path=>mkdir(path)));
+  const config={client:f.client,localRoot,stateDirectory,stagingDirectory};
+  const file='approved.txt',name='approved (NAS copy).txt';
+  await runDesktopPullPass(config);
+  const baseline=join(stateDirectory,'baseline.json');
+  const before=await readFile(baseline);
+  await writeFile(join(localRoot,file),'desktop edit');
+  await writeFile(join(f.root,file),'NAS edit');
+  const expectedRemote=createHash('sha256').update('NAS edit').digest('hex');
+  const request={...config,file,name,expectedRemote,reviewDirectory};
+  await assert.rejects(exportDesktopNasReviewCopy({...request,reviewDirectory:localRoot}),/separate/);
+  await assert.rejects(exportDesktopNasReviewCopy({...request,name:'../outside'}),/valid file version/);
+  assert.deepEqual(await exportDesktopNasReviewCopy({...request,expectedRemote:'0'.repeat(64)}),{status:'version-changed'});
+  await assert.rejects(readFile(join(reviewDirectory,name)),{code:'ENOENT'});
+  assert.equal((await exportDesktopNasReviewCopy(request)).status,'copied');
+  assert.equal(await readFile(join(reviewDirectory,name),'utf8'),'NAS edit');
+  await writeFile(join(reviewDirectory,name),'my review notes');
+  assert.deepEqual(await exportDesktopNasReviewCopy(request),{status:'destination-exists'});
+  assert.equal(await readFile(join(reviewDirectory,name),'utf8'),'my review notes');
+  assert.equal(await readFile(join(localRoot,file),'utf8'),'desktop edit');
+  assert.equal(await readFile(join(f.root,file),'utf8'),'NAS edit');
+  assert.deepEqual(await readFile(baseline),before);
+  f.record.revoked=true;
+  await assert.rejects(exportDesktopNasReviewCopy(request),{status:403});
 });
