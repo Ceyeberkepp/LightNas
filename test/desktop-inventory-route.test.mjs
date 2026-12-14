@@ -1,3 +1,7 @@
+import { createDesktopPairingProof } from '../desktop/pairing-proof.mjs';
+import { createDesktopGrantStore } from '../src/desktop-grant-store.mjs';
+import { createDesktopPairing } from '../src/desktop-pairing.mjs';
+import { createDesktopPairingRoute,desktopPairApprovePath,desktopPairRedeemPath } from '../src/desktop-pairing-route.mjs';
 import { createDesktopSyncWorker } from "../desktop/sync-worker.mjs";
 import { uploadMissingDesktopFile } from "../desktop/nas-create.mjs";
 import { issueDesktopCreateGrant } from "../src/desktop-create-grant.mjs";
@@ -33,10 +37,19 @@ async function setup(t, config = {}) {
   const cert=await readFile(join(dir,'cert'));
   const scope={root,identity:'fixture/share',canRead:true,canCreate:true};
   const lookupScope=async (owner,share)=>owner==='gus' && share==='share' && scope;
+  const grantDir=join(dir,'pair-grants');
+  await mkdir(grantDir,{mode:0o700});
+  const desktopStore=await createDesktopGrantStore({stateDirectory:grantDir});
+  const pair=createDesktopPairing({lookupScope,persistGrants:desktopStore.persistGrants});
+  const pairingRoute=createDesktopPairingRoute({
+    pairing:pair,approvalOrigin:'https://fixture.nas',admitRequest:async()=>config.limitPairing!==true,
+    authorizeApproval:async req=>req.headers.cookie==='session=fixture' &&
+      req.headers['x-csrf-token']==='fixture-session-proof' ? 'gus' : null,
+  });
   const {record,secret}=await issueDesktopReadGrant({approvedAccountId:'gus',approvedShareId:'share',lookupScope});
   let scopeChecks=0;
   const handler=createDesktopInventoryRoute({
-    lookupRecord:async id=>id===record.id?record:null,
+    lookupRecord:async id=>id===record.id?record:desktopStore.lookupRecord(id),
     lookupScope:async (...args)=>{
       scopeChecks++;
       if (config.revokeDuringScan && scopeChecks>1) return null;
@@ -56,7 +69,7 @@ async function setup(t, config = {}) {
     lookupScope:async (...args)=>++createChecks>1 && config.revokeDuringCreate ? null : lookupScope(...args),
   });
   const app=async (req,res)=>{if(!await handler(req,res) && !await downloadable(req,res) &&
-    !await creatable(req,res))res.writeHead(404).end();};
+    !await creatable(req,res) && !await pairingRoute(req,res))res.writeHead(404).end();};
   const server=createServer({key:await readFile(join(dir,'key')),cert},app);
   const http=createHttpServer(app);
   for (const listener of [server,http]) {
@@ -75,7 +88,7 @@ async function setup(t, config = {}) {
       req.once('error',fail);req.end(data);
     });
   }
-  return {call,record,dir,root,writeGrant,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
+  return {call,record,dir,root,writeGrant,desktopStore,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
 }
 
 test('direct HTTPS returns only the enrolled share inventory with no cache',async t=>{
@@ -340,4 +353,39 @@ test('explicitly started worker runs the real enrolled HTTPS sync pass and stops
   assert.deepEqual(reports,[{status:'checked',downloaded:true,uploaded:true,pending:0,held:0}]);
   assert.equal(await readFile(join(f.root,'toward-nas.txt'),'utf8'),'outgoing');
   assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'sample');
+});
+
+function pairCall(f,path,payload,headers={}) {
+  const data=JSON.stringify(payload);
+  return f.call({path,method:'POST',data,headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(data),...headers}});
+}
+
+test('approved HTTPS pairing releases a one-use read grant accepted by the real inventory route',async t=>{
+  const f=await setup(t);
+  const proof=createDesktopPairingProof();
+  const approval={shareId:'share',deviceId:'laptop',challenge:proof.challenge};
+  const session={Origin:'https://fixture.nas',Cookie:'session=fixture','X-CSRF-Token':'fixture-session-proof'};
+  assert.equal((await pairCall(f,desktopPairApprovePath,approval)).status,403);
+  assert.equal((await pairCall(f,desktopPairApprovePath,approval,{...session,'X-CSRF-Token':'wrong'})).status,403);
+  assert.equal((await pairCall(f,desktopPairApprovePath,{...approval,accountId:'another'},session)).status,400);
+  const permit=await pairCall(f,desktopPairApprovePath,approval,session);
+  assert.equal(permit.status,201);
+  const exchange={id:permit.body.id,verifier:proof.verifier};
+  assert.equal((await pairCall(f,desktopPairRedeemPath,exchange,session)).status,403);
+  const grant=await pairCall(f,desktopPairRedeemPath,exchange);
+  assert.equal(grant.status,200);
+  assert.equal(grant.cache,'no-store');
+  assert.equal(grant.body.createToken,undefined);
+  assert.equal((await pairCall(f,desktopPairRedeemPath,exchange)).status,401);
+  const remote=await fetchDesktopNasInventory({...f.client,token:grant.body.token});
+  assert.deepEqual([...remote.files.keys()],['approved.txt']);
+  await f.desktopStore.revokeDeviceGrants('gus','laptop');
+  await assert.rejects(fetchDesktopNasInventory({...f.client,token:grant.body.token}),{status:403});
+});
+
+test('the pairing adapter requires bounded JSON and respects the supplied rate limiter',async t=>{
+  const f=await setup(t);
+  assert.equal((await pairCall(f,desktopPairRedeemPath,{verifier:'x'.repeat(3000)})).status,413);
+  const denied=await setup(t,{limitPairing:true});
+  assert.equal((await pairCall(denied,desktopPairRedeemPath,{test:true})).status,429);
 });
