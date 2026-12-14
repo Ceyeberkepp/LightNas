@@ -85,3 +85,13 @@ jobs:
           sudo chmod 4755 "$sandbox_runtime/chrome-sandbox"
           test "$(stat -c '%u:%g:%a' "$sandbox_runtime/chrome-sandbox")" = '0:0:4755'
           node test-support/desktop-native-check.mjs "$sandbox_runtime/electron"
+          # Validate the product archive as well as the source checkout.
+          preview="$RUNNER_TEMP/lightnas-desktop-preview.tar.gz"
+          bash desktop/package/linux-x64.sh "$zip" "$preview"
+          mkdir "$RUNNER_TEMP/desktop-packaged"
+          tar -xf "$preview" -C "$RUNNER_TEMP/desktop-packaged"
+          packed="$RUNNER_TEMP/desktop-packaged/lightnas-desktop-preview-linux-x64/app"
+          cmp desktop/pairing-vault.mjs "$packed/desktop/pairing-vault.mjs"
+          mkdir -m 700 "$RUNNER_TEMP/packaged-config" "$RUNNER_TEMP/packaged-cache"
+          XDG_CONFIG_HOME="$RUNNER_TEMP/packaged-config" XDG_CACHE_HOME="$RUNNER_TEMP/packaged-cache" \
+            "$sandbox_runtime/electron" --disable-gpu --ozone-platform=headless "$packed/desktop/window/smoke.mjs"
