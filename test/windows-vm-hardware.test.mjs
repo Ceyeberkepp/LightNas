@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import { configureVmEditableHardware } from '../src/runtimes-next.mjs';
 
 test('existing VM disk can be converted from VirtIO SCSI to SATA without changing its source file', () => {
@@ -45,7 +46,16 @@ test('VM wizard detects Windows media and selects compatible hardware automatica
   assert.match(ui, /function looksLikeWindowsMedia/);
   assert.match(ui, /form\.elements\.diskBus\.value = windows \? 'sata' : 'scsi'/);
   assert.match(ui, /form\.elements\.networkModel\.value = windows \? 'e1000' : 'virtio'/);
-  assert.match(ui, /form\.elements\.firmware\.value = windows \? 'uefi' : 'bios'/);
+  assert.match(ui, /firmware\.value = preferredVmFirmware\(\{[\s\S]*?\bwindows\b/);
+  const begin = ui.indexOf('function preferredVmFirmware(');
+  const end = ui.indexOf('function looksLikeWindowsMedia(', begin);
+  assert.ok(begin >= 0 && end > begin);
+  const preferred = runInNewContext(ui.slice(begin, end) + '\npreferredVmFirmware');
+  for (const brandedAvailable of [false, true]) {
+    for (const previousChoice of [undefined, 'bios', 'uefi', 'uefi-lightnas']) {
+      assert.equal(preferred({ windows: true, brandedAvailable, previousChoice }), 'uefi');
+    }
+  }
   assert.match(ui, /name: 'diskBus'.*Windows compatible/);
 });
 

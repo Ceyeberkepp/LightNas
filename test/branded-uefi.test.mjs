@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {runInNewContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {brandedUefi,brandedBootArgument} from '../src/branded-uefi.mjs';
@@ -27,4 +28,20 @@ test('console shows only connection splash, never covers the connected guest',as
   assert.match(html,/src="\/assets\/lightnas-logo.png"/);
   assert.match(script,/addEventListener\('connect',[\s\S]*?splash.hidden=true/);
   assert.match(script,/splash.hidden=false/);
+});
+
+test('the VM wizard defaults to LightNAS firmware while preserving explicit and Windows choices',async()=>{
+  const source=await readFile(new URL('../public/dialog-controls.js',import.meta.url),'utf8');
+  const start=source.indexOf('function preferredVmFirmware(');
+  const end=source.indexOf('function looksLikeWindowsMedia(',start);
+  assert.ok(start>=0 && end>start);
+  const choose=runInNewContext(source.slice(start,end)+'\npreferredVmFirmware');
+  assert.equal(choose({windows:false,brandedAvailable:true}),'uefi-lightnas');
+  assert.equal(choose({windows:false,brandedAvailable:false}),'bios');
+  assert.equal(choose({windows:true,brandedAvailable:true,previousChoice:'uefi-lightnas'}),'uefi');
+  assert.equal(choose({windows:false,brandedAvailable:true,previousChoice:'bios'}),'bios');
+  assert.equal(choose({windows:false,brandedAvailable:true,previousChoice:'uefi'}),'uefi');
+  assert.equal(choose({windows:false,brandedAvailable:false,previousChoice:'uefi-lightnas'}),'bios');
+  assert.match(source,/firmware\.value = preferredVmFirmware\(/);
+  assert.match(source,/previousChoice:genericFirmwareChoice/);
 });
