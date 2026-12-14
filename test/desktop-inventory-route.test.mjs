@@ -1,98 +1,27 @@
+import { setup,pairCall } from '../test-support/desktop-nas-fixture.mjs';
 import { createDesktopAppController } from "../desktop/app-controller.mjs";
 import { setTimeout as delayForApp } from "node:timers/promises";
 import { redeemDesktopPairing } from '../desktop/pairing-client.mjs';
 import { createDesktopPairingProof } from '../desktop/pairing-proof.mjs';
-import { createDesktopGrantStore } from '../src/desktop-grant-store.mjs';
-import { createDesktopPairing } from '../src/desktop-pairing.mjs';
-import { createDesktopPairingRoute,desktopPairApprovePath,desktopPairRedeemPath } from '../src/desktop-pairing-route.mjs';
+import { desktopPairApprovePath,desktopPairRedeemPath } from '../src/desktop-pairing-route.mjs';
 import { createDesktopSyncWorker } from "../desktop/sync-worker.mjs";
 import { uploadMissingDesktopFile } from "../desktop/nas-create.mjs";
-import { issueDesktopCreateGrant } from "../src/desktop-create-grant.mjs";
-import { createDesktopCreateRoute, desktopCreatePath } from "../src/desktop-create-route.mjs";
+import { desktopCreatePath } from "../src/desktop-create-route.mjs";
 import { runDesktopPullPass, runDesktopSyncPass } from "../desktop/sync-pull-pass.mjs";
 import { scanDesktopFolder } from "../desktop/sync-scan.mjs";
 import { downloadMissingDesktopFile } from "../desktop/sync-download-create.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { createServer } from 'node:https';
 import { createServer as createHttpServer } from 'node:http';
-import { request } from 'node:https';
 import { mkdir, mkdtemp, realpath, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { withVerifiedNasDownload } from '../desktop/nas-download.mjs';
-import { createDesktopDownloadRoute, desktopDownloadPath } from '../src/desktop-download-route.mjs';
+import { desktopDownloadPath } from '../src/desktop-download-route.mjs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { createDesktopInventoryRoute, desktopInventoryPath } from '../src/desktop-inventory-route.mjs';
+import { desktopInventoryPath } from '../src/desktop-inventory-route.mjs';
 import { fetchDesktopNasInventory } from '../desktop/nas-inventory.mjs';
 import { planDesktopSync } from '../desktop/sync-plan.mjs';
-import { issueDesktopReadGrant } from '../src/desktop-read-grant.mjs';
 
-async function setup(t, config = {}) {
-  const dir=await realpath(await mkdtemp(join(tmpdir(),'ln-desktop-route-')));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
-  const root=join(dir,'share');
-  await mkdir(root); await writeFile(join(root,'approved.txt'),'sample');
-  await writeFile(join(dir,'outside.txt'),'must not be listed');
-  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1',
-    '-addext','subjectAltName=IP:127.0.0.1','-keyout',join(dir,'key'),'-out',join(dir,'cert')],{stdio:'ignore'});
-  const cert=await readFile(join(dir,'cert'));
-  const scope={root,identity:'fixture/share',canRead:true,canCreate:true};
-  const lookupScope=async (owner,share)=>owner==='gus' && share==='share' && scope;
-  const grantDir=join(dir,'pair-grants');
-  await mkdir(grantDir,{mode:0o700});
-  const desktopStore=await createDesktopGrantStore({stateDirectory:grantDir});
-  const pair=createDesktopPairing({lookupScope,persistGrants:desktopStore.persistGrants});
-  const pairingRoute=createDesktopPairingRoute({
-    pairing:pair,approvalOrigin:'https://fixture.nas',admitRequest:async()=>config.limitPairing!==true,
-    authorizeApproval:async req=>req.headers.cookie==='session=fixture' &&
-      req.headers['x-csrf-token']==='fixture-session-proof' ? 'gus' : null,
-  });
-  const {record,secret}=await issueDesktopReadGrant({approvedAccountId:'gus',approvedShareId:'share',lookupScope});
-  let scopeChecks=0;
-  const handler=createDesktopInventoryRoute({
-    lookupRecord:async id=>id===record.id?record:desktopStore.lookupRecord(id),
-    lookupScope:async (...args)=>{
-      scopeChecks++;
-      if (config.revokeDuringScan && scopeChecks>1) return null;
-      return lookupScope(...args);
-    }, maxBytes:config.maxBytes,
-  });
-  const downloadable=createDesktopDownloadRoute({
-    lookupRecord:async id=>id===record.id?record:desktopStore.lookupRecord(id),lookupScope,
-  });
-  const privateDir=join(dir,'create-stage');
-  await mkdir(privateDir,{mode:0o700});
-  const writeGrant=await issueDesktopCreateGrant({approvedAccountId:'gus',approvedShareId:'share',
-    approvedDeviceId:'fixture',lookupScope});
-  let createChecks=0;
-  const creatable=createDesktopCreateRoute({
-    stagingDirectory:privateDir,maxBytes:20,lookupRecord:async id=>id===writeGrant.record.id?writeGrant.record:desktopStore.lookupRecord(id),
-    lookupScope:async (...args)=>++createChecks>1 && config.revokeDuringCreate ? null : lookupScope(...args),
-  });
-  const app=async (req,res)=>{if(!await handler(req,res) && !await downloadable(req,res) &&
-    !await creatable(req,res) && !await pairingRoute(req,res))res.writeHead(404).end();};
-  const server=createServer({key:await readFile(join(dir,'key')),cert},app);
-  const http=createHttpServer(app);
-  for (const listener of [server,http]) {
-    await new Promise((done,fail)=>{listener.once('error',fail);listener.listen(0,'127.0.0.1',done);});
-    t.after(()=>new Promise(done=>listener.close(done)));
-  }
-  function call({path=desktopInventoryPath, method='GET', bearer=secret, data, headers={}}={}) {
-    return new Promise((done,fail)=>{
-      const req=request({hostname:'127.0.0.1',port:server.address().port,path,method,ca:cert,
-        headers:{...headers,Authorization:'Bearer '+bearer}}, async res=>{
-        try {
-          let data=''; for await (const chunk of res)data+=chunk;
-          done({status:res.statusCode,cache:res.headers['cache-control'],body:data?JSON.parse(data):null});
-        } catch(error){fail(error);}
-      });
-      req.once('error',fail);req.end(data);
-    });
-  }
-  return {call,record,dir,root,writeGrant,desktopStore,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
-}
 
 test('direct HTTPS returns only the enrolled share inventory with no cache',async t=>{
   const f=await setup(t);
@@ -358,10 +287,6 @@ test('explicitly started worker runs the real enrolled HTTPS sync pass and stops
   assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'sample');
 });
 
-function pairCall(f,path,payload,headers={}) {
-  const data=JSON.stringify(payload);
-  return f.call({path,method:'POST',data,headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(data),...headers}});
-}
 
 test('approved HTTPS pairing releases a one-use read grant accepted by the real inventory route',async t=>{
   const f=await setup(t);
