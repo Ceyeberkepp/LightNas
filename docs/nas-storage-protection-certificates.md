@@ -45,3 +45,36 @@ App logos come from trusted catalog image hosts or the [selfh.st icon collection
 ## Verification limits
 
 Tests execute approved-job, scheduler, rendering and validation paths, use real OpenSSL for certificate/CSR generation, and mock ZFS, SSH, rclone, DNS/provider and privileged filesystem operations. No live pool mutation, cloud transfer, remote receive, DNS challenge, full installer execution or visual browser regression has been verified in this environment. The Chromium download failed, so DOM/rendering checks do not substitute for visual desktop/mobile checks on an appliance.
+
+A verified ZFS replication run records its source and remote snapshot names,
+matching snapshot GUID and verification time in the Backups job details.
+This proof is historical. It is hidden if the replication destination or
+pinned SSH identity changes, and reading it does not contact the other
+appliance, restore data, or prove that the snapshot remains available.
+
+For a new replication run that saved pinned host-trust evidence, an
+administrator can explicitly use **Recheck offsite snapshot** in the job
+details. It queries only the recorded snapshot GUID over the existing SSH
+profile. A missing or replaced snapshot, rotated profile, or unreachable
+host does not get a verified result. The check sends no snapshot data and
+does not run a restore.
+
+An administrator can preview offsite recovery only when the storage agent
+has a dedicated local ZFS recovery parent configured with
+`LIGHTNAS_OFFSITE_RESTORE_ROOT`. The preview accepts a new direct child
+name, checks that it does not exist, revalidates the saved remote snapshot
+and then checks that the local parent GUID and destination are unchanged.
+It does not receive, create, mount or restore any dataset.
+
+The isolated restore rehearsal uses disposable subprocesses, not ZFS or a
+remote appliance. It binds the offsite snapshot and profile plus the new
+local destination and parent GUID, and requires those details to remain
+unchanged after confirmation. A failed or partial transfer, incorrect
+received snapshot, or mounted destination cannot pass this rehearsal.
+There is still no live restore execution endpoint.
+
+An offsite restore preview is only a point-in-time observation. After the
+final local inventory read, LightNAS compares the current replication task,
+profile identity (including credential fingerprint), and verified receipt
+with the checked recovery point. A change invalidates the preview; it does
+not perform a receive or reserve the destination.
