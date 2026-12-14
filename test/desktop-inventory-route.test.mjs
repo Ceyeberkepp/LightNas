@@ -267,7 +267,7 @@ test('one explicitly enabled pass moves new files both ways and persists only co
   assert.equal(second.transfers.upload.path,'Z-local.txt');
   assert.equal(await readFile(join(f.root,'Z-local.txt'),'utf8'),'from desktop');
   assert.equal(await readFile(join(localRoot,'incoming.txt'),'utf8'),'from NAS');
-  assert.deepEqual(second.remaining.map(row=>[row.path,row.held]),[['A-nested/held.txt','subfolder-upload-not-supported']]);
+  assert.deepEqual(second.remaining.map(row=>[row.path,row.held]),[['A-nested/held.txt','destination-folder-not-verified']]);
   const record=JSON.parse(await readFile(join(stateDirectory,'baseline.json'),'utf8'));
   assert.deepEqual(record.files.map(([name])=>name).sort(),['Z-local.txt','approved.txt','incoming.txt']);
   const noReplay=await runDesktopSyncPass(enabled);
@@ -302,4 +302,22 @@ test('desktop uploads into existing NAS subfolders and never creates a missing o
   await symlink(outside,join(f.root,'linked-folder'),'dir');
   assert.equal((await upload(f,{name:'linked-folder/notes.txt'})).status,404);
   await assert.rejects(readFile(join(outside,'notes.txt')),{code:'ENOENT'});
+});
+
+test('the two-way pass uploads into a verified empty subfolder without being blocked by a missing one',async t=>{
+  const f=await setup(t);
+  const localRoot=join(f.dir,'visible'),stateDirectory=join(f.dir,'private-state');
+  await mkdir(stateDirectory);
+  await mkdir(join(localRoot,'A-missing'),{recursive:true});
+  await mkdir(join(localRoot,'Z-existing','Empty'),{recursive:true});
+  await mkdir(join(f.root,'Z-existing','Empty'),{recursive:true});
+  await writeFile(join(localRoot,'A-missing','held.txt'),'leave local');
+  await writeFile(join(localRoot,'Z-existing','Empty','send.txt'),'send this');
+  const config={client:{...f.client,createToken:f.writeGrant.secret},localRoot,stateDirectory,
+    stagingDirectory:f.dir,uploadEnabled:true};
+  const result=await runDesktopSyncPass(config);
+  assert.equal(result.transfers.upload.path,'Z-existing/Empty/send.txt');
+  assert.deepEqual(result.remaining.map(row=>[row.path,row.held]),[['A-missing/held.txt','destination-folder-not-verified']]);
+  assert.equal(await readFile(join(f.root,'Z-existing','Empty','send.txt'),'utf8'),'send this');
+  await assert.rejects(readFile(join(f.root,'A-missing','held.txt')),{code:'ENOENT'});
 });

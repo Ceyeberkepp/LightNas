@@ -5,10 +5,15 @@ import { planDesktopSync,portableParts } from './sync-plan.mjs';
 import { scanDesktopFolder } from './sync-scan.mjs';
 import { createDesktopSyncState } from './sync-state.mjs';
 
-function holdUpload(row,local,uploadEnabled) {
+function holdUpload(row,local,remote,uploadEnabled) {
   if (row.action!=='upload') return null;
   if (row.remote!==null) return 'replacement-not-supported';
-  if (portableParts(row.path)?.length!==1) return 'subfolder-upload-not-supported';
+  const parts=portableParts(row.path);
+  if (!parts || parts.length>64) return 'subfolder-upload-not-supported';
+  if (parts.length>1 && !remote.uploadableDirectories?.has(parts.slice(0,-1).join('/'))) {
+    return 'destination-folder-not-verified';
+  }
+  if (remote.directoryNames?.has(row.path.normalize('NFC').toUpperCase())) return 'destination-name-conflict';
   if (local.sizes.get(row.path)>desktopUploadMaxBytes) return 'upload-too-large';
   if (!uploadEnabled) return 'upload-not-enabled';
   return null;
@@ -32,7 +37,7 @@ export async function runDesktopSyncPass({
   let [local,remote]=await readBoth();
   const plan=planDesktopSync({baseline:start.snapshot,local,remote});
   const down=plan.find(row=>row.action==='download' && row.local===null);
-  const up=plan.find(row=>row.action==='upload' && !holdUpload(row,local,uploadEnabled));
+  const up=plan.find(row=>row.action==='upload' && !holdUpload(row,local,remote,uploadEnabled));
   const transfers={download:null,upload:null};
   if (down) {
     const result=await downloadMissingDesktopFile({
@@ -45,6 +50,7 @@ export async function runDesktopSyncPass({
       client,localRoot,stagingDirectory,row:up,size:local.sizes.get(up.path),signal,
     }).catch(error=>{
       if (error.status===409) return {status:'destination-conflict'};
+      if (error.status===404) return {status:'destination-folder-not-verified'};
       throw error;
     });
     transfers.upload={path:up.path,...result};
@@ -56,7 +62,7 @@ export async function runDesktopSyncPass({
   signal?.throwIfAborted();
   const {revision,snapshot}=await state.commitVerified({expectedRevision:start.revision,local,remote});
   const remaining=planDesktopSync({baseline:snapshot,local,remote}).filter(row=>row.action!=='in-sync').map(row=>{
-    const held=holdUpload(row,local,uploadEnabled);
+    const held=holdUpload(row,local,remote,uploadEnabled);
     return held ? {...row,held} : row;
   });
   return {revision,transfers,remaining};
