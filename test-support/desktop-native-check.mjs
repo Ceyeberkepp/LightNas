@@ -26,7 +26,7 @@ const startup=run([...flags,
 if (!startup.includes('LightNAS Desktop window smoke passed')) throw new Error('No verified desktop-window startup.');
 
 run(['--test','test/desktop-sync-plan.test.mjs','test/desktop-sync-state.test.mjs',
-  'test/desktop-sync-create.test.mjs','test/desktop-window.test.mjs'],{
+  'test/desktop-sync-create.test.mjs','test/desktop-window.test.mjs','test/desktop-two-device.test.mjs'],{
   env:{...env,ELECTRON_RUN_AS_NODE:'1'},
 });
 
