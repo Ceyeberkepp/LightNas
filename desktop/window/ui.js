@@ -21,6 +21,13 @@ function render(state) {
   if (byId('status').textContent!==label) byId('status').textContent=label;
   byId('uploads').disabled=byId('begin').disabled=!configured || state.paired || blocked;
   byId('approval').disabled=byId('approve').disabled=!configured || !challenge || state.paired || blocked;
+  const protection=Object.hasOwn(state,'remembered');
+  const note=state.pairingWarning??(state.remembered?'Pairing saved on this computer.':null);
+  byId('protectedPairing').hidden=!protection;
+  byId('pairingState').hidden=!note;
+  if (byId('pairingState').textContent!==(note??'')) byId('pairingState').textContent=note??'';
+  byId('remember').disabled=!protection || !state.paired || state.remembered || running || blocked || !!state.pairingWarning;
+  byId('forget').disabled=!protection || !(state.remembered || state.paired || state.pairingWarning) || running || blocked;
   byId('folder').disabled=!state.paired || running || blocked;
   byId('openFolder').disabled=!state.paired || !state.folderSelected || blocked;
   byId('start').disabled=!state.paired || !state.folderSelected || running || blocked;
@@ -76,7 +83,16 @@ on('approve',async()=>{
   byId('request').textContent='';
   byId('request').hidden=true;
 });
-for (const action of ['folder','openFolder','start','stop']) on(action,()=>result(bridge[action]()));
+on('forget',async()=>{
+  const value=await result(bridge.forget());
+  if (!value || value.paired) return;
+  challenge=false;
+  byId('request').textContent='';
+  byId('request').hidden=true;
+  byId('approval').value='';
+  byId('uploads').checked=false;
+});
+for (const action of ['remember','folder','openFolder','start','stop']) on(action,()=>result(bridge[action]()));
 on('review',async()=>{
   const value=await result(bridge.review(byId('reviewFile').value));
   const messages={copied:'NAS copy saved. Both originals are unchanged.',

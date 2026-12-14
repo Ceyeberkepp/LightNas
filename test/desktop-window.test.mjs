@@ -3,12 +3,12 @@ import test from 'node:test';
 import { registerDesktopBridge } from '../desktop/window/bridge.mjs';
 
 const page='file:///app/desktop/window/index.html';
-function harness(controller,confirmUploads) {
+function harness(controller,confirmUploads,pairing) {
   const frame={url:page}, sender={mainFrame:frame};
   const event={sender,senderFrame:frame};
   let call;
   registerDesktopBridge({handle:(name,callback)=>{assert.equal(name,'lightnas:desktop');call=callback;}},
-    {webContents:sender},page,controller,confirmUploads);
+    {webContents:sender},page,controller,confirmUploads,pairing);
   return {event,call,frame};
 }
 
@@ -62,4 +62,27 @@ test('uploads require main-process confirmation and duplicate pairing waits for 
   resolvePrompt(true);
   assert.deepEqual(await accepted,{value:{allowUploads:true}});
   assert.deepEqual(active,[true]);
+});
+
+test('the local view can ask to remember or forget, but cannot supply credentials or confirm its own dialogs',async()=>{
+  const changes=[];
+  let remember=false,forget=false,warning='Saved pairing could not be opened.';
+  const {call,event}=harness({
+    status:()=>({paired:true,remembered:false}),
+    rememberPairing:async confirm=>{if (await confirm()) changes.push('save'); return {paired:true};},
+    forgetPairing:async confirm=>{if (await confirm()) changes.push('forget'); return {paired:false};},
+  },undefined,{confirmRemember:async()=>remember,confirmForget:async()=>forget,
+    pairingWarning:()=>warning,onForgot:()=>{warning=undefined;}});
+  assert.equal((await call(event,'status')).value.pairingWarning,warning);
+  assert.deepEqual(await call(event,'remember','credential'),{error:'Action unavailable.'});
+  assert.deepEqual(await call(event,'forget',true),{error:'Action unavailable.'});
+  await call(event,'remember');
+  await call(event,'forget');
+  assert.deepEqual(changes,[]);
+  assert.ok(warning);
+  remember=forget=true;
+  await call(event,'remember');
+  await call(event,'forget');
+  assert.deepEqual(changes,['save','forget']);
+  assert.equal((await call(event,'status')).value.pairingWarning,undefined);
 });

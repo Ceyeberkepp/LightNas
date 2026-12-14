@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('lightnasDesktop',Object.freeze({
   status:()=>call('status'),
   begin:allowUploads=>call('begin',allowUploads===true),
   approve:id=>call('approve',id),
+  remember:()=>call('remember'),
+  forget:()=>call('forget'),
   folder:()=>call('folder'),
   openFolder:()=>call('openFolder'),
   review:id=>call('review',id),
