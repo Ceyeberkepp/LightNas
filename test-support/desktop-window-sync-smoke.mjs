@@ -96,6 +96,7 @@ void app.whenReady().then(async()=>{
   await click('openFolder');
   await until(()=>read("document.getElementById('notice').textContent"));
   assert.equal(opened.length,1);
+  if (!portable) console.log('Transfer backend: Linux NAS routes and on-disk grants.');
   console.log('Open folder passed: selected directory only, missing folder rejected.');
   console.log('LightNAS Desktop window:',uploads?'opt-in new-file upload and download':'default download only','passed including revocation.');
 }).then(()=>finish(0),error=>{console.error(error);return finish(1);});

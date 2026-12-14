@@ -57,3 +57,23 @@ jobs:
           printf '%s  %s\n' '6ccded869a1211225ae94258a0988429fe02aedbdafd979e09fb91c9445a01b3' "$zip" | shasum -a 256 -c -
           ditto -x -k "$zip" "$runtime"
           node test-support/desktop-native-check.mjs "$runtime/Electron.app/Contents/MacOS/Electron"
+
+  linux-x64:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Verify desktop transfers through Linux NAS handlers and on-disk grants
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/desktop-electron.zip"
+          runtime="$RUNNER_TEMP/desktop-electron"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-linux-x64.zip -o "$zip"
+          printf '%s  %s\n' '12d485d751fd7b301898d7186704f8826e639d9d246be12edc7f3bb0090e768d' "$zip" | sha256sum -c -
+          unzip -q "$zip" -d "$runtime"
+          node test-support/desktop-native-check.mjs "$runtime/electron"

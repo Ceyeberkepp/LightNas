@@ -30,7 +30,12 @@ run(['--test','test/desktop-sync-plan.test.mjs','test/desktop-sync-state.test.mj
   env:{...env,ELECTRON_RUN_AS_NODE:'1'},
 });
 
-const transfer=run([...flags,'test-support/desktop-window-sync-smoke.mjs','--portable-fixture','--test-upload-opt-in']);
+// The appliance's Linux file handlers verify open descriptors through procfs.
+const transfer=run([...flags,'test-support/desktop-window-sync-smoke.mjs',
+  ...(process.platform==='linux'?[]:['--portable-fixture']),'--test-upload-opt-in']);
+if (process.platform==='linux' && !transfer.includes('Transfer backend: Linux NAS routes and on-disk grants.')) {
+  throw new Error('No verification against the Linux NAS file handlers.');
+}
 if (!transfer.includes('opt-in new-file upload and download passed including revocation')) {
   throw new Error('No verified desktop pairing, transfers or revocation.');
 }
