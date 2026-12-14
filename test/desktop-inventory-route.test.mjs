@@ -282,7 +282,7 @@ test('explicitly started worker runs the real enrolled HTTPS sync pass and stops
   });
   await assert.rejects(readFile(join(f.root,'toward-nas.txt')),{code:'ENOENT'});
   assert.deepEqual(await worker.start(),{status:'stopped'});
-  assert.deepEqual(reports,[{status:'checked',downloaded:true,uploaded:true,pending:0,held:0}]);
+  assert.deepEqual(reports,[{status:'checked',downloaded:true,uploaded:true,pending:0,conflicts:0,existingEdits:0,held:0}]);
   assert.equal(await readFile(join(f.root,'toward-nas.txt'),'utf8'),'outgoing');
   assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'sample');
 });
@@ -337,7 +337,7 @@ test('desktop exchanges approved proof for credentials and its worker syncs both
   const worker=createDesktopSyncWorker({
     config:{client,localRoot,stateDirectory,stagingDirectory:f.dir,uploadEnabled:true},
     onUpdate:event=>{
-      assert.deepEqual(event,{status:'checked',downloaded:true,uploaded:true,pending:0,held:0});
+      assert.deepEqual(event,{status:'checked',downloaded:true,uploaded:true,pending:0,conflicts:0,existingEdits:0,held:0});
       worker.stop();
     },
   });

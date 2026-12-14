@@ -43,6 +43,9 @@ export function createDesktopSyncWorker({
           (row.action==='download' && row.local===null || row.action==='upload'));
         delay=(downloaded || uploaded) && ready ? resumedMs : idleMs;
         event={status:'checked',downloaded,uploaded,pending:result.remaining.length,
+          conflicts:result.remaining.filter(row=>row.action==='preserve-conflict').length,
+          existingEdits:result.remaining.filter(row=>row.held==='replacement-not-supported' ||
+            row.action==='download' && row.local!==null).length,
           held:result.remaining.filter(row=>row.held || row.action.startsWith('review-') ||
             row.action==='preserve-conflict' || row.action==='download' && row.local!==null).length};
       }

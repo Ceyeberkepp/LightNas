@@ -14,7 +14,7 @@ test('one worker runs one pass at a time, makes progress, and stops',async()=>{
       inFlight--;
       return ++calls===1
         ? {transfers:{download:{status:'copied'},upload:null},remaining:[{action:'download',local:null}]}
-        : {transfers:{download:null,upload:null},remaining:[{action:'preserve-conflict'}]};
+        : {transfers:{download:null,upload:null},remaining:[{action:'preserve-conflict'},{action:'download',local:'hash'},{action:'upload',held:'replacement-not-supported'}]};
     },
     onUpdate:event=>{updates.push(event);if (updates.length===2) worker.stop();},
     sleep:async ms=>delays.push(ms),
@@ -24,8 +24,8 @@ test('one worker runs one pass at a time, makes progress, and stops',async()=>{
   assert.deepEqual(await first,{status:'stopped'});
   assert.equal(calls,2);
   assert.deepEqual(delays,[20]);
-  assert.deepEqual(updates,[{status:'checked',downloaded:true,uploaded:false,pending:1,held:0},
-    {status:'checked',downloaded:false,uploaded:false,pending:1,held:1}]);
+  assert.deepEqual(updates,[{status:'checked',downloaded:true,uploaded:false,pending:1,conflicts:0,existingEdits:0,held:0},
+    {status:'checked',downloaded:false,uploaded:false,pending:3,conflicts:1,existingEdits:2,held:3}]);
 });
 
 test('temporary failures back off without exposing credentials and revoked access pauses',async()=>{
