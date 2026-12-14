@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>LightNAS Desktop</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header><img src="../../public/assets/lightnas-logo.png" alt="LightNAS"><span>Desktop preview</span></header>
+    <h1>Your LightNAS folder</h1>
+    <p>Pair this computer, choose a local folder, then start syncing. This preview only downloads new files and never overwrites a local file.</p>
+    <p id="status" role="status">Checking desktop setup…</p>
+    <section aria-label="Pair this computer">
+      <h2>1. Pair this computer</h2>
+      <button id="begin" disabled>Generate pairing request</button>
+      <pre id="request" hidden></pre>
+      <label for="approval">NAS approval ID</label>
+      <div class="row"><input id="approval" maxlength="36" autocomplete="off" spellcheck="false" disabled>
+      <button id="approve" disabled>Pair</button></div>
+    </section>
+    <section aria-label="Choose a folder and start sync">
+      <h2>2. Set up sync</h2>
+      <div class="row"><button id="folder" disabled>Choose folder…</button>
+      <button id="start" disabled>Start sync</button><button id="stop" disabled>Stop</button></div>
+    </section>
+    <p id="notice" role="alert"></p>
+  </main>
+  <script src="./ui.js" defer></script>
+</body>
+</html>
