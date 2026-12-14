@@ -32,7 +32,7 @@ test('real TLS fetches only the planned path and releases verified bytes for con
   let staged;
   const bytes=await withVerifiedNasDownload(options,async ({path})=>{staged=path;return readFile(path);});
   assert.deepEqual(bytes,content);
-  assert.deepEqual(requests,[{url:'/api/files/download?path=Photos%2Fa%2Bb.jpg',auth:'Bearer fixture-read-token'}]);
+  assert.deepEqual(requests,[{url:'/api/desktop-sync/download?path=Photos%2Fa%2Bb.jpg',auth:'Bearer fixture-read-token'}]);
   await assert.rejects(readFile(staged),{code:'ENOENT'});
 });
 test('rejects bad hashes, wrong size, unauthorized access and redirects before use',async t=>{
