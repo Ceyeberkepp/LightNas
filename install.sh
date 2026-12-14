@@ -82,7 +82,7 @@ else
   git clone --depth 1 "${REPOSITORY_URL}" "${INSTALL_DIRECTORY}"
 fi
 
-python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${LIGHTNAS_ARCH}"
+python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${LIGHTNAS_ARCH}" --report-native-vm
 echo "      Checking system requirements..."
 install_missing_packages \
   ca-certificates curl git gnupg python3 ffmpeg imagemagick qrencode acl novnc iproute2 nftables ufw samba openssh-server \
@@ -103,7 +103,9 @@ fi
 
 # Keep any unrelated NAS update usable if the optional native package is
 # unavailable. Never install an unverified executable or overwrite an old one.
+lds_client_install=ok
 if ! bash "${INSTALL_DIRECTORY}/scripts/install-lds-mount-client.sh" "$LIGHTNAS_ARCH"; then
+  lds_client_install=failed
   echo '      LDS: Native client could not be installed; existing client, if present, was preserved.' >&2
 fi
 
@@ -274,7 +276,7 @@ LIGHTNAS_PLATFORM_VALIDATED=$([[ "${LIGHTNAS_ARCH}" == "amd64" ]] && echo 1 || e
 EOF
 chown root:lightnas /etc/lightnas/platform.env
 chmod 0640 /etc/lightnas/platform.env
-python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${LIGHTNAS_ARCH}" >/etc/lightnas/platform.json
+python3 "${INSTALL_DIRECTORY}/scripts/platform-preflight.py" --architecture "${LIGHTNAS_ARCH}" --report-native-vm >/etc/lightnas/platform.json
 chown root:lightnas /etc/lightnas/platform.json
 chmod 0640 /etc/lightnas/platform.json
 
@@ -689,7 +691,9 @@ if ! bash "${INSTALL_DIRECTORY}/scripts/prepare-lds-mountpoint.sh"; then
 fi
 # Isolate FUSE from the web service's NoNewPrivileges sandbox. Only the
 # fixed local host-agent action can start this unit; it is not auto-enabled.
+lds_unit_install=ok
 if ! bash "${INSTALL_DIRECTORY}/scripts/setup-lds-managed-mount.sh" --install-unit; then
+  lds_unit_install=failed
   echo '      LDS: Managed mount unit not installed; check the diagnostic above.' >&2
 fi
 
@@ -762,6 +766,30 @@ PY_K8S_REQUEST
   *) echo 'LIGHTNAS_KUBERNETES_MODE must be off, server or agent.' >&2; exit 1 ;;
 esac
 
+# Check prerequisites, not mount permission or namespace/data health.
+report_lds_install_readiness() {
+  local unit_state
+  if [[ "$LIGHTNAS_ARCH" != amd64 ]]; then
+    echo "LDS native mounting is not packaged for $LIGHTNAS_ARCH. This does not prevent using LightNAS."
+  elif [[ ! -c /dev/fuse ]]; then
+    if command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; then
+      echo 'LDS native mounting unavailable: the container host has not exposed /dev/fuse.'
+    else
+      echo 'LDS native mounting unavailable: the running Linux kernel did not provide /dev/fuse.'
+    fi
+  elif [[ ! -x /usr/bin/fusermount3 ]]; then
+    echo 'LDS native mounting unavailable: fusermount3 is missing. Verify the fuse3 package.'
+  elif [[ "$lds_client_install" != ok || ! -x /usr/local/bin/lds-mount ]]; then
+    echo 'LDS native mount client was not verified by this install. Check the client installation messages above.'
+  elif [[ "$lds_unit_install" != ok ]] ||
+      ! unit_state="$(systemctl show lightnas-lds-live.service -p LoadState --value 2>/dev/null)" ||
+      [[ "$unit_state" != loaded ]]; then
+    echo 'LDS managed mount service was not verified by this install. Check the service setup messages above.'
+  else
+    echo 'LDS mount prerequisites detected. No namespace was initialized and mount permission was not tested.'
+  fi
+}
+
 echo "[6/6] Verifying LightNAS..."
 for attempt in {1..15}; do
   # Never pass -k/--insecure: the installation must prove its own certificate
@@ -774,6 +802,7 @@ for attempt in {1..15}; do
     echo
     echo "LightNAS installation completed. Runtime results:"
     cat "${DATA_DIRECTORY}/runtime-status.txt"
+    report_lds_install_readiness
     echo "Open: https://${address:-SERVER-IP}:${LIGHTNAS_WEB_PORT}"
     echo "Import the local certificate into your trusted store to avoid browser warnings."
     exit 0
