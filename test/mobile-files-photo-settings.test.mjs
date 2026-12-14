@@ -22,7 +22,8 @@ test('mobile photo mode hides Files chrome but preserves Settings and gallery', 
 
 test('phone sync remains available through mobile Files settings', async () => {
   const app = await read('public/app.js');
-  assert.match(app, /data-open-phone-sync-from-settings/);
+  assert.match(await read('public/mobile-photo-backup.js'), /data-open-phone-sync-from-settings/);
+  assert.match(app, /bindMobilePhotoBackup\(backupCard, window\.LightNASNativePhotoBackup\)/);
   assert.match(app, /#content \.phone-sync-button/);
 });
 
