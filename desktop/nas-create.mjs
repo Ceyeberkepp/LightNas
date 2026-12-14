@@ -7,7 +7,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { portableParts } from './sync-plan.mjs';
 
-const maxUpload=64*1024*1024;
+export const desktopUploadMaxBytes=64*1024*1024;
 const maxReceipt=4096;
 const within=(a,b)=>{
   const rel=relative(a,b);
@@ -62,7 +62,7 @@ export async function uploadMissingDesktopFile({ client,localRoot,stagingDirecto
   if (row.remote!==null) return {status:'replacement-not-supported'};
   const parts=portableParts(row.path), sha256=row.local;
   if (parts?.length!==1 || typeof sha256!=='string' || !/^[a-f0-9]{64}$/.test(sha256) ||
-      !Number.isSafeInteger(size) || size<0 || size>maxUpload) throw new Error('Use a verified file at the sync folder root within the size limit.');
+      !Number.isSafeInteger(size) || size<0 || size>desktopUploadMaxBytes) throw new Error('Use a verified file at the sync folder root within the size limit.');
   const {origin,createToken,ca}=client;
   const url=new URL(origin);
   if (url.protocol!=='https:' || url.username || url.password || url.search || url.hash || url.pathname!=='/' ||

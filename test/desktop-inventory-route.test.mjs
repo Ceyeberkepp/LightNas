@@ -1,7 +1,7 @@
 import { uploadMissingDesktopFile } from "../desktop/nas-create.mjs";
 import { issueDesktopCreateGrant } from "../src/desktop-create-grant.mjs";
 import { createDesktopCreateRoute, desktopCreatePath } from "../src/desktop-create-route.mjs";
-import { runDesktopPullPass } from "../desktop/sync-pull-pass.mjs";
+import { runDesktopPullPass, runDesktopSyncPass } from "../desktop/sync-pull-pass.mjs";
 import { scanDesktopFolder } from "../desktop/sync-scan.mjs";
 import { downloadMissingDesktopFile } from "../desktop/sync-download-create.mjs";
 import test from 'node:test';
@@ -244,4 +244,36 @@ test('desktop planner sends a verified local file to the test NAS and reconciles
   const latest=await fetchDesktopNasInventory(f.client);
   assert.equal(planDesktopSync({baseline,local,remote:latest}).find(item=>item.path===row.path).action,'in-sync');
   await assert.rejects(uploadMissingDesktopFile(opts),{status:409});
+});
+
+test('one explicitly enabled pass moves new files both ways and persists only confirmed matches',async t=>{
+  const f=await setup(t);
+  const localRoot=join(f.dir,'visible'),stateDirectory=join(f.dir,'private-state');
+  await mkdir(localRoot);
+  await mkdir(stateDirectory);
+  await mkdir(join(localRoot,'A-nested'));
+  await writeFile(join(localRoot,'A-nested','held.txt'),'pending');
+  await writeFile(join(localRoot,'Z-local.txt'),'from desktop');
+  const config={client:{...f.client,createToken:f.writeGrant.secret},localRoot,stateDirectory,stagingDirectory:f.dir};
+  const first=await runDesktopSyncPass(config);
+  assert.equal(first.transfers.upload,null);
+  assert.equal(first.transfers.download.path,'approved.txt');
+  assert.equal(first.remaining.find(row=>row.path==='Z-local.txt').held,'upload-not-enabled');
+  await assert.rejects(readFile(join(f.root,'Z-local.txt')),{code:'ENOENT'});
+  await writeFile(join(f.root,'incoming.txt'),'from NAS');
+  const enabled={...config,uploadEnabled:true};
+  const second=await runDesktopSyncPass(enabled);
+  assert.equal(second.transfers.download.path,'incoming.txt');
+  assert.equal(second.transfers.upload.path,'Z-local.txt');
+  assert.equal(await readFile(join(f.root,'Z-local.txt'),'utf8'),'from desktop');
+  assert.equal(await readFile(join(localRoot,'incoming.txt'),'utf8'),'from NAS');
+  assert.deepEqual(second.remaining.map(row=>[row.path,row.held]),[['A-nested/held.txt','subfolder-upload-not-supported']]);
+  const record=JSON.parse(await readFile(join(stateDirectory,'baseline.json'),'utf8'));
+  assert.deepEqual(record.files.map(([name])=>name).sort(),['Z-local.txt','approved.txt','incoming.txt']);
+  const noReplay=await runDesktopSyncPass(enabled);
+  assert.deepEqual(noReplay.transfers,{download:null,upload:null});
+  await writeFile(join(localRoot,'Z-local.txt'),'new desktop edit');
+  const edit=await runDesktopSyncPass(enabled);
+  assert.equal(edit.remaining.find(row=>row.path==='Z-local.txt').held,'replacement-not-supported');
+  assert.equal(await readFile(join(f.root,'Z-local.txt'),'utf8'),'from desktop');
 });
