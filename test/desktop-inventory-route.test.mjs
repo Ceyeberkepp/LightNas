@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:https';
+import { createServer as createHttpServer } from 'node:http';
+import { request } from 'node:https';
+import { mkdir, mkdtemp, realpath, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createDesktopInventoryRoute, desktopInventoryPath } from '../src/desktop-inventory-route.mjs';
+import { issueDesktopReadGrant } from '../src/desktop-read-grant.mjs';
+
+async function setup(t, config = {}) {
+  const dir=await realpath(await mkdtemp(join(tmpdir(),'ln-desktop-route-')));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const root=join(dir,'share');
+  await mkdir(root); await writeFile(join(root,'approved.txt'),'sample');
+  await writeFile(join(dir,'outside.txt'),'must not be listed');
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1',
+    '-addext','subjectAltName=IP:127.0.0.1','-keyout',join(dir,'key'),'-out',join(dir,'cert')],{stdio:'ignore'});
+  const cert=await readFile(join(dir,'cert'));
+  const scope={root,identity:'fixture/share',canRead:true};
+  const lookupScope=async (owner,share)=>owner==='gus' && share==='share' && scope;
+  const {record,secret}=await issueDesktopReadGrant({approvedAccountId:'gus',approvedShareId:'share',lookupScope});
+  let scopeChecks=0;
+  const handler=createDesktopInventoryRoute({
+    lookupRecord:async id=>id===record.id?record:null,
+    lookupScope:async (...args)=>{
+      scopeChecks++;
+      if (config.revokeDuringScan && scopeChecks>1) return null;
+      return lookupScope(...args);
+    }, maxBytes:config.maxBytes,
+  });
+  const app=async (req,res)=>{if(!await handler(req,res))res.writeHead(404).end();};
+  const server=createServer({key:await readFile(join(dir,'key')),cert},app);
+  const http=createHttpServer(app);
+  for (const listener of [server,http]) {
+    await new Promise((done,fail)=>{listener.once('error',fail);listener.listen(0,'127.0.0.1',done);});
+    t.after(()=>new Promise(done=>listener.close(done)));
+  }
+  function call({path=desktopInventoryPath, method='GET', bearer=secret}={}) {
+    return new Promise((done,fail)=>{
+      const req=request({hostname:'127.0.0.1',port:server.address().port,path,method,ca:cert,
+        headers:{Authorization:'Bearer '+bearer}}, async res=>{
+        try {
+          let data=''; for await (const chunk of res)data+=chunk;
+          done({status:res.statusCode,cache:res.headers['cache-control'],body:data?JSON.parse(data):null});
+        } catch(error){fail(error);}
+      });
+      req.once('error',fail);req.end();
+    });
+  }
+  return {call,record,httpPort:http.address().port};
+}
+
+test('direct HTTPS returns only the enrolled share inventory with no cache',async t=>{
+  const f=await setup(t);
+  assert.equal((await f.call({bearer:'generic-api-key'})).status,403);
+  assert.equal((await f.call({path:desktopInventoryPath+'?share=outside'})).status,400);
+  assert.equal((await f.call({method:'PUT'})).status,405);
+  const result=await f.call();
+  assert.equal(result.status,200);
+  assert.equal(result.cache,'no-store');
+  assert.equal(result.body.identity,'fixture/share');
+  assert.deepEqual(result.body.files.map(f=>f.path),['approved.txt']);
+  f.record.revoked=true;
+  assert.equal((await f.call()).status,403);
+  const plain=await fetch('http://127.0.0.1:'+f.httpPort+desktopInventoryPath);
+  assert.equal(plain.status,403);
+  await plain.arrayBuffer();
+});
+
+test('scope changes during scan and over-budget inventories never return a subset',async t=>{
+  const revoked=await setup(t,{revokeDuringScan:true});
+  assert.equal((await revoked.call()).status,403);
+  const limited=await setup(t,{maxBytes:2});
+  const result=await limited.call();
+  assert.equal(result.status,503);
+  assert.equal(Object.hasOwn(result.body,'files'),false);
+});
