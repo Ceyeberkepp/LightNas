@@ -1,3 +1,4 @@
+import { createDesktopSyncWorker } from "../desktop/sync-worker.mjs";
 import { uploadMissingDesktopFile } from "../desktop/nas-create.mjs";
 import { issueDesktopCreateGrant } from "../src/desktop-create-grant.mjs";
 import { createDesktopCreateRoute, desktopCreatePath } from "../src/desktop-create-route.mjs";
@@ -320,4 +321,23 @@ test('the two-way pass uploads into a verified empty subfolder without being blo
   assert.deepEqual(result.remaining.map(row=>[row.path,row.held]),[['A-missing/held.txt','destination-folder-not-verified']]);
   assert.equal(await readFile(join(f.root,'Z-existing','Empty','send.txt'),'utf8'),'send this');
   await assert.rejects(readFile(join(f.root,'A-missing','held.txt')),{code:'ENOENT'});
+});
+
+test('explicitly started worker runs the real enrolled HTTPS sync pass and stops cleanly',async t=>{
+  const f=await setup(t);
+  const localRoot=join(f.dir,'visible'),stateDirectory=join(f.dir,'private-state');
+  await mkdir(localRoot);
+  await mkdir(stateDirectory);
+  await writeFile(join(localRoot,'toward-nas.txt'),'outgoing');
+  const reports=[];
+  const worker=createDesktopSyncWorker({
+    config:{client:{...f.client,createToken:f.writeGrant.secret},localRoot,stateDirectory,
+      stagingDirectory:f.dir,uploadEnabled:true},
+    onUpdate:event=>{reports.push(event);worker.stop();},
+  });
+  await assert.rejects(readFile(join(f.root,'toward-nas.txt')),{code:'ENOENT'});
+  assert.deepEqual(await worker.start(),{status:'stopped'});
+  assert.deepEqual(reports,[{status:'checked',downloaded:true,uploaded:true,pending:0,held:0}]);
+  assert.equal(await readFile(join(f.root,'toward-nas.txt'),'utf8'),'outgoing');
+  assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'sample');
 });
