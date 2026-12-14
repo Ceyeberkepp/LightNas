@@ -1,0 +1,59 @@
+'use strict';
+const byId=id=>document.getElementById(id);
+const bridge=window.lightnasDesktop;
+let challenge=false,working=false;
+function render(state) {
+  const configured=!state.unconfigured;
+  const sync=state.sync??{};
+  const running=['starting','checked','retrying'].includes(sync.status);
+  const blocked=working || !!state.busy;
+  const messages={starting:'Starting sync…',checked:'Checked. '+(sync.pending??0)+' pending, '+(sync.held??0)+' need attention.',
+    retrying:'Can’t reach LightNAS right now. Retrying automatically.',paused:'Sync paused. Check the NAS access or connection.'};
+  const label=!configured?'Preview is not connected to a test NAS.':
+    state.paired?(messages[sync.status]??(state.folderSelected?'Folder selected. Sync is stopped.':'Paired. Choose a folder.')):
+      'Ready to pair with the configured test NAS.';
+  if (byId('status').textContent!==label) byId('status').textContent=label;
+  byId('begin').disabled=!configured || state.paired || blocked;
+  byId('approval').disabled=byId('approve').disabled=!configured || !challenge || state.paired || blocked;
+  byId('folder').disabled=!state.paired || running || blocked;
+  byId('start').disabled=!state.paired || !state.folderSelected || running || blocked;
+  byId('stop').disabled=!running || blocked;
+}
+async function refresh() {
+  if (!bridge) {render({unconfigured:true});return;}
+  const result=await bridge.status();
+  if (result.value) render(result.value);
+}
+function on(button,cb) {
+  byId(button).addEventListener('click',async()=>{
+    if (working) return;
+    working=true;
+    byId('notice').textContent='';
+    try {await cb();}
+    catch {byId('notice').textContent='Could not complete that step.';}
+    finally {working=false;await refresh();}
+  });
+}
+async function result(request) {
+  const response=await request;
+  if (response.error) byId('notice').textContent=response.error;
+  return response.value;
+}
+on('begin',async()=>{
+  const value=await result(bridge.begin());
+  if (!value) return;
+  challenge=true;
+  byId('request').textContent='Device: '+value.deviceId+'\nChallenge: '+value.challenge;
+  byId('request').hidden=false;
+});
+on('approve',async()=>{
+  const value=await result(bridge.approve(byId('approval').value.trim()));
+  if (!value?.paired) return;
+  challenge=false;
+  byId('approval').value='';
+  byId('request').textContent='';
+  byId('request').hidden=true;
+});
+for (const action of ['folder','start','stop']) on(action,()=>result(bridge[action]()));
+void refresh();
+setInterval(()=>{if (!working) void refresh();},1000);

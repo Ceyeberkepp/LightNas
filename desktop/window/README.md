@@ -1,0 +1,17 @@
+# LightNAS Desktop window preview
+
+Run from a checkout with the official [Electron 45.7.0 runtime](https://releases.electronjs.org/release/v45.7.0):
+`electron desktop/window/main.mjs`. The NAS server package does not depend on Electron.
+
+With no connection settings the app shows a disconnected preview. A developer
+can supply LIGHTNAS_DESKTOP_ORIGIN (bare HTTPS origin), LIGHTNAS_DESKTOP_SHARE
+(expected receipt identity), LIGHTNAS_DESKTOP_DEVICE (approved local device
+identifier), and optionally LIGHTNAS_DESKTOP_CA (trusted test CA file) in the
+main process environment. Complete the request against a test NAS with the
+desktop approval API enabled. Production appliance routing and approval UI
+are not part of this preview. The preview uses read-only pairing; credentials
+remain in memory. No installer, shell integration, or production usage.
+
+For a disconnected startup smoke test with Linux Electron, run
+`electron --ozone-platform=headless desktop/window/smoke.mjs`. This checks
+the full logo, isolated renderer, narrow bridge, and disabled sync controls.
