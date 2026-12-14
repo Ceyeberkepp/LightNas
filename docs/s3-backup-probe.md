@@ -113,8 +113,12 @@ There is no scheduled job or restore-in-place UI.
 
 ## Browse and download a verified recovery point
 
-On a host that enables native file jobs, an administrator can open **S3
-recovery points** in Backups. The list is filtered to the current destination
+An administrator can open **S3 recovery points** in Backups on a host
+with native file jobs enabled. A recovery-only appliance may instead set
+`LIGHTNAS_S3_BACKUP_ENABLE_RECOVERY=1` without enabling file jobs or
+configuring a source directory. Point it to the existing private catalog and
+configured S3 destination, with credentials restricted to read access.
+The backup preview and run routes remain unavailable in recovery-only mode. The list is filtered to the current destination
 and exposes only the recovery-point ID and creation time. Selecting a point
 loads its verified manifest. **Download verified file** streams no partial
 data: the server first validates the manifest, every chunk, and the complete

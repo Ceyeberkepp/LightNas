@@ -2519,7 +2519,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
 
   if (req.method === 'POST' && ['/api/backups/s3/recovery/list', '/api/backups/s3/recovery/details', '/api/backups/s3/recovery/download', '/api/backups/s3/recovery/verify'].includes(url.pathname)) {
     if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
-    if (!s3BackupApproval) return send(res, 409, { error: 'Native S3 file jobs are not configured on this appliance.' });
+    if (!s3BackupApproval) return send(res, 409, { error: 'Native S3 recovery is not configured on this appliance.' });
     const action = url.pathname.split('/').at(-1);
     const result = await s3BackupApproval[action](context.session, await bodyJson(req));
     if (!result.bytes) return send(res, result.status, result.body);
@@ -2536,7 +2536,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
 
   if (req.method === 'POST' && ['/api/backups/s3/preview', '/api/backups/s3/run'].includes(url.pathname)) {
     if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
-    if (!s3BackupApproval) return send(res, 409, { error: 'Native S3 file jobs are not configured on this appliance.' });
+    if (!s3BackupApproval?.fileJobsEnabled) return send(res, 409, { error: 'Native S3 file jobs are not configured on this appliance.' });
     const action = url.pathname.endsWith('/preview') ? 'preview' : 'execute';
     const result = await s3BackupApproval[action](context.session, await bodyJson(req));
     return send(res, result.status, result.body);
@@ -2651,7 +2651,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
         performanceTabsTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsTextColor || '')) ? store.state.config.performanceTabsTextColor : (store.state.config.contentTextColor || '#242b32'),
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
-        ...(isAdmin && !context.apiToken && context.session && s3BackupApproval ? { nativeS3FileJobs: true } : {}),
+        ...(isAdmin && !context.apiToken && context.session && s3BackupApproval ? { nativeS3Recovery: true, ...(s3BackupApproval.fileJobsEnabled ? { nativeS3FileJobs: true } : {}) } : {}),
         permissions,
         timezone: store.state.config.timezone,
         avatar: Boolean(account.avatarExt),

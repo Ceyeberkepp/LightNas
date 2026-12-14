@@ -14,7 +14,7 @@ const unavailable = status => reply(status, { error: 'This native S3 backup appr
 
 // Instantiated only from trusted host configuration. The route passes the
 // authenticated server-side session object, never a session ID from a request.
-export function createS3BackupApproval({ source, job, destination, now = Date.now, verifyRoots = () => {} }) {
+export function createS3BackupApproval({ source, job, destination, now = Date.now, verifyRoots = () => {}, verifyCatalog = () => {} }) {
   const requests = new Map();
   const target = Object.freeze({ ...destination });
   let running = false;
@@ -31,6 +31,7 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
     if (running) return reply(409, { error: 'Another native S3 operation is still running.' });
     running = true;
     try {
+      verifyCatalog();
       if (action === 'list') return reply(200, { recoveryPoints: await job.listRecoveryPoints() });
       if (action === 'details') return reply(200, await job.describeRecoveryPoint(input.id));
       if (action === 'verify') return reply(200, await job.verifyFile({ id: input.id, path: input.path }));
@@ -43,12 +44,14 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
     }
   }
   return Object.freeze({
+    fileJobsEnabled: !!source,
     list: (session, input) => recovery(session, 'list', input),
     details: (session, input) => recovery(session, 'details', input),
     download: (session, input) => recovery(session, 'download', input),
     verify: (session, input) => recovery(session, 'verify', input),
     async preview(session, input) {
       if (!session || typeof session !== 'object') return unavailable(403);
+      if (!source) return unavailable(409);
       if (!exact(input, ['path']) || typeof input.path !== 'string') return unavailable(400);
       sweep(now());
       if (requests.size >= MAX_PREVIEWS) return unavailable(429);
@@ -66,6 +69,7 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
     },
     async execute(session, input) {
       if (!session || typeof session !== 'object') return unavailable(403);
+      if (!source) return unavailable(409);
       if (!exact(input, ['approvalId', 'confirmed']) || typeof input.approvalId !== 'string' ||
           !/^[a-f0-9-]{36}$/.test(input.approvalId) || input.confirmed !== true) return unavailable(400);
       sweep(now());
@@ -110,7 +114,9 @@ function pinLocalRoot(path) {
 }
 
 export function createHostS3BackupApproval({ env = process.env, fetchImpl, now } = {}) {
-  if (env.LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS !== '1') return null;
+  const enableFileJobs = env.LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS === '1';
+  const enableRecovery = env.LIGHTNAS_S3_BACKUP_ENABLE_RECOVERY === '1';
+  if (!enableFileJobs && !enableRecovery) return null;
   const sourceRoot = env.LIGHTNAS_S3_BACKUP_SOURCE_ROOT;
   const catalogRoot = env.LIGHTNAS_S3_BACKUP_CATALOG_ROOT;
   const configuredEndpoint = env.LIGHTNAS_S3_BACKUP_ENDPOINT;
@@ -118,22 +124,32 @@ export function createHostS3BackupApproval({ env = process.env, fetchImpl, now }
     prefix: env.LIGHTNAS_S3_BACKUP_PREFIX, ownerAccountId: env.LIGHTNAS_S3_BACKUP_OWNER };
   const credentials = { accessKeyId: env.LIGHTNAS_S3_BACKUP_ACCESS_KEY_ID,
     secretAccessKey: env.LIGHTNAS_S3_BACKUP_SECRET_ACCESS_KEY, sessionToken: env.LIGHTNAS_S3_BACKUP_SESSION_TOKEN };
-  if (!sourceRoot || !catalogRoot || overlaps(sourceRoot,catalogRoot) || !credentials.accessKeyId || !credentials.secretAccessKey) return null;
+  if (!catalogRoot || !credentials.accessKeyId || !credentials.secretAccessKey ||
+      (enableFileJobs && (!sourceRoot || overlaps(sourceRoot,catalogRoot)))) return null;
   try {
-    const sourceIdentity = pinLocalRoot(sourceRoot), catalogIdentity = pinLocalRoot(catalogRoot);
+    const catalogIdentity = pinLocalRoot(catalogRoot);
+    const sourceIdentity = enableFileJobs ? pinLocalRoot(sourceRoot) : null;
+    const verifyCatalog = () => {
+      const current = catalogIdentity();
+      if (current.uid!==BigInt(process.getuid()) || (current.mode & 0o077n)!==0n) {
+        throw new TypeError('Use a service-owned private recovery catalog.');
+      }
+      return current;
+    };
     const verifyRoots = () => {
-      const a = sourceIdentity(), b = catalogIdentity();
-      if ((a.dev===b.dev && a.ino===b.ino) || b.uid!==BigInt(process.getuid()) || (b.mode & 0o077n)!==0n) {
-        throw new TypeError('Use separate backup directories and a service-owned private catalog.');
+      const catalogStat = verifyCatalog();
+      const sourceStat = sourceIdentity?.();
+      if (sourceStat && sourceStat.dev===catalogStat.dev && sourceStat.ino===catalogStat.ino) {
+        throw new TypeError('Use separate source and catalog directories.');
       }
     };
     verifyRoots();
     const catalog = createS3BackupCatalog(catalogRoot);
     const largeFiles = env.LIGHTNAS_S3_BACKUP_LARGE_FILES === '1';
-    const source = createS3BackupSource(sourceRoot, { spoolRoot: catalogRoot, largeFiles });
+    const source = enableFileJobs ? createS3BackupSource(sourceRoot, { spoolRoot: catalogRoot, largeFiles }) : null;
     const job = createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, largeFiles });
     const endpoint = configuredEndpoint === undefined ? `https://s3.${destination.region}.amazonaws.com` : new URL(configuredEndpoint).origin;
-    return createS3BackupApproval({ source, job, now, verifyRoots,
+    return createS3BackupApproval({ source, job, now, verifyRoots, verifyCatalog,
       destination: { endpoint, bucket: destination.bucket, prefix: destination.prefix, region: destination.region } });
   } catch {
     return null;
