@@ -1,4 +1,8 @@
 import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
+import {makeComplianceDocumentation, makeComplianceAIBrief} from './compliance-documentation.js';
+import {dashboardComplianceSummary, workloadStatusRing} from './compliance-dashboard.js';
+import {complianceProfiles} from './compliance-profiles.js';
+import {ldsWorkspaceMarkup, renderLdsClusterOverview} from './lds-workspace.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
@@ -620,17 +624,57 @@ document.addEventListener('lightnas-shares-updated', async () => {
   catch (error) { toast('Share saved. Refresh to update the list: ' + error.message); }
 });
 
-function guidedWorkflowPanel() {
-  const {cards,warnings} = guidedWorkflowModel({
-    overview:state.overview, users:state.users, runtimes:state.runtimes,
-    runtimeError:state.runtimeError, canView
-  });
-  if (!cards.length && !warnings.length) return '';
-  return `<section class="panel ln-guided-workflows" aria-label="Getting things done">
-    <div class="panel-head"><div><h2>Getting things done</h2><p class="muted">Start here or jump directly to any existing workspace.</p></div></div>
-    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><button type="button" class="secondary" data-view-link="storage">Review storage</button></div>` : ''}
-    <div class="ln-guided-grid">${cards.map(card => `<article class="ln-guided-card"><div><h3>${escapeHtml(card.title)}</h3><small>${escapeHtml(card.status)}</small></div><p>${escapeHtml(card.description)}</p><button class="secondary" type="button" data-view-link="${card.view}">${escapeHtml(card.action)} <span aria-hidden="true">→</span></button></article>`).join('')}</div>
+function dashboardComplianceContent(report, inventoryReady = true) {
+  const {hasChecks,tally,vmUnassessed,containerUnassessed} = dashboardComplianceSummary(report, state.runtimes);
+  const inventoryTotal = vmUnassessed === null || containerUnassessed === null ? null : vmUnassessed + containerUnassessed;
+  const chart = (label, vm, container) => {
+    const {vmPct, containerPct, total} = workloadStatusRing(vm, container, inventoryTotal);
+    return `<article class="ln-compliance-workload">
+      <h3>${label}</h3>
+      <div class="ln-compliance-counts"><span class="ln-compliance-vm" aria-label="VMs: ${vm ?? 'unassessed'}">${vm ?? '—'}</span>
+        <span class="ln-compliance-ct" aria-label="Containers: ${container ?? 'unassessed'}">${container ?? '—'}</span></div>
+      <div class="ln-compliance-ring" aria-hidden="true">
+        <svg viewBox="0 0 120 120" focusable="false"><g transform="rotate(-90 60 60)">
+          <circle class="ln-compliance-ring-empty" cx="60" cy="60" r="52"/>
+          ${vmPct ? `<circle class="ln-compliance-vm" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${vmPct} ${100-vmPct}"/>` : ''}
+          ${containerPct ? `<circle class="ln-compliance-ct" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${containerPct} ${100-containerPct}" stroke-dashoffset="${-vmPct}"/>` : ''}
+        </g></svg><div><b>${total ?? '—'}</b></div>
+      </div>
+    </article>`;
+  };
+  const host = hasChecks
+    ? `Appliance only: ${tally.observed} observed · ${tally.gap} gaps · ${tally.review} need review.`
+    : 'Appliance evidence unavailable.';
+  return `<div class="ln-compliance-dashboard-grid">
+      ${chart('Passed',null,null)}${chart('Failed',null,null)}${chart('Needs review',vmUnassessed,containerUnassessed)}
+    </div>
+    <div class="ln-compliance-key" aria-label="Workload colors"><span><i class="ln-compliance-vm" aria-hidden="true"></i> VMs</span><span><i class="ln-compliance-ct" aria-hidden="true"></i> Containers</span></div>
+    <p class="muted">${!inventoryReady ? 'Checking workload inventory. ' : ''}${inventoryReady && inventoryTotal === null ? 'Some workload inventory is unavailable. ' : ''}No guest assessments recorded. Host checks do not count as guest passes.</p><p class="muted">${host}</p>`;
+}
+
+function dashboardCompliancePanel() {
+  const {warnings} = guidedWorkflowModel({overview:state.overview,canView});
+  const canReview = state.overview?.appliance?.role === 'administrator';
+  if (!canReview && !warnings.length) return '';
+  return `<section class="panel ln-guided-workflows ln-compliance-dashboard" aria-labelledby="ln-dashboard-readiness-title">
+    <div class="panel-head"><div><h2 id="ln-dashboard-readiness-title">${canReview ? 'Compliance status' : 'Storage status'}</h2>
+    <p class="muted">${canReview ? 'Local evidence and workloads that still need assessment.' : 'Storage alerts for this appliance.'}</p></div>
+    ${canReview ? '<button class="panel-link" type="button" data-open-compliance-center>Open Compliance →</button>' : ''}</div>
+    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><a class="panel-link" href="#storage">Review storage →</a></div>` : ''}
+    ${canReview ? `<div data-dashboard-compliance aria-live="polite"><p class="muted">Checking local evidence…</p>${dashboardComplianceContent(null,false)}</div>` : ''}
   </section>`;
+}
+
+let dashboardComplianceRequest = null;
+async function loadDashboardCompliance(target) {
+  if (!target) return;
+  if (!dashboardComplianceRequest) {
+    dashboardComplianceRequest = request('/api/admin/compliance?profile=baseline')
+      .catch(() => null).finally(() => {dashboardComplianceRequest=null;});
+  }
+  const guestInventory = !state.runtimes && !state.runtimeError ? loadRuntimes() : Promise.resolve();
+  const [report] = await Promise.all([dashboardComplianceRequest, guestInventory]);
+  if (target.isConnected) target.innerHTML = dashboardComplianceContent(report);
 }
 
 function homeView() {
@@ -666,7 +710,7 @@ function homeView() {
       </article>
       <section class="overview-graph-panel"><nav class="overview-graph-tabs" aria-label="Performance graph">${graphButtons}</nav>${graph}</section>
     </section>
-    ${guidedWorkflowPanel()}
+    ${dashboardCompliancePanel()}
     <section class="dashboard-grid overview-bottom-grid">
       <article class="panel overview-compute-panel"><div class="panel-head"><div><h2>Installed compute</h2><p class="muted">Virtual machines, native containers, and App Store applications.</p></div><button class="panel-link" data-view-link="containers">Open compute</button></div>${overviewComputeInventory()}</article>
       <article class="panel"><div class="panel-head"><h2>Recent activity</h2></div><div class="activity-list">${activity.length ? activity.slice(0, 5).map(item => `<div class="activity"><span class="activity-icon">${item.type === 'setup' ? '✓' : '↗'}</span><div><b>${escapeHtml(item.message)}</b><time>${relativeTime(item.timestamp)}</time></div></div>`).join('') : '<p class="muted">No recent activity.</p>'}</div></article>
@@ -1012,9 +1056,7 @@ function storageView() {
 function ldsView() {
   const admin = state.overview.appliance.role === 'administrator';
   return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
-    ${admin ? '<section class="panel"><h2>Cluster setup &amp; health</h2><div id="lds-cluster" aria-live="polite">Checking cluster…</div></section>' : ''}
-    ${admin ? '<section class="panel"><h2>Writable mount (experimental)</h2><div id="lds-live-mount" aria-live="polite"></div></section>' : ''}
-    <section class="panel"><h2>Native filesystem</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>`;
+    ${ldsWorkspaceMarkup(admin)}`;
 }
 
 async function loadLdsCluster(target, mountTarget) {
@@ -1031,14 +1073,7 @@ async function loadLdsCluster(target, mountTarget) {
       target.textContent = messages[cluster.phase];
       return;
     }
-    const ready = cluster.phase === 'initialized';
-    const peers = Array.isArray(cluster.peers) ? cluster.peers : [];
-    target.innerHTML = `<p><strong>${escapeHtml(cluster.cluster)}</strong> · ${ready ? 'Namespace initialized' : 'Namespace not initialized'}</p>
-      <p>${Number(cluster.reachable)} of ${peers.length} replicas reachable. Writes require at least ${Number(cluster.required)} replicas. This check verifies connectivity and certificate identity, not data integrity.</p>
-      <div class="storage-list">${peers.map(peer => `<article class="storage-row"><div><h3>${escapeHtml(peer.id)}</h3><p>Failure domain: ${escapeHtml(peer.domain)}</p></div><span>${peer.reachable ? 'Authenticated · ' + Number(peer.latencyMs) + ' ms' : 'Unreachable or authentication failed'}</span></article>`).join('')}</div>
-      ${ready ? '<p class="muted">The namespace has a single metadata owner. Automatic metadata failover is not available.</p>' :
-        cluster.canInitialize ? '<form id="lds-initialize"><p>Creates a new LDS metadata namespace in the configured directory. No disks are formatted or enrolled.</p><label><input name="confirmed" type="checkbox" required> Initialize this LDS namespace</label> <button class="primary" type="submit">Initialize namespace</button></form>' :
-        '<p>Bring all configured replicas online, then refresh to continue setup.</p>'}`;
+    target.innerHTML = renderLdsClusterOverview(cluster);
     const form = target.querySelector('#lds-initialize');
     if (form) form.onsubmit = async event => {
       event.preventDefault();
@@ -2506,22 +2541,81 @@ function aiView() {
 }
 
 
-async function loadSoftwareAndLicense(check = false) {
-  const [software, license] = await Promise.allSettled([
-    request(`/api/software${check ? '?check=1' : ''}`),
-    request('/api/license')
-  ]);
-  state.softwareLoadedAt = Date.now();
-  state.software = software.status === 'fulfilled' ? software.value : {
-    version: 'Unavailable', updateAvailable: false, updateEnabled: false,
-    checkStatus: 'error', message: software.reason?.message || 'Could not read software status.'
+function softwareSettingsVisible() {
+  return state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings');
+}
+
+function licenseSummary(license) {
+  if (!license) return { edition:'Loading…', verification:'Loading…', instance:'Loading…' };
+  return {
+    edition: license.statusError ? 'Unavailable' : license.edition === 'community' ? 'Community' : (license.edition || 'Community'),
+    verification: license.statusError ? 'Unavailable' : license.verified ? 'Verified' : license.serverConfigured ? 'Not activated' : 'Server not configured',
+    instance: license.instanceId || '—'
   };
-  state.license = license.status === 'fulfilled' ? license.value : {
-    edition: 'community', verified: false, serverConfigured: false,
-    statusError: license.reason?.message || 'License status unavailable.'
+}
+
+function refreshVisibleLicenseSummary() {
+  if (!softwareSettingsVisible()) return;
+  const summary = licenseSummary(state.license);
+  for (const [key, value] of Object.entries(summary)) {
+    const field = $(`[data-license-status="${key}"]`);
+    if (field) field.textContent = value;
+  }
+}
+
+function softwareSummary(software) {
+  return {
+    version: software?.version || 'Loading…',
+    channel: software?.channel || 'stable',
+    update: software?.checkStatus === 'not_configured' ? 'Repository not configured'
+      : software?.checkStatus === 'error' ? 'Unavailable'
+      : software?.checkStatus === 'pending' ? 'Waiting for verification'
+      : software?.updateAvailable ? 'Available'
+      : software ? 'No update available' : 'Loading…',
+    checked: software?.checkedAt ? new Date(software.checkedAt).toLocaleString() : 'Not checked yet',
+    message: software?.message || 'Checking local software status…'
   };
-  if (state.view === 'settings') render('settings');
-  if (check && software.status === 'rejected') throw software.reason;
+}
+
+function refreshVisibleSoftwareSummary() {
+  if (!softwareSettingsVisible()) return;
+  for (const [key, value] of Object.entries(softwareSummary(state.software))) {
+    const field = $(`[data-software-status="${key}"]`);
+    if (field) field.textContent = value;
+  }
+  const update = $('[data-software-update]');
+  if (update) update.disabled = !(state.software?.updateAvailable && state.software?.updateEnabled);
+}
+
+let licenseVerificationPending = false;
+let softwareLicenseLoad = null;
+let softwareLicenseRevision = 0;
+function loadSoftwareAndLicense(check = false) {
+  if (!check && softwareLicenseLoad) return softwareLicenseLoad;
+  const revision = ++softwareLicenseRevision;
+  const licenseRequest = request('/api/license').then(
+    license => license,
+    error => ({statusError:error?.message || 'License status unavailable.'})
+  ).then(license => {
+    if (revision !== softwareLicenseRevision) return;
+    state.license = license;
+    refreshVisibleLicenseSummary();
+  });
+  const softwareRequest = request(`/api/software${check ? '?check=1' : ''}`);
+  const work = Promise.allSettled([softwareRequest,licenseRequest]).then(([software]) => {
+    if (revision !== softwareLicenseRevision) return;
+    state.softwareLoadedAt = Date.now();
+    state.software = software.status === 'fulfilled' ? software.value : {
+      version: 'Unavailable', updateAvailable: false, updateEnabled: false,
+      checkStatus: 'error', message: software.reason?.message || 'Could not read software status.'
+    };
+    refreshVisibleSoftwareSummary();
+    if (check && software.status === 'rejected') throw software.reason;
+  }).finally(() => {
+    if (softwareLicenseLoad === work) softwareLicenseLoad = null;
+  });
+  softwareLicenseLoad = work;
+  return work;
 }
 
 function settingsSectionCollapsed(id) {
@@ -2555,6 +2649,8 @@ function settingsView() {
   const canSoftwareManage = settingsPermission('settings.software.manage');
   const canSoftware = settingsPermission('settings.software.view') || canSoftwareManage;
   const canMfa = settingsPermission('security.mfa.manage');
+  const displayedLicense = licenseSummary(state.license);
+  const displayedSoftware = softwareSummary(state.software);
   return `${pageHead('Settings & security', 'Only the settings sections assigned to your account are shown.')}
     <nav class="lightnas-settings-tabs" aria-label="Settings tabs">
       <button type="button" class="secondary" data-settings-tab="general" aria-selected="true">General</button>
@@ -2619,13 +2715,13 @@ function settingsView() {
         <div class="settings-card-head"><div><span class="eyebrow">SOFTWARE UPDATES & LICENSING</span><h2>LightNAS software updates and licensing</h2><p class="muted">NAS-only release status and Community, Premium or Enterprise licensing. Checks for signed releases every 15 minutes when connected to the update repository. Installation is separate.</p></div>${settingsCollapseButton('software','LightNAS version and updates')}</div>
         <div class="settings-section-body" ${settingsSectionCollapsed('software') ? 'hidden' : ''}>
         <div class="manager-summary software-summary">
-          <div><span>Version</span><b>${escapeHtml(state.software?.version || 'Loading…')}</b></div>
-          <div><span>Channel</span><b>${escapeHtml(state.software?.channel || 'stable')}</b></div>
-          <div><span>Update</span><b>${state.software?.checkStatus === 'not_configured' ? 'Repository not configured' : state.software?.checkStatus === 'error' ? 'Unavailable' : state.software?.checkStatus === 'pending' ? 'Waiting for verification' : state.software?.updateAvailable ? 'Available' : state.software ? 'No update available' : 'Loading…'}</b></div>
-          <div><span>Last update check</span><b>${escapeHtml(state.software?.checkedAt ? new Date(state.software.checkedAt).toLocaleString() : 'Not checked yet')}</b></div>
-          <div><span>Edition</span><b>${escapeHtml(state.license?.edition === 'community' ? 'Community' : (state.license?.edition || 'Community'))}</b></div>
-          <div><span>License verification</span><b>${state.license?.statusError ? 'Unavailable' : state.license?.verified ? 'Verified' : state.license?.serverConfigured ? 'Not activated' : 'Server not configured'}</b></div>
-          <div><span>Instance ID</span><b class="mono">${escapeHtml(state.license?.instanceId || '—')}</b></div>
+          <div><span>Version</span><b data-software-status="version">${escapeHtml(displayedSoftware.version)}</b></div>
+          <div><span>Channel</span><b data-software-status="channel">${escapeHtml(displayedSoftware.channel)}</b></div>
+          <div><span>Update</span><b data-software-status="update">${escapeHtml(displayedSoftware.update)}</b></div>
+          <div><span>Last update check</span><b data-software-status="checked">${escapeHtml(displayedSoftware.checked)}</b></div>
+          <div><span>Edition</span><b data-license-status="edition">${escapeHtml(displayedLicense.edition)}</b></div>
+          <div><span>License verification</span><b data-license-status="verification">${escapeHtml(displayedLicense.verification)}</b></div>
+          <div><span>Instance ID</span><b class="mono" data-license-status="instance">${escapeHtml(displayedLicense.instance)}</b></div>
         </div>
         <div class="head-actions software-actions">
           <button class="secondary" type="button" data-software-check>Check for updates</button>
@@ -2633,10 +2729,10 @@ function settingsView() {
         </div>
         ${canSoftwareManage ? `<form data-license-form class="license-verify-form">
           <label>Premium / Enterprise license key<input name="licenseKey" type="password" autocomplete="off" placeholder="Enter license key when your authentication server is ready"></label>
-          <button class="secondary" type="submit">Verify edition</button>
+          <button class="secondary" type="submit" ${licenseVerificationPending ? 'disabled' : ''}>Verify edition</button>
           <div class="form-error" role="alert"></div>
         </form>` : ''}
-        <p class="module-note"><b>Update repository:</b> ${escapeHtml(state.software?.message || 'Checking local software status…')} Community NAS functions remain available without a paid activation. Premium and Enterprise activation requires a configured HTTPS license server and a valid signed receipt. Existing license terms remain in effect until updated and approved.</p>
+        <p class="module-note"><b>Update repository:</b> <span data-software-status="message">${escapeHtml(displayedSoftware.message)}</span> Community NAS functions remain available without a paid activation. Premium and Enterprise activation requires a configured HTTPS license server and a valid signed receipt. Existing license terms remain in effect until updated and approved.</p>
         </div>
       </section>` : ''}
     </section>`;
@@ -2737,6 +2833,7 @@ async function refreshSupportTickets(target,preferred){
 }
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
+  ['compliance', 'Compliance'],
   ['users', 'Users & groups'],
   ['permissions', 'Permissions'],
   ['smtp', 'Email / SMTP'],
@@ -2796,6 +2893,7 @@ function adminGeneralPanel() {
 
       <div class="admin-center-section">
         <h3>Appliance and services</h3>
+        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', 'Run read-only checks and export local evidence.', adminAction('compliance','Open compliance')) : ''}
         ${adminCenterRow('Settings & security', `${appliance.deviceName || 'LightNAS'} · ${appliance.timezone || 'UTC'}`, adminAction('settings','Open settings'))}
         ${adminCenterRow('Email / SMTP', 'Configure outbound email delivery and notification relay settings.', adminAction('smtp','Configure SMTP'))}
         ${adminCenterRow('Integrations', 'Identity providers, API automation, webhooks, runtimes, and external services.', adminAction('integrations','Open integrations'))}
@@ -2827,6 +2925,71 @@ function adminGeneralPanel() {
     </section>`;
 }
 
+function adminCompliancePanel() {
+  return `<section class="panel" aria-labelledby="ln-readiness-title">
+    <div class="panel-head"><div><span class="eyebrow">LOCAL EVIDENCE</span><h2 id="ln-readiness-title">Compliance readiness</h2>
+    <p class="muted">Choose a profile to check relevant appliance settings and see which controls need more evidence. A result is not certification or a complete audit.</p></div></div>
+    <form data-compliance-scan class="settings-form">
+      <label>Profile<select name="profile">${Object.entries(complianceProfiles).map(([id, profile]) => `<option value="${escapeHtml(id)}">${escapeHtml(profile.label)}</option>`).join('')}</select></label>
+      <button class="primary" type="submit">Run read-only checks</button>
+    </form>
+    <div data-compliance-results aria-live="polite"></div>
+  </section>`;
+}
+
+function complianceFindingActions(check) {
+  const destinations = {mfa:['settings','Open security settings'],updates:['settings','Open update settings'],audit:['logs','Open logs'],backups:['backups','Open backups']};
+  const destination = Object.hasOwn(destinations,check.action) ? destinations[check.action] : null;
+  return `${check.nextStep ? `<p><strong>Next step:</strong> ${escapeHtml(check.nextStep)}</p>` : ''}${destination && canView(destination[0]) ? `<a class="panel-link" href="#${destination[0]}">${escapeHtml(destination[1])} →</a>` : ''}`;
+}
+
+function bindComplianceScan() {
+  const form = $('[data-compliance-scan]');
+  const target = $('[data-compliance-results]');
+  if (!form || !target) return;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    target.textContent = 'Checking local appliance evidence…';
+    try {
+      const report = await request('/api/admin/compliance?profile=' + encodeURIComponent(form.elements.profile.value));
+      if (!target.isConnected) return;
+      const label = {observed:'Observed', gap:'Gap', 'not-verified':'Not verified', 'manual-review':'Manual review'};
+      target.innerHTML = `<h3>${escapeHtml(report.title)}</h3><p>${escapeHtml(report.scope)}</p>
+        <div class="storage-list">${report.checks.map(check => `<article class="storage-row"><div><h3>${escapeHtml(check.title)}</h3><p>${escapeHtml(check.evidence)}</p>${check.reference ? `<p class="muted">Control reference: ${escapeHtml(check.reference)}</p>` : ''}${complianceFindingActions(check)}</div><span>${escapeHtml(label[check.result] || 'Not verified')}</span></article>`).join('')}</div>`;
+      const downloadActions = document.createElement('div');
+      downloadActions.className = 'admin-center-row-actions';
+      function addDownload(label, suffix, format, makeContent) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary';
+        button.textContent = label;
+        button.addEventListener('click', () => {
+          const url = URL.createObjectURL(new Blob([makeContent()], {type:format}));
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'lightnas-' + report.profile + '-' + suffix;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url),1000);
+        });
+        downloadActions.append(button);
+      }
+      addDownload('Download evidence JSON','evidence.json','application/json',() => JSON.stringify(report,null,2));
+      addDownload('Download audit draft','audit-draft.md','text/markdown',() => makeComplianceDocumentation(report));
+      addDownload('Download AI drafting brief','ai-brief.txt','text/plain',() => makeComplianceAIBrief(report));
+      const note = document.createElement('p');
+      note.className = 'muted';
+      note.textContent = 'Drafts stay on this device. Review the brief before sharing it with any AI service.';
+      target.append(downloadActions,note);
+    } catch (error) {
+      if (target.isConnected) target.textContent = 'Unable to read appliance evidence: ' + error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 function adminView() {
   const validSections = new Set(ADMIN_CENTER_SECTIONS.filter(([id]) => adminCenterSectionAllowed(id)).map(([id]) => id));
   const section = validSections.has(state.adminSection) ? state.adminSection : 'general';
@@ -2840,6 +3003,7 @@ function adminView() {
   if (section === 'settings') panel = adminEmbeddedView(settingsView());
   if (section === 'analytics') panel = adminEmbeddedView(analyticsView());
   if (section === 'capabilities') panel = adminEmbeddedView(capabilitiesView());
+  if (section === 'compliance') panel = adminCompliancePanel();
   if (section === 'integrations') panel = adminEmbeddedView(integrationsView());
   if (section === 'migration') panel = '<section class="panel"><h2>Migration Center</h2><p>Transfer from Proxmox, VMware, TrueNAS or Red Hat using guided discovery and compatibility checks.</p><button class="primary" type="button" data-open-migration-wizard>Open transfer wizard</button></section>';
 
@@ -3253,6 +3417,7 @@ function render(view) {
   void loadSupportStatus();
   if(state.view==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
   if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
+  if (state.view === 'home') void loadDashboardCompliance(content.querySelector('[data-dashboard-compliance]'));
   content.querySelectorAll('.ln-workspace-nav [aria-current="page"], .admin-center-nav-item.active').forEach(currentSection => {
     const nav = currentSection.parentElement;
     const itemRect = currentSection.getBoundingClientRect();
@@ -3281,7 +3446,7 @@ function render(view) {
       queueMicrotask(() => loadCommunityCatalog(false).catch(() => null));
     }
   }
-  if ((state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings')) && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license || Date.now() - (state.softwareLoadedAt || 0) >= 60000)) loadSoftwareAndLicense();
+  if (softwareSettingsVisible() && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license || Date.now() - (state.softwareLoadedAt || 0) >= 60000)) loadSoftwareAndLicense();
 
   if (state.view === 'containers') {
     const needContainers = !state.runtimes?.containers && !state.containerError;
@@ -3349,6 +3514,13 @@ function bindViewActions() {
     target.scrollIntoView({block:'nearest'});
   }));
 
+  bindComplianceScan();
+  $('[data-open-compliance-center]')?.addEventListener('click', () => {
+    if (!adminCenterSectionAllowed('compliance')) return;
+    state.adminSection = 'compliance';
+    localStorage.setItem('lightnas-admin-section','compliance');
+    location.hash = 'admin';
+  });
   document.querySelectorAll('#content [data-open-migration-wizard]').forEach(button => button.addEventListener('click', openMigrationWizardWindow));
   document.querySelectorAll('#content [data-admin-section]').forEach(button => button.addEventListener('click', () => {
     const next = button.dataset.adminSection;
@@ -3391,17 +3563,33 @@ function bindViewActions() {
     event.preventDefault();
     const form = event.currentTarget;
     const error = $('.form-error', form);
+    const button = $('button[type="submit"]', form);
+    if (licenseVerificationPending || button?.disabled) return;
+    licenseVerificationPending = true;
+    if (button) button.disabled = true;
     error.textContent = '';
     try {
       state.license = await request('/api/license/verify', { method:'POST', body:JSON.stringify({ licenseKey:form.elements.licenseKey.value }) });
       form.reset();
       const activatedEdition = state.license.edition;
-      state.software = null;
+      softwareLicenseRevision++;
+      softwareLicenseLoad = null;
+      state.softwareLoadedAt = 0;
+      refreshVisibleLicenseSummary();
       resetSupportStatus();
       void loadSupportStatus(true);
-      if (form.isConnected) render(state.view);
+      if (softwareSettingsVisible()) void loadSoftwareAndLicense().catch(() => {});
       toast(`LightNAS ${activatedEdition} edition verified.`);
-    } catch (problem) { error.textContent = problem.message; }
+    } catch (problem) {
+      if (form.isConnected) error.textContent = problem.message;
+      else toast(problem.message);
+    } finally {
+      licenseVerificationPending = false;
+      if (button) button.disabled = false;
+      const visibleForm = $('[data-license-form]', $('#content'));
+      const visibleButton = visibleForm ? $('button[type="submit"]', visibleForm) : null;
+      if (visibleButton) visibleButton.disabled = false;
+    }
   });
   $('[data-action="open-logs-modal"]', $('#content'))?.addEventListener('click', async () => { if (state.logs === null) { try { state.logs = (await request('/api/logs?limit=500')).logs || []; } catch (error) { toast(error.message); return; } } openLogsModal(); });
   $('[data-action="refresh-logs"]', $('#content'))?.addEventListener('click', async event => { event.currentTarget.disabled = true; try { state.logs = (await request('/api/logs?limit=500')).logs || []; render(state.view); } catch (error) { toast(error.message); } });

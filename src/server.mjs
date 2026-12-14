@@ -1,3 +1,6 @@
+import {complianceReadiness} from './compliance-readiness.mjs';
+import {createHostS3BackupApproval} from './s3-backup-approval.mjs';
+import {createHostS3BackupProbe} from './s3-backup-host.mjs';
 import {ldsStatus} from './lds-status.mjs';
 import {localLdsLiveMount} from './local-host.mjs';
 import {createLdsManagement} from './lds-management.mjs';
@@ -994,7 +997,7 @@ function usesDefaultBranding(config = {}) {
     .some(key => /^#[0-9a-f]{6}$/i.test(String(config[key] || '')));
 }
 
-async function api(req, res, url) {
+async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
   if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, { version: SOFTWARE_VERSION, setupRequired: !store.state.config });
   if (req.method === 'GET' && url.pathname === '/api/branding') {
     const config = store.state.config || {};
@@ -1226,6 +1229,21 @@ async function api(req, res, url) {
   const context = requireSession(req, res);
   if (!context) return;
   const { username, account, isAdmin, permissions } = context;
+
+  if (req.method === 'GET' && url.pathname === '/api/admin/compliance') {
+    if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    const report = complianceReadiness(url.searchParams.get('profile') || '', {
+      ownerMfa: enabledMfaMethods(account).length > 0,
+      directTls: req.socket.encrypted === true,
+      negotiatedTls: req.socket.encrypted === true ? req.socket.getProtocol?.() : null,
+      updateTrustConfigured: Boolean(process.env.LIGHTNAS_UPDATE_MANIFEST_URL?.trim() && process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE?.trim()),
+      activityCount: Array.isArray(store.state.activity) ? store.state.activity.length : null,
+      backupCount: Array.isArray(store.state.backupJobs) ? store.state.backupJobs.length : null
+    });
+    if (!report) return send(res,400,{error:'Choose a supported compliance profile.'});
+    res.setHeader('Cache-Control','no-store');
+    return send(res,200,report);
+  }
 
   if (url.pathname === '/api/migration/datasets/preflight' && req.method === 'POST') {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
@@ -2515,6 +2533,37 @@ async function api(req, res, url) {
     return send(res, 202, result);
   }
 
+  if (req.method === 'POST' && ['/api/backups/s3/recovery/list', '/api/backups/s3/recovery/details', '/api/backups/s3/recovery/download', '/api/backups/s3/recovery/verify'].includes(url.pathname)) {
+    if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
+    if (!s3BackupApproval) return send(res, 409, { error: 'Native S3 recovery is not configured on this appliance.' });
+    const action = url.pathname.split('/').at(-1);
+    const result = await s3BackupApproval[action](context.session, await bodyJson(req));
+    if (!result.bytes) return send(res, result.status, result.body);
+    const encodedName = encodeURIComponent(result.name).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="lightnas-restore"; filename*=UTF-8''${encodedName}`,
+      'Content-Length': result.bytes.length,
+      'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    });
+    return res.end(result.bytes);
+  }
+
+  if (req.method === 'POST' && ['/api/backups/s3/preview', '/api/backups/s3/run'].includes(url.pathname)) {
+    if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
+    if (!s3BackupApproval?.fileJobsEnabled) return send(res, 409, { error: 'Native S3 file jobs are not configured on this appliance.' });
+    const action = url.pathname.endsWith('/preview') ? 'preview' : 'execute';
+    const result = await s3BackupApproval[action](context.session, await bodyJson(req));
+    return send(res, result.status, result.body);
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/backups/s3/check') {
+    if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
+    if (Object.keys(await bodyJson(req)).length) return send(res, 400, { error: 'Use the S3 destination configured on the host.' });
+    return send(res, 200, await checkS3BackupDestination());
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/backups/jobs') {
     if (!requirePermission(res, permissions, 'backup.manage')) return;
     return send(res, 200, { jobs: store.state.backupJobs || [] });
@@ -2618,6 +2667,7 @@ async function api(req, res, url) {
         performanceTabsTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsTextColor || '')) ? store.state.config.performanceTabsTextColor : (store.state.config.contentTextColor || '#242b32'),
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
+        ...(isAdmin && !context.apiToken && context.session && s3BackupApproval ? { nativeS3Recovery: true, ...(s3BackupApproval.fileJobsEnabled ? { nativeS3FileJobs: true } : {}) } : {}),
         permissions,
         timezone: store.state.config.timezone,
         avatar: Boolean(account.avatarExt),
@@ -3203,6 +3253,8 @@ function bridgeWebSocketToProcess(ws, process) {
 }
 
 export function createServer(options = {}) {
+  const checkS3BackupDestination = createHostS3BackupProbe(options.s3Backup);
+  const s3BackupApproval = createHostS3BackupApproval(options.s3Backup);
   // Authenticated 2 MiB file chunks have their own bounded per-peer budget;
   // normal API calls remain capped at 240/min and cannot be starved by uploads.
   const apiRateAllowed = createApiRateLimiter();
@@ -3223,7 +3275,7 @@ export function createServer(options = {}) {
       const hostileOrigin = Boolean(req.headers.origin) && !sameOrigin(req);
       if (url.pathname.startsWith('/api/') && !bearer && (hostileOrigin || fetchSite === 'cross-site')) send(res, 403, { error: 'Cross-site API requests are not allowed.' });
       else if (url.pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(req.method) && req.headers['x-lightnas-request'] !== '1' && !bearer) send(res, 403, { error: 'This request must originate from the LightNAS interface or use a scoped API token.' });
-      else if (url.pathname.startsWith('/api/')) await api(req, res, url);
+      else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval);
       else await staticAsset(req, res, url);
     } catch (error) {
       const status = error.status || ({ ENOENT: 404, EEXIST: 409, ENOTEMPTY: 409, EACCES: 403 }[error.code] || 500);
