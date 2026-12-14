@@ -85,6 +85,22 @@ void app.whenReady().then(async()=>{
   await click('stop');
   await until(async()=>await status()==='Folder selected. Sync is stopped.');
 
+  await writeFile(join(folder,'approved.txt'),'local offline edit');
+  await writeFile(join(f.root,'approved.txt'),'different NAS edit');
+  if (uploads) await writeFile(join(f.root,'local-only.txt'),'NAS-only edit');
+  await click('start');
+  await until(async()=>(await status()).includes('1 with changes on both sides. Both copies kept.'));
+  if (uploads) {
+    assert.match(await status(),/1 with edits to existing files/);
+    assert.equal(await readFile(join(folder,'local-only.txt'),'utf8'),'new local file');
+    assert.equal(await readFile(join(f.root,'local-only.txt'),'utf8'),'NAS-only edit');
+  }
+  assert.equal(await readFile(join(folder,'approved.txt'),'utf8'),'local offline edit');
+  assert.equal(await readFile(join(f.root,'approved.txt'),'utf8'),'different NAS edit');
+  await click('stop');
+  await until(async()=>await status()==='Folder selected. Sync is stopped.');
+  console.log('Existing-file edits and conflicts: visible after sync restart, both versions preserved.');
+
   await f.desktopStore.revokeDeviceGrants('gus',deviceId);
   await writeFile(join(f.root,'after-revoke.txt'),'should not sync');
   await writeFile(join(folder,'after-revoke-local.txt'),'should not upload');

@@ -7,7 +7,11 @@ function render(state) {
   const sync=state.sync??{};
   const running=['starting','checked','retrying'].includes(sync.status);
   const blocked=working || !!state.busy;
-  const messages={starting:'Starting sync…',checked:'Checked. '+(sync.pending??0)+' pending, '+(sync.held??0)+' need attention.',
+  const forReview=[
+    sync.conflicts ? sync.conflicts+' with changes on both sides. Both copies kept.' : '',
+    sync.existingEdits ? sync.existingEdits+' with edits to existing files. Edits not synced in this preview.' : '',
+  ].filter(Boolean).join(' ');
+  const messages={starting:'Starting sync…',checked:'Checked. '+(sync.pending??0)+' pending, '+(sync.held??0)+' need attention.'+(forReview?' '+forReview:''),
     retrying:'Can’t reach LightNAS right now. Retrying automatically.',paused:'Sync paused. Check the NAS access or connection.'};
   const label=!configured?'Preview is not connected to a test NAS.':
     state.paired?(messages[sync.status]??(state.folderSelected?'Folder selected. Sync is stopped.':'Paired. Choose a folder.')):
