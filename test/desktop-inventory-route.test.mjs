@@ -1,3 +1,5 @@
+import { scanDesktopFolder } from "../desktop/sync-scan.mjs";
+import { downloadMissingDesktopFile } from "../desktop/sync-download-create.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -112,4 +114,35 @@ test('the planned file passes through the dedicated TLS download into verified s
   assert.equal((await fixture.call({path:desktopDownloadPath+'?path=approved.txt',bearer:'generic-api-key'})).status,403);
   fixture.record.revoked=true;
   await assert.rejects(withVerifiedNasDownload(options,()=>assert.fail('revoked access')),/authorized/);
+});
+
+test('verified HTTPS download creates a file in the visible folder without overwriting local data', async t => {
+  const fixture = await setup(t);
+  const localRoot = join(fixture.dir,'visible');
+  await mkdir(localRoot);
+  await mkdir(join(fixture.root,'Folder'));
+  await writeFile(join(fixture.root,'Folder','report.txt'),'from NAS');
+  const baseline = {complete:true,files:new Map()};
+  const remote = await fetchDesktopNasInventory(fixture.client);
+  const plan = planDesktopSync({baseline,local:await scanDesktopFolder(localRoot),remote});
+  const run = (row, extra) => downloadMissingDesktopFile({
+    client:fixture.client, localRoot, stagingDirectory:fixture.dir, row, size:remote.sizes.get(row.path), ...extra,
+  });
+  const nested = plan.find(row => row.path === 'Folder/report.txt');
+  const approved = plan.find(row => row.path === 'approved.txt');
+  await assert.rejects(run(nested,{stagingDirectory:localRoot}),/outside the visible/);
+  await mkdir(join(localRoot,'folder'));
+  assert.equal((await run(nested)).status,'destination-name-conflict');
+  await rm(join(localRoot,'folder'),{recursive:true});
+  assert.equal((await run(nested)).status,'copied');
+  assert.equal(await readFile(join(localRoot,'Folder','report.txt'),'utf8'),'from NAS');
+  assert.equal(planDesktopSync({baseline,local:await scanDesktopFolder(localRoot),remote})
+    .find(row => row.path === nested.path).action,'in-sync');
+  await writeFile(join(localRoot,'approved.txt'),'late local edit');
+  assert.equal((await run(approved)).status,'destination-exists');
+  assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'late local edit');
+  assert.equal((await run({...approved,local:approved.remote})).status,'replacement-not-supported');
+  await writeFile(join(fixture.root,'approved.txt'),'change');
+  await assert.rejects(run(approved),/verified inventory/);
+  assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'late local edit');
 });

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants, createReadStream, createWriteStream } from 'node:fs';
-import { link, lstat, mkdir, mkdtemp, open, realpath, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, open, opendir, realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -30,6 +30,27 @@ export async function transferMissingDesktopFile({ localRoot, remoteRoot, row, s
   if (inside(local,remote) || inside(remote,local)) throw new Error('Sync roots must not overlap.');
   const [source, destination] = row.action === 'upload' ? [local,remote] : [remote,local];
   const from = join(source,...parts);
+  return publishMissingFile({ from, destination, parts, expected, signal });
+}
+
+async function hasAlias(parent, name, signal) {
+  const key = name.normalize('NFC').toUpperCase();
+  for await (const child of await opendir(parent)) {
+    signal?.throwIfAborted();
+    if (child.name !== name && child.name.normalize('NFC').toUpperCase() === key) return true;
+  }
+  return false;
+}
+
+// Shared by the local transport and the verified HTTPS transport. Never
+// substitutes an overwrite for an unsupported or failed exclusive link.
+export async function publishMissingFile({ from, destination, parts, expected, signal }) {
+  signal?.throwIfAborted();
+  if (!Array.isArray(parts) || parts.some(part => typeof part !== 'string' || part.includes('/')) ||
+      !portableParts(parts.join('/')) || typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {
+    throw new Error('Invalid planned path or file identity.');
+  }
+  destination = await directory(destination);
   if (await realpath(from) !== from || !(await lstat(from)).isFile()) throw new Error('Planned source is no longer a regular file.');
   const staging = await mkdtemp(join(destination,'.lightnas-transfer-'));
   try {
@@ -54,10 +75,12 @@ export async function transferMissingDesktopFile({ localRoot, remoteRoot, row, s
     let parent = destination;
     for (const part of parts.slice(0,-1)) {
       signal?.throwIfAborted();
+      if (await hasAlias(parent,part,signal)) return { status:'destination-name-conflict' };
       const candidate = join(parent,part);
       await mkdir(candidate,{mode:0o700}).catch(error => { if (error.code !== 'EEXIST') throw error; });
       parent = await directory(candidate);
     }
+    if (await hasAlias(parent,parts.at(-1),signal)) return { status:'destination-name-conflict' };
     signal?.throwIfAborted();
     try { await link(tempPath,join(parent,parts.at(-1))); }
     catch (error) {
