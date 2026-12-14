@@ -123,12 +123,25 @@ export async function openNamespace(path, chunks) {
     if (!inode) throw Object.assign(Error('file not found'), {code:'ENOENT'});
     return inode;
   }
+  // Verify at the namespace boundary as well as in individual storage adapters.
+  async function verifiedChunk(id, length) {
+    const bytes = await chunks.get(id);
+    if (!Buffer.isBuffer(bytes) || bytes.length !== length ||
+        createHash('sha256').update(bytes).digest('hex') !== id)
+      throw fsError('LDS_CHECKSUM_MISMATCH','invalid chunk content');
+    return bytes;
+  }
+  async function publishChunk(bytes) {
+    const expected = createHash('sha256').update(bytes).digest('hex');
+    const id = await chunks.put(bytes);
+    if (id !== expected) throw fsError('LDS_CHECKSUM_MISMATCH','invalid chunk acknowledgement');
+    return id;
+  }
   async function read(name, fileMap = names, dirMap = dirs) {
     const inode = lookup(name,fileMap,dirMap);
     const parts = [];
     for (const [i,id] of inode.chunks.entries()) {
-      const b = await chunks.get(id);
-      if (b.length !== Math.min(1048576, inode.size - i * 1048576)) throw Error('invalid chunk length');
+      const b = await verifiedChunk(id, Math.min(1048576, inode.size - i * 1048576));
       parts.push(b);
     }
     return Buffer.concat(parts, inode.size);
@@ -142,9 +155,7 @@ export async function openNamespace(path, chunks) {
     const out = Buffer.alloc(count);
     for (let done = 0; done < count;) {
       const pos = offset + done, index = Math.floor(pos / 1048576);
-      const b = await chunks.get(inode.chunks[index]);
-      if (b.length !== Math.min(1048576, inode.size - index * 1048576))
-        throw Error('invalid chunk length');
+      const b = await verifiedChunk(inode.chunks[index], Math.min(1048576, inode.size - index * 1048576));
       const start = pos % 1048576, n = Math.min(count - done, b.length - start);
       b.copy(out, done, start, start + n);
       done += n;
@@ -162,7 +173,7 @@ export async function openNamespace(path, chunks) {
     requireParent(name);
     if (dirs.has(name)) throw fsError('EISDIR','path is a directory');
     const ids = [];
-    for (let i=0;i<bytes.length;i+=1048576) ids.push(await chunks.put(bytes.subarray(i,i+1048576)));
+    for (let i=0;i<bytes.length;i+=1048576) ids.push(await publishChunk(bytes.subarray(i,i+1048576)));
     const inode = {id:names.get(name)?.id ?? randomUUID(), size:bytes.length, chunks:ids};
     await commit({kind:'set',name,inode});
   }
@@ -177,12 +188,11 @@ export async function openNamespace(path, chunks) {
       if (prior === len && !touched) { ids.push(old.chunks[index]); continue; }
       const next = Buffer.alloc(len);
       if (prior && !(touched && lo === pos && hi === pos + len)) {
-        const b = await chunks.get(old.chunks[index]);
-        if (b.length !== prior) throw Error('invalid chunk length');
+        const b = await verifiedChunk(old.chunks[index], prior);
         b.copy(next, 0, 0, Math.min(prior, len));
       }
       if (touched) bytes.copy(next, lo - pos, lo - offset, hi - offset);
-      ids.push(await chunks.put(next));
+      ids.push(await publishChunk(next));
     }
     await commit({kind:'set',name,inode:{id:old.id,size,chunks:ids}});
   }
