@@ -31,6 +31,10 @@ export async function fetchDesktopNasInventory({ origin, identity, token, ca, si
   if (response.statusCode !== 200 || response.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json' ||
       (encoding && encoding !== 'identity')) {
     response.destroy();
+    if (response.statusCode===422 && response.headers['x-lightnas-inventory-status']==='scan-limit') {
+      throw Object.assign(new Error('The NAS share exceeds the current desktop inventory limit.'),
+        {status:422,code:'NAS_SYNC_SCAN_LIMIT'});
+    }
     throw Object.assign(new Error('The NAS did not return an authorized complete inventory.'), {status:response.statusCode});
   }
   const chunks = [];
@@ -38,7 +42,8 @@ export async function fetchDesktopNasInventory({ origin, identity, token, ca, si
   try {
     for await (const chunk of response) {
       length += chunk.length;
-      if (length > MAX_BYTES) throw new Error('NAS inventory exceeded the response size limit.');
+      if (length > MAX_BYTES) throw Object.assign(new Error('NAS inventory exceeded the response size limit.'),
+        {code:'NAS_SYNC_SCAN_LIMIT'});
       chunks.push(chunk);
     }
     signal.throwIfAborted();

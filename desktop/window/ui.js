@@ -12,7 +12,9 @@ function render(state) {
     sync.existingEdits ? sync.existingEdits+' with edits to existing files. Edits not synced in this preview.' : '',
   ].filter(Boolean).join(' ');
   const messages={starting:'Starting sync…',checked:'Checked. '+(sync.pending??0)+' pending, '+(sync.held??0)+' need attention.'+(forReview?' '+forReview:''),
-    retrying:'Can’t reach LightNAS right now. Retrying automatically.',paused:'Sync paused. Check the NAS access or connection.'};
+    retrying:'Can’t reach LightNAS right now. Retrying automatically.',paused:sync.reason==='nas-inventory-limit'?'Sync paused. This NAS share exceeds the preview’s scan limit.':
+      sync.reason==='local-inventory-limit'?'Sync paused. This local folder exceeds the preview’s scan limit.':
+      'Sync paused. Check the NAS access or connection.'};
   const label=!configured?'Preview is not connected to a test NAS.':
     state.paired?(messages[sync.status]??(state.folderSelected?'Folder selected. Sync is stopped.':'Paired. Choose a folder.')):
       'Ready to pair with the configured test NAS.';

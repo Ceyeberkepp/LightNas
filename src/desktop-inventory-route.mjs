@@ -64,8 +64,13 @@ export function createDesktopInventoryRoute({ lookupRecord, lookupScope, maxByte
       } else {
         send(res,200,doc);
       }
-    } catch {
-      send(res,503,{error:'A complete inventory was not available. No changes were applied.'});
+    } catch (error) {
+      if (error?.code==='SYNC_SCAN_LIMIT') {
+        send(res,422,{error:'Share exceeds the current desktop inventory limit.'},
+          {'X-LightNAS-Inventory-Status':'scan-limit'});
+      } else {
+        send(res,503,{error:'A complete inventory was not available. No changes were applied.'});
+      }
     } finally {
       res.off('close',abort);
       running = false;

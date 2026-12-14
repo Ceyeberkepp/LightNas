@@ -46,8 +46,9 @@ test('scope changes during scan and over-budget inventories never return a subse
   assert.equal((await revoked.call()).status,403);
   const limited=await setup(t,{maxBytes:2});
   const result=await limited.call();
-  assert.equal(result.status,503);
+  assert.equal(result.status,422);
   assert.equal(Object.hasOwn(result.body,'files'),false);
+  await assert.rejects(fetchDesktopNasInventory(limited.client),{code:'NAS_SYNC_SCAN_LIMIT'});
 });
 
 test('desktop client feeds an authenticated TLS inventory to the planner, not an empty substitute',async t=>{
@@ -425,4 +426,23 @@ test('review copy exports verified NAS bytes without touching originals or basel
   assert.deepEqual(await readFile(baseline),before);
   f.record.revoked=true;
   await assert.rejects(exportDesktopNasReviewCopy(request),{status:403});
+});
+
+test('worker pauses an over-budget share without changing local files or the saved baseline',async t=>{
+  const f=await setup(t,{maxBytes:12});
+  const [localRoot,stateDirectory,stagingDirectory]=['local','state','staging'].map(name=>join(f.dir,name));
+  await Promise.all([localRoot,stateDirectory,stagingDirectory].map(path=>mkdir(path)));
+  const config={client:f.client,localRoot,stateDirectory,stagingDirectory};
+  assert.equal((await runDesktopPullPass(config)).transfer.status,'copied');
+  const saved=join(stateDirectory,'baseline.json'), before=await readFile(saved);
+  await writeFile(join(f.root,'large.txt'),'bigger than the limit');
+  const reports=[];
+  const worker=createDesktopSyncWorker({config,onUpdate:event=>reports.push(event),
+    sleep:async()=>assert.fail('A limit should pause rather than retry.')});
+  const expected={status:'paused',reason:'nas-inventory-limit'};
+  assert.deepEqual(await worker.start(),expected);
+  assert.deepEqual(reports,[expected]);
+  assert.deepEqual(await readFile(saved),before);
+  assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'sample');
+  await assert.rejects(readFile(join(localRoot,'large.txt')),{code:'ENOENT'});
 });
