@@ -25,15 +25,18 @@ export function createDesktopPairingVault({ directory, origin, identity, deviceI
     trust: trust === undefined ? null : createHash('sha256').update(trust).digest('hex') };
   const path = join(directory, 'desktop-pairing.sealed');
   const privateFile = stat => platform === 'win32' || (stat.uid === process.getuid() && (stat.mode & 0o077) === 0);
+  async function privateDirectory() {
+    if (!['win32', 'darwin'].includes(platform)) throw unavailable();
+    const stat = await lstat(directory);
+    if (!stat.isDirectory() || !privateFile(stat) || await realpath(directory) !== resolve(directory)) throw unavailable();
+  }
   async function ready() {
-    if (!['win32', 'darwin'].includes(platform) ||
-        typeof safeStorage?.isAsyncEncryptionAvailable !== 'function' ||
+    if (typeof safeStorage?.isAsyncEncryptionAvailable !== 'function' ||
         typeof safeStorage?.encryptStringAsync !== 'function' ||
         typeof safeStorage?.decryptStringAsync !== 'function') throw unavailable();
     try { if (!await safeStorage.isAsyncEncryptionAvailable()) throw unavailable(); }
     catch { throw unavailable(); }
-    const stat = await lstat(directory);
-    if (!stat.isDirectory() || !privateFile(stat) || await realpath(directory) !== resolve(directory)) throw unavailable();
+    await privateDirectory();
   }
   const matches = value => value && Object.entries(binding).every(([key, expected]) => value[key] === expected);
   function credentials(value) {
@@ -59,6 +62,15 @@ export function createDesktopPairingVault({ directory, origin, identity, deviceI
         // Exclusive publication: an existing credential or link is not replaced.
         await link(temp, path);
       } finally { await unlink(temp); }
+    },
+    async forget() {
+      // Local only; this never contacts the NAS or affects other devices.
+      // Forget is available even if the OS no longer decrypts the old record.
+      await privateDirectory();
+      const stat = await lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (!stat) return;
+      if (!stat.isFile() || !privateFile(stat)) throw invalid();
+      await unlink(path);
     },
     async load() {
       await ready();

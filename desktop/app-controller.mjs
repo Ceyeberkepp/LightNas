@@ -19,19 +19,20 @@ async function existingFolder(path) {
 }
 
 // Main process only. The connection and native picker come from trusted setup,
-// not renderer IPC. Nothing is persisted until an OS credential store is wired.
+// not renderer IPC. Remembering a pairing is a separate explicit action.
 export function createDesktopAppController({
-  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,pickDirectory,revealDirectory,pickReviewDirectory,
+  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,pickDirectory,revealDirectory,pickReviewDirectory,pairingVault,
 }={}) {
   const url=new URL(origin);
   if (url.protocol!=='https:' || url.origin+'/'!==url.href || !id(expectedIdentity) ||
       !id(deviceId) || typeof pickDirectory!=='function') throw new Error('Invalid desktop app setup.');
   let proof,client,folder,worker,completion,busy;
-  let uploads=false,reviewAbort;
+  let uploads=false,reviewAbort,remembered=false;
   let review=new Map();
   let sync={status:'stopped'};
   const status=()=>({paired:!!client,folderSelected:!!folder,uploads:!!client && uploads,
     busy:busy??null,sync:{...sync},
+    ...(pairingVault?{remembered}:{}),
     ...(!completion && review.size?{review:[...review].map(([id,row])=>({id,path:row.path}))}:{}),
   });
   const idle=()=>{
@@ -61,6 +62,49 @@ export function createDesktopAppController({
       } finally {
         busy=undefined;
       }
+      return status();
+    },
+    async restorePairing() {
+      idle();
+      if (!pairingVault || client || proof) throw new Error('Cannot restore a pairing now.');
+      busy='restoring-pairing';
+      try {
+        const saved=await pairingVault.load();
+        if (saved) {
+          client=saved;
+          uploads=!!saved.createToken;
+          remembered=true;
+        }
+      } finally { busy=undefined; }
+      return status();
+    },
+    async rememberPairing(confirmRemember) {
+      idle();
+      if (!pairingVault || !client || remembered || typeof confirmRemember!=='function') {
+        throw new Error('Cannot remember this pairing.');
+      }
+      busy='remembering-pairing';
+      try {
+        if (await confirmRemember()===true) {
+          await pairingVault.save(client);
+          remembered=true;
+        }
+      } finally { busy=undefined; }
+      return status();
+    },
+    async forgetPairing(confirmForget) {
+      idle();
+      if (!pairingVault || typeof confirmForget!=='function') throw new Error('Cannot forget this pairing.');
+      busy='forgetting-pairing';
+      try {
+        if (await confirmForget()===true) {
+          await pairingVault.forget();
+          client=proof=folder=undefined;
+          uploads=remembered=false;
+          review.clear();
+          sync={status:'stopped'};
+        }
+      } finally { busy=undefined; }
       return status();
     },
     async chooseFolder() {

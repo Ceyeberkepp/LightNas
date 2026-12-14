@@ -4,6 +4,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createDesktopPairingVault } from '../desktop/pairing-vault.mjs';
+import { createDesktopAppController } from "../desktop/app-controller.mjs";
 import { createDesktopPairingProof } from '../desktop/pairing-proof.mjs';
 import { redeemDesktopPairing } from '../desktop/pairing-client.mjs';
 import { fetchDesktopNasInventory } from '../desktop/nas-inventory.mjs';
@@ -77,4 +78,49 @@ test('protected pairing reloads with the exact enrollment; the NAS still enforce
     await assert.rejects(vault.save(client), { code: 'EEXIST' });
     assert.equal(await readFile(other, 'utf8'), 'untouched');
   }
+});
+
+test('remember requires consent; reopening stays stopped and forgetting only removes this device’s local pairing', async t => {
+  const nas = await setup(t, { portable: process.platform !== 'linux' });
+  const directory = join(nas.dir, 'controller-vault');
+  await mkdir(directory, { mode: 0o700 });
+  const {origin, ca, identity} = nas.client;
+  const deviceId = 'remember-fixture';
+  const options = { directory: await realpath(directory), origin, ca, identity, deviceId,
+    platform: 'win32', safeStorage: mockKeyStore() };
+  const app = pairingVault => createDesktopAppController({
+    origin, ca, expectedIdentity: identity, deviceId, pairingVault,
+    pickDirectory: () => { throw new Error('Restoring must not choose a folder.'); },
+  });
+  const vault = createDesktopPairingVault(options);
+  const first = app(vault);
+  const {challenge} = first.beginPairing(true);
+  const approval = await pairCall(nas, desktopPairApprovePath,
+    { shareId: 'share', deviceId, challenge, allowUploads: true },
+    { Origin: 'https://fixture.nas', Cookie: 'session=fixture', 'X-CSRF-Token': 'fixture-session-proof' });
+  assert.equal(approval.status, 201);
+  await first.completePairing(approval.body.id);
+  assert.equal(await vault.load(), null);
+  assert.equal((await first.rememberPairing(async () => false)).remembered, false);
+  assert.equal(await vault.load(), null);
+  const pending = first.rememberPairing(async () => true);
+  await assert.rejects(first.forgetPairing(async () => true), /current desktop operation/);
+  assert.equal((await pending).remembered, true);
+
+  const reopenedVault = createDesktopPairingVault(options);
+  const credential = await reopenedVault.load();
+  const reopened = app(reopenedVault);
+  assert.equal(reopened.status().paired, false);
+  const restored = await reopened.restorePairing();
+  assert.deepEqual(restored, {paired:true, folderSelected:false, uploads:true, busy:null,
+    sync:{status:'stopped'}, remembered:true});
+  assert.throws(() => reopened.start(), /choose a local folder/);
+  assert.equal((await reopened.forgetPairing(async () => false)).remembered, true);
+  const forgotten = await reopened.forgetPairing(async () => true);
+  assert.equal(forgotten.paired, false);
+  assert.equal(forgotten.remembered, false);
+  assert.equal(await reopenedVault.load(), null);
+  assert.equal((await fetchDesktopNasInventory(credential)).files.has('approved.txt'), true,
+    'local forget is not NAS revocation');
+  assert.equal((await app(reopenedVault).restorePairing()).paired, false);
 });
