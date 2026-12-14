@@ -72,21 +72,24 @@ test('background settings lookup does not erase a key being typed',async()=>{
   assert.equal(f.input.value,'typed-data');
 });
 
-test('submitting a license keeps Admin Center Settings selected', async () => {
+test('submitting a license keeps Settings selected and blocks duplicate verification across remounts', async () => {
   const state={view:'admin',adminSection:'settings',software:{version:'test'}};
   const rendered=[], messages=[], supportRefresh=[], fields={};
-  const target={error:{textContent:'old error'},elements:{licenseKey:{value:'fixture-key'}},
-    reset(){this.elements.licenseKey.value='';}};
-  let submit=null;
+  const makeForm=(key)=>({error:{textContent:'old error'},button:{disabled:false},isConnected:true,elements:{licenseKey:{value:key}},
+    reset(){this.elements.licenseKey.value='';},
+    addEventListener(kind,fn){assert.equal(kind,'submit');this.submit=fn;}});
+  const target=makeForm('fixture-key');
+  let visible=target, finishVerification, posts=0;
   const context=vm.createContext({
     state,
-    $:selector=>selector==='[data-license-form]'
-      ? {addEventListener:(kind,fn)=>{assert.equal(kind,'submit');submit=fn;}}
-      : selector==='.form-error' ? target.error : fields[selector] ||= {},
+    $:(selector,root)=>selector==='[data-license-form]' ? visible
+      : selector==='.form-error' ? root.error
+      : selector==='button[type="submit"]' ? root.button : fields[selector] ||= {},
     request:async (path,options)=>{
       if (path === '/api/license/verify') {
         assert.equal(options.method,'POST');
-        return {edition:'enterprise',verified:true};
+        posts++;
+        return new Promise(resolve=>{finishVerification=resolve;});
       }
       if (path === '/api/license') return {edition:'enterprise',verified:true,instanceId:'test-instance'};
       assert.equal(path,'/api/software');
@@ -101,7 +104,19 @@ test('submitting a license keeps Admin Center Settings selected', async () => {
   const end=app.indexOf("  $('[data-action=\"open-logs-modal\"]'",begin);
   assert.ok(begin>=0 && end>begin);
   vm.runInContext(source+app.slice(begin,end),context);
-  await submit({currentTarget:target,preventDefault(){}});
+  const submission=target.submit({currentTarget:target,preventDefault(){}});
+  assert.equal(target.button.disabled,true);
+  assert.equal(vm.runInContext('licenseVerificationPending',context),true);
+  target.isConnected=false;
+  visible=makeForm('next-key');
+  vm.runInContext(app.slice(begin,end),context);
+  await visible.submit({currentTarget:visible,preventDefault(){}});
+  assert.equal(posts,1);
+  visible.button.disabled=true;
+  finishVerification({edition:'enterprise',verified:true});
+  await submission;
+  assert.equal(visible.button.disabled,false);
+  assert.equal(visible.elements.licenseKey.value,'next-key');
   assert.equal(state.adminSection,'settings');
   await flush();
   assert.deepEqual(rendered,[]);

@@ -2552,6 +2552,7 @@ function refreshVisibleSoftwareSummary() {
   if (update) update.disabled = !(state.software?.updateAvailable && state.software?.updateEnabled);
 }
 
+let licenseVerificationPending = false;
 let softwareLicenseLoad = null;
 let softwareLicenseRevision = 0;
 function loadSoftwareAndLicense(check = false) {
@@ -2693,7 +2694,7 @@ function settingsView() {
         </div>
         ${canSoftwareManage ? `<form data-license-form class="license-verify-form">
           <label>Premium / Enterprise license key<input name="licenseKey" type="password" autocomplete="off" placeholder="Enter license key when your authentication server is ready"></label>
-          <button class="secondary" type="submit">Verify edition</button>
+          <button class="secondary" type="submit" ${licenseVerificationPending ? 'disabled' : ''}>Verify edition</button>
           <div class="form-error" role="alert"></div>
         </form>` : ''}
         <p class="module-note"><b>Update repository:</b> <span data-software-status="message">${escapeHtml(displayedSoftware.message)}</span> Community NAS functions remain available without a paid activation. Premium and Enterprise activation requires a configured HTTPS license server and a valid signed receipt. Existing license terms remain in effect until updated and approved.</p>
@@ -3452,7 +3453,8 @@ function bindViewActions() {
     const form = event.currentTarget;
     const error = $('.form-error', form);
     const button = $('button[type="submit"]', form);
-    if (button?.disabled) return;
+    if (licenseVerificationPending || button?.disabled) return;
+    licenseVerificationPending = true;
     if (button) button.disabled = true;
     error.textContent = '';
     try {
@@ -3467,8 +3469,16 @@ function bindViewActions() {
       void loadSupportStatus(true);
       if (softwareSettingsVisible()) void loadSoftwareAndLicense().catch(() => {});
       toast(`LightNAS ${activatedEdition} edition verified.`);
-    } catch (problem) { error.textContent = problem.message; }
-    finally { if (button) button.disabled = false; }
+    } catch (problem) {
+      if (form.isConnected) error.textContent = problem.message;
+      else toast(problem.message);
+    } finally {
+      licenseVerificationPending = false;
+      if (button) button.disabled = false;
+      const visibleForm = $('[data-license-form]', $('#content'));
+      const visibleButton = visibleForm ? $('button[type="submit"]', visibleForm) : null;
+      if (visibleButton) visibleButton.disabled = false;
+    }
   });
   $('[data-action="open-logs-modal"]', $('#content'))?.addEventListener('click', async () => { if (state.logs === null) { try { state.logs = (await request('/api/logs?limit=500')).logs || []; } catch (error) { toast(error.message); return; } } openLogsModal(); });
   $('[data-action="refresh-logs"]', $('#content'))?.addEventListener('click', async event => { event.currentTarget.disabled = true; try { state.logs = (await request('/api/logs?limit=500')).logs || []; render(state.view); } catch (error) { toast(error.message); } });
