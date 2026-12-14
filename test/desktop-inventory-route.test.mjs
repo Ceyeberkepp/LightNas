@@ -1,3 +1,4 @@
+import { uploadMissingDesktopFile } from "../desktop/nas-create.mjs";
 import { issueDesktopCreateGrant } from "../src/desktop-create-grant.mjs";
 import { createDesktopCreateRoute, desktopCreatePath } from "../src/desktop-create-route.mjs";
 import { runDesktopPullPass } from "../desktop/sync-pull-pass.mjs";
@@ -217,4 +218,30 @@ test('a create scope revoked before publication leaves no visible file',async t=
   const f=await setup(t,{revokeDuringCreate:true});
   assert.equal((await upload(f)).status,403);
   await assert.rejects(readFile(join(f.root,'new.txt')),{code:'ENOENT'});
+});
+
+test('desktop planner sends a verified local file to the test NAS and reconciles its next inventory', async t=>{
+  const f=await setup(t);
+  const localRoot=join(f.dir,'visible');
+  await mkdir(localRoot);
+  const source=join(localRoot,'from desktop.txt');
+  await writeFile(source,'desktop data');
+  const local=await scanDesktopFolder(localRoot);
+  const remote=await fetchDesktopNasInventory(f.client);
+  const baseline={complete:true,files:new Map()};
+  const row=planDesktopSync({baseline,local,remote}).find(row=>row.action==='upload');
+  const opts={client:{...f.client,createToken:f.writeGrant.secret},localRoot,stagingDirectory:f.dir,
+    row,size:local.sizes.get(row.path)};
+  await assert.rejects(uploadMissingDesktopFile({...opts,client:{...opts.client,ca:undefined}}));
+  await assert.rejects(readFile(join(f.root,row.path)),{code:'ENOENT'});
+  await writeFile(source,'changed data');
+  assert.equal((await uploadMissingDesktopFile(opts)).status,'source-changed');
+  await assert.rejects(readFile(join(f.root,row.path)),{code:'ENOENT'});
+  await writeFile(source,'desktop data');
+  const result=await uploadMissingDesktopFile(opts);
+  assert.deepEqual(result,{status:'created',path:row.path,sha256:row.local,size:opts.size});
+  assert.equal(await readFile(join(f.root,row.path),'utf8'),'desktop data');
+  const latest=await fetchDesktopNasInventory(f.client);
+  assert.equal(planDesktopSync({baseline,local,remote:latest}).find(item=>item.path===row.path).action,'in-sync');
+  await assert.rejects(uploadMissingDesktopFile(opts),{status:409});
 });
