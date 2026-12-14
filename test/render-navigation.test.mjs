@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {ldsWorkspaceMarkup} from '../public/lds-workspace.js';
 
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const softwareVisibilitySource = source.slice(source.indexOf('function softwareSettingsVisible()'), source.indexOf('function licenseSummary('));
 const renderSource = source.slice(source.indexOf('function render(view) {'), source.indexOf('function openMigrationWizardWindow()'));
 
 test('render updates every navigation item and reaches action binding', () => {
@@ -42,7 +43,7 @@ test('render updates every navigation item and reaches action binding', () => {
     }
   });
   const ldsViewSource = source.slice(source.indexOf('function ldsView() {'), source.indexOf('async function loadLdsCluster('));
-  vm.runInContext(ldsViewSource + renderSource+';render("home");',sandbox);
+  vm.runInContext(ldsViewSource + softwareVisibilitySource + renderSource+';render("home");',sandbox);
   assert.equal(content.dataset.currentView,'home');
   assert.equal(content.innerHTML,'<h1>Overview</h1>');
   assert.deepEqual(actions,['bind','sync support navigation','load support status','load compliance']);
