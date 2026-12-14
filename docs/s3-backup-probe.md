@@ -96,7 +96,11 @@ by this check. A source revision is not an authorization token; the admin API re
 The file job API is disabled unless the host sets
 `LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS=1` together with the S3 destination and
 credentials above, an approved `LIGHTNAS_S3_BACKUP_SOURCE_ROOT`, and a separate
-private `LIGHTNAS_S3_BACKUP_CATALOG_ROOT`. The latter two cannot overlap.
+private `LIGHTNAS_S3_BACKUP_CATALOG_ROOT`. Both directories must already exist at their canonical paths, and cannot overlap.
+Use a service-owned private catalog directory, separate from source data. If a
+configured directory is replaced while LightNAS is running, new writes stop
+until the configuration is reviewed and the service restarted. The host
+operator remains responsible for keeping bind mounts separated.
 The admin-only preview accepts a relative logical file path and shows the exact
 destination. Execution requires affirmative, single-use confirmation in the
 same authenticated browser session, within two minutes. If the source changes

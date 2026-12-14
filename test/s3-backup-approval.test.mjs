@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHostS3BackupApproval, createS3BackupApproval } from '../src/s3-backup-approval.mjs';
@@ -166,4 +166,34 @@ test('staging capacity failure is reported without private paths and consumes th
  assert.match(failed.body.error,/staging space/);
  assert.doesNotMatch(failed.body.error,/\/private\/catalog/);
  assert.equal((await approval.execute(session,expected)).status,409);
+});
+
+test('host file jobs require canonical, separate roots and stop when a configured root is replaced', async t => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'lightnas-s3-roots-')));
+  t.after(() => rm(temp, {recursive:true,force:true}));
+  const source = join(temp,'data'), catalog = join(temp,'catalog'), alias = join(temp,'alias');
+  await mkdir(source);
+  await mkdir(catalog,{mode:0o700});
+  await writeFile(join(source,'fixture.txt'),'disposable data');
+  await symlink(temp,alias);
+  const env = {
+    LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS:'1',
+    LIGHTNAS_S3_BACKUP_SOURCE_ROOT:source, LIGHTNAS_S3_BACKUP_CATALOG_ROOT:catalog,
+    LIGHTNAS_S3_BACKUP_ENDPOINT:'https://storage.fixture.invalid', LIGHTNAS_S3_BACKUP_REGION:'local',
+    LIGHTNAS_S3_BACKUP_BUCKET:'test-fixture', LIGHTNAS_S3_BACKUP_PREFIX:'backup',
+    LIGHTNAS_S3_BACKUP_ACCESS_KEY_ID:'test-id', LIGHTNAS_S3_BACKUP_SECRET_ACCESS_KEY:'fixture',
+  };
+  const calls = [];
+  const fetchImpl = (...args) => { calls.push(args); throw new Error('No provider operations expected'); };
+  assert.equal(createHostS3BackupApproval({env:{...env,LIGHTNAS_S3_BACKUP_CATALOG_ROOT:join(alias,'catalog')},fetchImpl}),null);
+  const approvals = createHostS3BackupApproval({env,fetchImpl});
+  assert.ok(approvals);
+  const session = {};
+  const preview = await approvals.preview(session,{path:'fixture.txt'});
+  assert.equal(preview.status,200);
+  await rename(catalog,join(temp,'previous-catalog'));
+  await mkdir(catalog,{mode:0o700});
+  assert.equal((await approvals.execute(session,{approvalId:preview.body.approvalId,confirmed:true})).status,422);
+  assert.equal((await approvals.preview(session,{path:'fixture.txt'})).status,422);
+  assert.deepEqual(calls,[]);
 });

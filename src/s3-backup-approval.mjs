@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { lstatSync, realpathSync } from 'node:fs';
+import { assertPrivateBackupRoot } from './s3-backup-local-state.mjs';
 import { createS3BackupCatalog } from './s3-backup-catalog.mjs';
 import { createS3FileBackupJob } from './s3-backup-file-job.mjs';
 import { createS3BackupSource, S3_SPOOL_CAPACITY } from './s3-backup-source.mjs';
@@ -12,7 +14,7 @@ const unavailable = status => reply(status, { error: 'This native S3 backup appr
 
 // Instantiated only from trusted host configuration. The route passes the
 // authenticated server-side session object, never a session ID from a request.
-export function createS3BackupApproval({ source, job, destination, now = Date.now }) {
+export function createS3BackupApproval({ source, job, destination, now = Date.now, verifyRoots = () => {} }) {
   const requests = new Map();
   const target = Object.freeze({ ...destination });
   let running = false;
@@ -51,7 +53,7 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
       sweep(now());
       if (requests.size >= MAX_PREVIEWS) return unavailable(429);
       let review;
-      try { review = await source.preview(input.path); }
+      try { verifyRoots(); review = await source.preview(input.path); }
       catch { return reply(422, { error: 'The source file is unavailable or outside the approved file policy.' }); }
       const timestamp = now();
       sweep(timestamp);
@@ -75,6 +77,7 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
       requests.delete(input.approvalId);
       running = true;
       try {
+        verifyRoots();
         const point = await source.backupReviewed(job, entry.review);
         return reply(201, { recoveryPointId: point.id, createdAt: point.createdAt });
       } catch (error) {
@@ -90,6 +93,22 @@ export function createS3BackupApproval({ source, job, destination, now = Date.no
   });
 }
 
+const overlaps = (a,b) => a===b || a.startsWith(b+'/') || b.startsWith(a+'/');
+function pinLocalRoot(path) {
+  assertPrivateBackupRoot(path);
+  const original = lstatSync(path, { bigint:true });
+  if (!original.isDirectory() || realpathSync(path)!==path) {
+    throw new TypeError('Native S3 requires a canonical local directory.');
+  }
+  return () => {
+    const current = lstatSync(path,{ bigint:true });
+    if (!current.isDirectory() || current.dev!==original.dev || current.ino!==original.ino || realpathSync(path)!==path) {
+      throw new TypeError('Native S3 directory no longer matches its configured location.');
+    }
+    return current;
+  };
+}
+
 export function createHostS3BackupApproval({ env = process.env, fetchImpl, now } = {}) {
   if (env.LIGHTNAS_S3_BACKUP_ENABLE_FILE_JOBS !== '1') return null;
   const sourceRoot = env.LIGHTNAS_S3_BACKUP_SOURCE_ROOT;
@@ -99,15 +118,22 @@ export function createHostS3BackupApproval({ env = process.env, fetchImpl, now }
     prefix: env.LIGHTNAS_S3_BACKUP_PREFIX, ownerAccountId: env.LIGHTNAS_S3_BACKUP_OWNER };
   const credentials = { accessKeyId: env.LIGHTNAS_S3_BACKUP_ACCESS_KEY_ID,
     secretAccessKey: env.LIGHTNAS_S3_BACKUP_SECRET_ACCESS_KEY, sessionToken: env.LIGHTNAS_S3_BACKUP_SESSION_TOKEN };
-  if (!sourceRoot || !catalogRoot || sourceRoot === catalogRoot || sourceRoot.startsWith(catalogRoot + '/') ||
-      catalogRoot.startsWith(sourceRoot + '/') || !credentials.accessKeyId || !credentials.secretAccessKey) return null;
+  if (!sourceRoot || !catalogRoot || overlaps(sourceRoot,catalogRoot) || !credentials.accessKeyId || !credentials.secretAccessKey) return null;
   try {
+    const sourceIdentity = pinLocalRoot(sourceRoot), catalogIdentity = pinLocalRoot(catalogRoot);
+    const verifyRoots = () => {
+      const a = sourceIdentity(), b = catalogIdentity();
+      if ((a.dev===b.dev && a.ino===b.ino) || b.uid!==BigInt(process.getuid()) || (b.mode & 0o077n)!==0n) {
+        throw new TypeError('Use separate backup directories and a service-owned private catalog.');
+      }
+    };
+    verifyRoots();
     const catalog = createS3BackupCatalog(catalogRoot);
     const largeFiles = env.LIGHTNAS_S3_BACKUP_LARGE_FILES === '1';
     const source = createS3BackupSource(sourceRoot, { spoolRoot: catalogRoot, largeFiles });
     const job = createS3FileBackupJob({ catalog, destination, credentials, configuredEndpoint, fetchImpl, largeFiles });
     const endpoint = configuredEndpoint === undefined ? `https://s3.${destination.region}.amazonaws.com` : new URL(configuredEndpoint).origin;
-    return createS3BackupApproval({ source, job, now,
+    return createS3BackupApproval({ source, job, now, verifyRoots,
       destination: { endpoint, bucket: destination.bucket, prefix: destination.prefix, region: destination.region } });
   } catch {
     return null;
