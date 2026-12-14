@@ -59,6 +59,7 @@ test('native S3 backup and verified recovery run over trusted HTTPS with SigV4 c
   const objects = new Map();
   const requests = [];
   const errors = [];
+  let ignoreConditionalWrites = false;
   const server = createServer({ key: await readFile(keyPath), cert: await readFile(certPath) }, async (req, res) => {
     try {
       const chunks = [];
@@ -72,7 +73,7 @@ test('native S3 backup and verified recovery run over trusted HTTPS with SigV4 c
         assert.equal(req.headers['if-none-match'], '*');
         assert.equal(req.headers['x-amz-checksum-sha256'], digest(body, 'base64'));
         assert.match(req.url, new RegExp('/' + digest(body) + '$'));
-        if (objects.has(req.url)) { res.writeHead(412).end(); return; }
+        if (objects.has(req.url) && !ignoreConditionalWrites) { res.writeHead(412).end(); return; }
         objects.set(req.url, body);
         res.writeHead(200).end();
         return;
@@ -148,8 +149,17 @@ test('native S3 backup and verified recovery run over trusted HTTPS with SigV4 c
   const smokeResult = JSON.parse(smoke.stdout);
   assert.equal(smokeResult.state, 'provider-smoke-passed');
   assert.equal(smokeResult.recovery, 'staged-from-export');
-  assert.deepEqual(requests.slice(beforeSmoke), ['HEAD', 'PUT', 'PUT', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'GET']);
-  assert.equal(objects.size, 4);
+  assert.ok(smokeResult.recoveredBytes > 8 * 1024 * 1024);
+  assert.deepEqual(requests.slice(beforeSmoke), [
+    'HEAD', 'PUT', 'PUT', 'PUT', 'PUT', 'PUT', 'GET', 'PUT', 'GET', 'PUT', 'GET', 'GET', 'GET', 'GET',
+  ]);
+  assert.equal(objects.size, 5);
+  ignoreConditionalWrites = true;
+  const beforeRejected = requests.length;
+  await assert.rejects(exec(process.execPath, ['scripts/qa-native-s3-provider.mjs'], {
+    env: { ...recoveryEnv, LIGHTNAS_S3_PROVIDER_SMOKE: '1' }, cwd, timeout: 8000,
+  }), error => error.code === 1 && error.stdout === '' && /sequential conditional write/.test(error.stderr));
+  assert.deepEqual(requests.slice(beforeRejected), ['HEAD', 'PUT', 'PUT']);
   assert.deepEqual(errors, []);
 
 });
