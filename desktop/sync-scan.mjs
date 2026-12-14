@@ -11,14 +11,17 @@ const changed = () => Object.assign(new Error('Sync folder changed during the sc
 
 // No partial inventory is returned. The caller owns selecting and authorizing
 // the sync root. A scan doesn't replace checking preconditions at commit time.
-export async function scanDesktopFolder(root, { signal } = {}) {
+export async function scanDesktopFolder(root, { signal, maxEntries = MAX_ENTRIES, maxBytes = Number.MAX_SAFE_INTEGER } = {}) {
+  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > MAX_ENTRIES ||
+      !Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error('Invalid sync inventory limits.');
   signal?.throwIfAborted();
   if (typeof root !== 'string' || !isAbsolute(root)) throw new Error('Select a trusted absolute sync folder.');
   const directory = await realpath(root);
   if (directory !== resolve(root)) throw new Error('Choose a sync folder without symlink ancestors.');
   const files = new Map();
+  const sizes = new Map();
   const observed = new Map();
-  let entries = 0;
+  let entries = 0, scannedBytes = 0n;
 
   async function walk(folder, relative, depth) {
     signal?.throwIfAborted();
@@ -30,7 +33,7 @@ export async function scanDesktopFolder(root, { signal } = {}) {
     observed.set(folder, initial);
     for await (const entry of await opendir(folder)) {
       signal?.throwIfAborted();
-      if (++entries > MAX_ENTRIES) throw new Error('Sync folder has too many entries for one inventory.');
+      if (++entries > maxEntries) throw new Error('Sync folder has too many entries for one inventory.');
       const child = join(folder, entry.name);
       const key = relative ? relative + '/' + entry.name : entry.name;
       if (entry.isDirectory()) {
@@ -45,8 +48,17 @@ export async function scanDesktopFolder(root, { signal } = {}) {
       try {
         const opened = await fd.stat({ bigint:true });
         if (!unchanged(before, opened)) throw changed();
+        if (scannedBytes + opened.size > BigInt(maxBytes)) throw new Error('Sync inventory exceeds its byte budget.');
         const hash = createHash('sha256');
-        for await (const data of fd.createReadStream({autoClose:false, signal})) hash.update(data);
+        let streamed = 0n;
+        for await (const data of fd.createReadStream({autoClose:false, signal})) {
+          streamed += BigInt(data.length);
+          if (streamed > opened.size) throw changed();
+          hash.update(data);
+        }
+        if (streamed !== opened.size) throw changed();
+        scannedBytes += streamed;
+        sizes.set(key, Number(streamed));
         if (!unchanged(before, await fd.stat({ bigint:true }))) throw changed();
         observed.set(child, before);
         files.set(key, hash.digest('hex'));
@@ -59,5 +71,5 @@ export async function scanDesktopFolder(root, { signal } = {}) {
     signal?.throwIfAborted();
     if (!unchanged(before, await stat(path))) throw changed();
   }
-  return { complete:true, files };
+  return { complete:true, files, sizes };
 }
