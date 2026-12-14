@@ -1,0 +1,107 @@
+import { lstat, realpath } from 'node:fs/promises';
+import { isAbsolute, relative, sep } from 'node:path';
+import { createDesktopPairingProof } from './pairing-proof.mjs';
+import { redeemDesktopPairing } from './pairing-client.mjs';
+import { createDesktopSyncWorker } from './sync-worker.mjs';
+
+const id=value=>typeof value==='string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/.test(value);
+const contains=(parent,child)=>{
+  const rel=relative(parent,child);
+  return rel==='' || (!isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+sep));
+};
+async function existingFolder(path) {
+  if (typeof path!=='string' || !isAbsolute(path) || !(await lstat(path)).isDirectory()) {
+    throw new Error('Choose an existing local folder.');
+  }
+  return realpath(path);
+}
+
+// Main process only. The connection and native picker come from trusted setup,
+// not renderer IPC. Nothing is persisted until an OS credential store is wired.
+export function createDesktopAppController({
+  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,pickDirectory,
+}={}) {
+  const url=new URL(origin);
+  if (url.protocol!=='https:' || url.origin+'/'!==url.href || !id(expectedIdentity) ||
+      !id(deviceId) || typeof pickDirectory!=='function') throw new Error('Invalid desktop app setup.');
+  let proof,client,folder,worker,completion,busy;
+  let uploads=false;
+  let sync={status:'stopped'};
+  const status=()=>({paired:!!client,folderSelected:!!folder,uploads:!!client && uploads,
+    busy:busy??null,sync:{...sync}});
+  const idle=()=>{
+    if (busy || completion) throw new Error('Finish the current desktop operation first.');
+  };
+
+  return {
+    status,
+    beginPairing(allowUploads=false) {
+      idle();
+      if (client || typeof allowUploads!=='boolean') throw new Error('Cannot begin desktop pairing.');
+      uploads=allowUploads;
+      proof=createDesktopPairingProof();
+      return {deviceId,challenge:proof.challenge,allowUploads:uploads};
+    },
+    async completePairing(approvalId) {
+      idle();
+      if (!proof || client) throw new Error('Start desktop pairing first.');
+      const {verifier}=proof;
+      proof=undefined;
+      busy='pairing';
+      try {
+        client=await redeemDesktopPairing({origin:url.origin,ca,expectedIdentity,
+          expectedDeviceId:deviceId,allowUploads:uploads,approvalId,verifier});
+      } catch {
+        throw new Error('Pairing did not complete. Start a new pairing request.');
+      } finally {
+        busy=undefined;
+      }
+      return status();
+    },
+    async chooseFolder() {
+      idle();
+      if (!client) throw new Error('Pair with LightNAS first.');
+      busy='choosing-folder';
+      try {
+        const choice=await pickDirectory();
+        if (choice==null) {
+          busy=undefined;
+          return status();
+        }
+        const candidate=await existingFolder(choice);
+        for (const path of [stateDirectory,stagingDirectory]) {
+          const internal=await existingFolder(path);
+          if (contains(candidate,internal) || contains(internal,candidate)) {
+            throw new Error('The sync folder cannot overlap private app storage.');
+          }
+        }
+        folder=candidate;
+      } catch {
+        throw new Error('Choose an existing local folder outside private app storage.');
+      } finally {
+        busy=undefined;
+      }
+      return status();
+    },
+    start() {
+      idle();
+      if (!client || !folder) throw new Error('Pair and choose a local folder before starting sync.');
+      sync={status:'starting'};
+      worker=createDesktopSyncWorker({
+        config:{client,localRoot:folder,stateDirectory,stagingDirectory,uploadEnabled:uploads},
+        onUpdate:event=>{ sync=event; },
+      });
+      completion=worker.start().then(result=>{
+        if (result.status==='stopped') sync={status:'stopped'};
+      },()=>{
+        sync={status:'paused',reason:'sync-stopped-unexpectedly'};
+      }).finally(()=>{ worker=undefined; completion=undefined; });
+      return status();
+    },
+    async stop() {
+      worker?.stop();
+      await completion;
+      return status();
+    },
+  };
+}
