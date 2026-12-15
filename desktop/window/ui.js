@@ -15,9 +15,11 @@ function render(state) {
     retrying:'Can’t reach LightNAS right now. Retrying automatically.',paused:sync.reason==='nas-inventory-limit'?'Sync paused. This NAS share exceeds the preview’s scan limit.':
       sync.reason==='local-inventory-limit'?'Sync paused. This local folder exceeds the preview’s scan limit.':
       'Sync paused. Check the NAS access or connection.'};
-  const label=!configured?'Preview is not connected to a test NAS.':
+  const label=!configured?'Choose a LightNAS address to get started.':
     state.paired?(messages[sync.status]??(state.folderSelected?'Folder selected. Sync is stopped.':'Paired. Choose a folder.')):
-      'Ready to pair with the configured test NAS.';
+      'Ready to pair with LightNAS.';
+  byId('setup').hidden=configured || !bridge;
+  byId('configure').disabled=configured || blocked || !bridge;
   if (byId('status').textContent!==label) byId('status').textContent=label;
   byId('uploads').disabled=byId('begin').disabled=!configured || state.paired || blocked;
   byId('approval').disabled=byId('approve').disabled=!configured || !challenge || state.paired || blocked;
@@ -67,6 +69,10 @@ byId('uploads').addEventListener('change',()=>{
   byId('request').hidden=true;
   byId('approval').value='';
   void refresh();
+});
+on('configure',async()=>{
+  const value=await result(bridge.configure(byId('nasAddress').value,byId('nasShare').value));
+  if (value) byId('nasAddress').value=byId('nasShare').value='';
 });
 on('begin',async()=>{
   const value=await result(bridge.begin(byId('uploads').checked));

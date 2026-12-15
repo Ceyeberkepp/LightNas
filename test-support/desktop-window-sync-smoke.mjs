@@ -20,7 +20,8 @@ async function until(check) {
 
 const cleanup=[];
 const uploads=process.argv.includes('--test-upload-opt-in');
-const deviceId='desktop-gui-fixture';
+const firstRun=process.argv.includes('--test-first-run');
+const fixtureDevice='desktop-gui-fixture';
 void app.whenReady().then(async()=>{
   const portable=process.argv.includes('--portable-fixture');
   const f=await setup({after:cb=>cleanup.push(cb)},{portable});
@@ -30,17 +31,29 @@ void app.whenReady().then(async()=>{
   await mkdir(reviewFolder,{mode:0o700});
   await mkdir(folder,{mode:0o700});
   await writeFile(join(folder,'local-only.txt'),'new local file');
-  process.env.LIGHTNAS_DESKTOP_ORIGIN=f.client.origin;
-  process.env.LIGHTNAS_DESKTOP_SHARE=f.client.identity;
-  process.env.LIGHTNAS_DESKTOP_DEVICE=deviceId;
-  process.env.LIGHTNAS_DESKTOP_CA=join(f.dir,'cert');
+  if (!firstRun) {
+    process.env.LIGHTNAS_DESKTOP_ORIGIN=f.client.origin;
+    process.env.LIGHTNAS_DESKTOP_SHARE=f.client.identity;
+    process.env.LIGHTNAS_DESKTOP_DEVICE=fixtureDevice;
+    process.env.LIGHTNAS_DESKTOP_CA=join(f.dir,'cert');
+  }
+  const expectedProfile={origin:f.client.origin,expectedIdentity:f.client.identity};
+  let setupPrompts=0;
   let localPrompts=0;
   const opened=[];
   let reviewPrompts=0;
   const win=await openDesktopWindow({storageRoot,pickDirectory:async()=>folder,
     pickReviewDirectory:async()=>++reviewPrompts===1?null:reviewFolder,
     revealDirectory:async path=>opened.push(path),
-    confirmUploads:async()=>++localPrompts>1});
+    confirmUploads:async()=>++localPrompts>1,
+    ...(firstRun?{
+      connectionCa:await readFile(join(f.dir,'cert')),
+      confirmConnection:async profile=>{
+        assert.deepEqual(profile,expectedProfile);
+        return ++setupPrompts>1;
+      },
+    }:{}),
+  });
   const read=script=>win.webContents.executeJavaScript(script);
   const click=async id=>{
     const button=`document.getElementById(${JSON.stringify(id)})`;
@@ -50,6 +63,18 @@ void app.whenReady().then(async()=>{
   const status=()=>read("document.querySelector('#status').textContent");
   assert.equal(await read("document.getElementById('openFolder').disabled"),true);
   assert.ok((await read("window.lightnasDesktop.openFolder()")).error);
+  if (firstRun) {
+    await until(()=>read("!document.getElementById('configure').disabled"));
+    await read(`document.getElementById('nasAddress').value=${JSON.stringify(expectedProfile.origin)};
+      document.getElementById('nasShare').value=${JSON.stringify(expectedProfile.expectedIdentity)};`);
+    await click('configure');
+    await until(()=>setupPrompts===1);
+    assert.equal(await read("document.getElementById('begin').disabled"),true);
+    await click('configure');
+    await until(async()=>await status()==='Ready to pair with LightNAS.');
+    assert.equal(await read("document.getElementById('setup').hidden"),true);
+    console.log('First-run setup accepted a confirmed HTTPS connection without environment settings.');
+  }
   if (uploads) {
     await until(()=>read("!document.getElementById('uploads').disabled"));
     await read("document.getElementById('uploads').click()");
@@ -61,7 +86,9 @@ void app.whenReady().then(async()=>{
   await click('begin');
   const [renderedId,challenge]=(await until(()=>read("document.querySelector('#request').textContent")))
     .split('\n').map(s=>s.split(': ')[1]);
-  assert.equal(renderedId,deviceId);
+  if (firstRun) assert.match(renderedId,/^[a-f0-9-]{36}$/);
+  else assert.equal(renderedId,fixtureDevice);
+  const deviceId=renderedId;
   assert.match(challenge,/^[0-9a-f]{64}$/);
   assert.equal(localPrompts,uploads?2:0);
   const approval=await pairCall(f,desktopPairApprovePath,{shareId:'share',deviceId,challenge,allowUploads:uploads},{
