@@ -1,11 +1,12 @@
 // Separate Electron entry point. Runs only with a disposable loopback test NAS.
 import assert from 'node:assert/strict';
 import { mkdir,realpath,rename,readFile,writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute,join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app } from 'electron';
 import { desktopPairApprovePath } from '../src/desktop-pairing-route.mjs';
-import { openDesktopWindow } from '../desktop/window/open-window.mjs';
+
 import { setup,pairCall } from './desktop-nas-fixture.mjs';
 
 async function until(check) {
@@ -23,6 +24,11 @@ const uploads=process.argv.includes('--test-upload-opt-in');
 const firstRun=process.argv.includes('--test-first-run');
 const fixtureDevice='desktop-gui-fixture';
 void app.whenReady().then(async()=>{
+  const packagedApp=process.env.LIGHTNAS_TEST_PACKAGED_DESKTOP_APP;
+  if (packagedApp && !isAbsolute(packagedApp)) throw new Error('Use an absolute packaged app directory.');
+  const entry=packagedApp ? pathToFileURL(join(packagedApp,'desktop','window','open-window.mjs'))
+    : new URL('../desktop/window/open-window.mjs',import.meta.url);
+  const {openDesktopWindow}=await import(entry.href);
   const portable=process.argv.includes('--portable-fixture');
   const f=await setup({after:cb=>cleanup.push(cb)},{portable});
   const folder=join(f.dir,'desktop-folder');

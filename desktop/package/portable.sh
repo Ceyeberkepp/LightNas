@@ -39,7 +39,12 @@ if [[ ${actual%% *} != "$expected" ]]; then
 fi
 
 mkdir -p "$bundle/runtime" "$bundle/app/"{desktop/window,src,public/assets}
-unzip -q "$work/runtime.zip" -d "$bundle/runtime"
+if [[ "$target" == win-* ]]; then
+  python_bin=$(command -v python || command -v python3)
+  "$python_bin" "$source_root/desktop/package/windows-zip.py" unpack-pinned-runtime "$work/runtime.zip" "$bundle/runtime"
+else
+  unzip -q "$work/runtime.zip" -d "$bundle/runtime"
+fi
 [[ -s "$bundle/runtime/LICENSE" && -s "$bundle/runtime/LICENSES.chromium.html" ]]
 case "$target" in
   linux-*)
@@ -73,11 +78,15 @@ done
 archive="$work/bundle"
 if [[ "$target" == win-* ]]; then
   archive+=.zip
-  (cd "$work" && zip -q -r "$archive" "$product")
+  "$python_bin" "$source_root/desktop/package/windows-zip.py" pack "$archive" "$bundle"
 else
   tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
     -czf "$archive" "$product"
 fi
 chmod 0600 "$archive"
-ln -T -- "$archive" "$output"
+if [[ "$target" == win-* ]]; then
+  "$python_bin" "$source_root/desktop/package/windows-zip.py" publish "$archive" "$output"
+else
+  ln -T -- "$archive" "$output"
+fi
 printf 'Built private preview: %s\n' "$output"
