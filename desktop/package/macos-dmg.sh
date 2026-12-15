@@ -63,7 +63,15 @@ frameworks="$product/Contents/Frameworks"
 find "$frameworks" -depth -type f -print0 > "$work/nested-files"
 while IFS= read -r -d '' item; do
   kind=$(LC_ALL=C file -b "$item")
-  if [[ "$kind" == Mach-O* ]]; then sign_private "$item"; fi
+  if [[ "${item##*/}" == app_shim_loader ]]; then
+    # Electron ships this extensionless executable inside the framework.
+    # Validate it with Apple's loader tooling even if file(1) classifies it differently.
+    lipo -verify_arch "$machine" "$item"
+    sign_private "$item"
+    codesign --verify --strict "$item"
+  elif [[ "$kind" == Mach-O* ]]; then
+    sign_private "$item"
+  fi
 done < "$work/nested-files"
 find "$frameworks" -depth -type d \
   \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' \) \
