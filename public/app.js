@@ -1,3 +1,4 @@
+import {supportText} from './support-language.js';
 import {defaultRegional,regionalDate,regionalStrings} from './regional-preferences.js';
 import { bindTakeoutImport, takeoutImportMarkup } from './takeout-import-ui.js';
 import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
@@ -2904,30 +2905,31 @@ async function loadSupportStatus(force=false){
   }
 }
 function supportPanel(){
-  if(!supportAvailable())return `${pageHead('Support','LightNAS technical support and troubleshooting.')}<section class="admin-center-panel"><div class="admin-center-section"><h3>🔒 Support Center</h3><p>Support is available with a purchased Community support plan or an Enterprise license. Your core NAS features remain available.</p><p>After purchasing a plan, verify your updated license under Software updates and licensing. Support access will unlock automatically when the signed entitlement is confirmed.</p><a class="secondary" href="#admin">Open Admin Center</a></div></section>`;
+  const language=currentRegional().language, t=supportText(language);
+  if(!supportAvailable())return `${pageHead(t('Support'),t('LightNAS technical support and troubleshooting.'))}<section class="admin-center-panel" lang="${language}"><div class="admin-center-section"><h3>🔒 ${t('Support Center')}</h3><p>${t('Support is available with a purchased Community support plan or an Enterprise license. Your core NAS features remain available.')}</p><p>${t('After purchasing a plan, verify your updated license under Software updates and licensing. Support access will unlock automatically when the signed entitlement is confirmed.')}</p><a class="secondary" href="#admin">${t('Open Admin Center')}</a></div></section>`;
   const guides=supportStatus?.guides||[];
   const configured=supportStatus?.configured===true;
-  return `${pageHead('Support','Manage LightNAS tickets and find troubleshooting guides.')}
-  <section class="ln-support-workspace">
-    ${configured?'':'<p class="module-note">Control Center ticket service is not configured.</p>'}
+  return `${pageHead(t('Support'),t('Manage LightNAS tickets and find troubleshooting guides.'))}
+  <section class="ln-support-workspace" lang="${language}">
+    ${configured?'':`<p class="module-note">${t('Control Center ticket service is not configured.')}</p>`}
     <div class="ln-support-toolbar">
-      <button class="secondary" type="button" data-support-refresh ${configured?'':'disabled'}>Refresh tickets</button>
-      <button class="primary" type="button" data-support-compose aria-controls="support-composer" aria-expanded="false" ${configured?'':'disabled'}>New ticket</button>
+      <button class="secondary" type="button" data-support-refresh ${configured?'':'disabled'}>${t('Refresh tickets')}</button>
+      <button class="primary" type="button" data-support-compose aria-controls="support-composer" aria-expanded="false" ${configured?'':'disabled'}>${t('New ticket')}</button>
     </div>
     <div data-support-result role="status"></div>
-    <section class="ln-support-compose" id="support-composer" hidden aria-label="New support ticket"><h2>New ticket</h2>
+    <section class="ln-support-compose" id="support-composer" hidden aria-label="${t('New support ticket')}"><h2>${t('New ticket')}</h2>
       <form data-support-ticket class="settings-form">
-        <label>Subject<input required name="subject" maxlength="200" placeholder="Brief description of the issue"></label>
-        <label>Severity<select name="severity"><option value="3">3 — General question</option><option value="5">5 — Function degraded</option><option value="7">7 — Major service disruption</option><option value="10">10 — Critical outage</option></select></label>
-        <label>Description<textarea name="description" required maxlength="10000" rows="5" placeholder="What happened, when, and what you expected"></textarea></label>
-        <p class="module-note">Your description is sent to LightNAS Support. Do not include credentials, private data or unredacted logs.</p>
-        <label><input type="checkbox" name="allowAi"> Allow AI troubleshooting for this ticket (optional)</label>
-        <button class="primary" type="submit">Create ticket</button>
+        <label>${t('Subject')}<input required name="subject" maxlength="200" placeholder="${t('Brief description of the issue')}"></label>
+        <label>${t('Severity')}<select name="severity"><option value="3">3 — ${t('General question')}</option><option value="5">5 — ${t('Function degraded')}</option><option value="7">7 — ${t('Major service disruption')}</option><option value="10">10 — ${t('Critical outage')}</option></select></label>
+        <label>${t('Description')}<textarea name="description" required maxlength="10000" rows="5" placeholder="${t('What happened, when, and what you expected')}"></textarea></label>
+        <p class="module-note">${t('Your description is sent to LightNAS Support. Do not include credentials, private data or unredacted logs.')}</p>
+        <label><input type="checkbox" name="allowAi"> ${t('Allow AI troubleshooting for this ticket (optional)')}</label>
+        <button class="primary" type="submit">${t('Create ticket')}</button>
       </form>
     </section>
-    ${supportQueueMarkup()}
-    <section class="ln-support-guides"><h2>Troubleshooting guides</h2>
-      ${guides.map(g=>adminCenterRow(g.title,g.description,`<button class="secondary" type="button" data-support-guide="${escapeHtml(g.id)}">Open guide</button>`)).join('')}
+    ${supportQueueMarkup(language)}
+    <section class="ln-support-guides"><h2>${t('Troubleshooting guides')}</h2>
+      ${guides.map(g=>adminCenterRow(g.title,g.description,`<button class="secondary" type="button" data-support-guide="${escapeHtml(g.id)}">${t('Open guide')}</button>`)).join('')}
       <pre data-support-guide-content hidden></pre>
     </section>
   </section>`;
@@ -2936,10 +2938,10 @@ const supportQueues=new WeakMap();
 async function refreshSupportTickets(target,preferred){
   if(!target)return;
   let queue=supportQueues.get(target);
-  if(!queue){queue=createSupportQueue(target, value => formatAppDate(value,{dateOnly:true}));supportQueues.set(target,queue);}
+  if(!queue){queue=createSupportQueue(target, value => formatAppDate(value,{dateOnly:true}),currentRegional().language);supportQueues.set(target,queue);}
   await queue.refresh(()=>supportStatus?.configured
     ? request('/api/support/tickets')
-    : Promise.reject(new Error('Connect Control Center to load tickets.')),preferred);
+    : Promise.reject(new Error(supportText(currentRegional().language)('Connect Control Center to load tickets.'))),preferred);
 }
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
@@ -3605,13 +3607,13 @@ function bindViewActions() {
     event.preventDefault();
     const button=supportForm.querySelector('button[type=submit]');
     const result=$('[data-support-result]', $('#content'));
-    button.disabled=true;result.textContent='Submitting…';
+    button.disabled=true;result.textContent=supportText(currentRegional().language)('Submitting…');
     try {
       const ticket=await request('/api/support/tickets',{method:'POST',body:JSON.stringify({
         subject:supportForm.elements.subject.value,description:supportForm.elements.description.value,
         severity:Number(supportForm.elements.severity.value),allowAi:supportForm.elements.allowAi.checked})});
       if(!supportForm.isConnected)return;
-      supportForm.reset();result.textContent='Ticket created: '+ticket.id;
+      supportForm.reset();result.textContent=supportText(currentRegional().language)('Ticket created: ')+ticket.id;
       setComposer(false);
       await refreshSupportTickets($('[data-support-tickets]', $('#content')),ticket.id);
     }catch(error){if(result.isConnected)result.textContent=error.message;}
@@ -3620,7 +3622,7 @@ function bindViewActions() {
   $('[data-support-refresh]', $('#content'))?.addEventListener('click',()=>refreshSupportTickets($('[data-support-tickets]', $('#content'))));
   $$('[data-support-guide]', $('#content')).forEach(button=>button.addEventListener('click',async()=>{
     const target=$('[data-support-guide-content]', $('#content'));
-    target.hidden=false;target.textContent='Loading guide…';
+    target.hidden=false;target.textContent=supportText(currentRegional().language)('Loading guide…');
     try{const guide=await request('/api/support/guides/'+encodeURIComponent(button.dataset.supportGuide));target.textContent=guide.content;}
     catch(error){target.textContent=error.message;}
     target.scrollIntoView({block:'nearest'});

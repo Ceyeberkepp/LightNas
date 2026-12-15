@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {supportQueueMarkup} from '../public/support-workspace.js';
+import {supportText} from '../public/support-language.js';
 
 const html=await readFile(new URL('../public/index.html',import.meta.url),'utf8');
 const app=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
@@ -21,7 +22,7 @@ test('authorized Community users see a locked item and signed support unlocks ti
  const lock={hidden:true};
  const link={dataset:{},classList:{toggle:(_,v)=>{hidden=v;}},setAttribute(){},querySelector:()=>lock};
  const context=vm.createContext({state:{overview:{appliance:{role:'administrator'}}},supportStatus:null,
-  featureEnabled:()=>true,$:()=>link,pageHead:()=>'',supportQueueMarkup});
+  featureEnabled:()=>true,$:()=>link,pageHead:()=>'',supportQueueMarkup,supportText,currentRegional:()=>({language:'es-MX'})});
  vm.runInContext(canView+staticHelpers+panel,context);
  const check=()=>vm.runInContext("canView('support')",context);
  const refresh=()=>vm.runInContext('syncSupportNavigation()',context);
@@ -35,6 +36,7 @@ test('authorized Community users see a locked item and signed support unlocks ti
  assert.equal(refresh(),true);
  assert.equal(lock.hidden,true);
  assert.match(page(),/data-support-ticket/);
+ assert.match(page(),/Nueva solicitud/);
  context.state.overview.appliance={role:'user',permissions:['nav.admin','nav.support']};
  assert.equal(check(),false);
  refresh();assert.equal(hidden,true);
