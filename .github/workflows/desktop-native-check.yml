@@ -64,7 +64,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
-          if (-not (Test-Path -LiteralPath $compiler)) { throw 'NSIS is required on the Windows runner.' }
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            # Disposable GitHub runner only. Keep Chocolatey's package checksum checks enabled.
+            choco install nsis --yes --no-progress --source 'https://community.chocolatey.org/api/v2/'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install NSIS on the Windows runner.' }
+          }
+          if (-not (Test-Path -LiteralPath $compiler)) { throw 'NSIS compiler not found after provisioning.' }
           $bundle = Join-Path $env:RUNNER_TEMP 'desktop-packaged\lightnas-desktop-preview-win-x64'
           $setup = Join-Path $env:RUNNER_TEMP 'LightNAS-Desktop-Setup.exe'
           $manifest = Join-Path $env:RUNNER_TEMP 'desktop-uninstall.nsh'
