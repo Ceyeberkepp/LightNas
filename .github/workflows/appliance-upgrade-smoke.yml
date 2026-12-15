@@ -138,6 +138,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - preview: candidate-first-run
+            previous: 'cafc9cc365ccaac0c65ebc0374c4ab175a3f4e5b'
+            fast_forward: 'true'
+            first_run: 'true'
           - preview: standard-main
             previous: 'cafc9cc365ccaac0c65ebc0374c4ab175a3f4e5b'
             fast_forward: 'true'
@@ -166,6 +170,7 @@ jobs:
       - name: Run the stock installer, upgrade, and roll back on the disposable VM
         env:
           EXPECT_FAST_FORWARD: ${{ matrix.fast_forward }}
+          CANDIDATE_FIRST_RUN: ${{ matrix.first_run }}
           LC_ALL: C
         run: |
           set -Eeuo pipefail
@@ -229,13 +234,19 @@ jobs:
             return 1
           }
 
-          stock_install previous/install.sh
-          test "$(source_git rev-parse HEAD)" = "$previous"
+          if [[ "$CANDIDATE_FIRST_RUN" == true ]]; then
+            git --git-dir="$root/upstream.git" update-ref refs/heads/main "$target" "$previous"
+            stock_install candidate/install.sh
+            test "$(source_git rev-parse HEAD)" = "$target"
+          else
+            stock_install previous/install.sh
+            test "$(source_git rev-parse HEAD)" = "$previous"
+          fi
           sudo cat /etc/lightnas/tls/nas.crt > "$root/trusted.pem"
           await_initial_bootstrap
           await_listener
           health true
-          echo 'Fixture setup on the stable previous service.'
+          echo 'Fixture setup after installer bootstrap and HTTPS readiness.'
           password="LightNAS-QA-$(openssl rand -hex 20)!"
           json=(-H 'Content-Type: application/json')
           login() {
@@ -247,19 +258,23 @@ jobs:
           # to provision runtimes again. Libvirt group refresh can restart the
           # HTTPS process before the 201 arrives. Don't repeat the mutating POST.
           if setup_status=$(api /api/setup "${json[@]}" --max-time 120 --output "$root/setup.json" \
-              --write-out '%{http_code}' --data "$(
+              --cookie-jar "$root/setup.cookies" --write-out '%{http_code}' --data "$(
                 jq -nc --arg password "$password" \
                   '{deviceName:"upgrade-fixture",username:"owner",timezone:"UTC",password:$password}'
               )"); then
             test "$setup_status" = 201
           else
             setup_error=$?
+            test "$CANDIDATE_FIRST_RUN" != true
             test "$setup_error" = 52
             test "$setup_status" = 000
             echo 'Previous build disconnected during first setup; verifying committed owner via fresh login.'
           fi
           await_listener
           health false
+          if [[ "$CANDIDATE_FIRST_RUN" == true ]]; then
+            api /api/users --cookie "$root/setup.cookies" >/dev/null
+          fi
           login owner
           api /api/users "${json[@]}" --cookie "$root/owner.cookies" --data "$(
             jq -nc --arg password "$password" \
@@ -287,6 +302,10 @@ jobs:
             cmp "$root/expected" "$root/recovered"
           }
           verify_state
+          if [[ "$CANDIDATE_FIRST_RUN" == true ]]; then
+            echo 'PASS clean candidate: setup returned 201 and the original setup session works.'
+            exit 0
+          fi
           echo 'PASS previous release installed with stock installer and verified through managed services.'
 
           git --git-dir="$root/upstream.git" update-ref refs/heads/main "$target" "$previous"
