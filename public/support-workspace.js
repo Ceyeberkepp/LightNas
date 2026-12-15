@@ -24,7 +24,7 @@ export function supportQueueMarkup() {
       <label>Search tickets<input type="search" data-ticket-search placeholder="Subject or ticket ID"></label>
       <label>Status<select data-ticket-status><option value="">All statuses</option></select></label>
     </div><p class="muted" role="status" data-ticket-summary>Loading tickets…</p>
-    <div class="ln-support-table-scroll"><table><thead><tr><th scope="col">Subject</th><th scope="col">Status</th><th scope="col">Severity</th><th scope="col">Created</th></tr></thead>
+    <div class="ln-support-table-scroll"><table><thead><tr><th scope="col">Subject</th><th scope="col">Status</th><th scope="col">Severity</th><th scope="col">Created</th><th scope="col">Action</th></tr></thead>
     <tbody data-ticket-rows></tbody></table></div></div>
     <aside class="ln-support-detail" data-ticket-detail tabindex="-1" aria-label="Ticket details" aria-live="polite">${supportTicketDetails(null)}</aside>
   </section>`;
@@ -41,20 +41,23 @@ export function createSupportQueue(root) {
     const shown = filterSupportTickets(tickets,search.value,status.value);
     if (!shown.some(ticket => ticket.id === selected)) selected=shown[0]?.id ?? '';
     if (loaded) summary.textContent = tickets.length ? `${shown.length} of ${tickets.length} recent tickets` : 'No support tickets yet.';
-    rows.innerHTML = shown.map(ticket => `<tr><td><button type="button" data-ticket-id="${html(ticket.id)}" aria-pressed="${ticket.id===selected}">${html(ticket.subject)}</button></td>
-      <td>${pill(ticket.status)}</td><td>${html(ticket.severity)} / 10</td><td>${html(date(ticket.createdAt))}</td></tr>`).join('');
+    rows.innerHTML = shown.map(ticket => `<tr data-ticket-row="${html(ticket.id)}"><td>${html(ticket.subject)}</td>
+      <td>${pill(ticket.status)}</td><td>${html(ticket.severity)} / 10</td><td>${html(date(ticket.createdAt))}</td><td><button type="button" data-ticket-id="${html(ticket.id)}" aria-label="Open ticket: ${html(ticket.subject)}" aria-pressed="${ticket.id===selected}">Open</button></td></tr>`).join('');
     detail.innerHTML = supportTicketDetails(shown.find(ticket => ticket.id === selected));
     if (moveFocus) {
-      if (root.ownerDocument?.defaultView?.matchMedia('(max-width:940px)').matches) detail.focus();
+      if (root.ownerDocument?.defaultView?.matchMedia('(max-width:940px)').matches) {
+        detail.focus({preventScroll:true});
+        detail.scrollIntoView({block:'nearest'});
+      }
       else rows.querySelector('[aria-pressed="true"]')?.focus();
     }
   }
   search.addEventListener('input',()=>paint());
   status.addEventListener('change',()=>paint());
   rows.addEventListener('click',event=>{
-    const button=event.target.closest('[data-ticket-id]');
-    if (!button || !rows.contains(button)) return;
-    selected=button.dataset.ticketId;paint({moveFocus:true});
+    const control=event.target.closest('[data-ticket-id], [data-ticket-row]');
+    if (!control || !rows.contains(control)) return;
+    selected=control.dataset.ticketId ?? control.dataset.ticketRow;paint({moveFocus:true});
   });
   return {
     async refresh(requestTickets, preferred = '') {

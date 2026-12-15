@@ -50,3 +50,19 @@ test('a stale or detached queue response cannot replace the latest rendered tick
  await queue.refresh(async()=>({tickets:[fixture[0]]}));
  assert.match(detail.innerHTML,/Backup issue/);
 });
+
+test('Open button and ticket row reveal the selected detail on a narrow screen',async()=>{
+ const screen=queueFixture();
+ const {root,rows,detail,queue}=screen;
+ const calls=[];
+ root.ownerDocument={defaultView:{matchMedia:()=>({matches:true})}};
+ detail.focus=options=>calls.push(options);
+ detail.scrollIntoView=options=>calls.push(options);
+ await queue.refresh(async()=>({tickets:fixture}));
+ assert.match(rows.innerHTML,/aria-label="Open ticket: Backup issue"/);
+ rows.handlers.click({target:{closest:()=>({dataset:{ticketRow:'B-321'}})}});
+ assert.match(detail.innerHTML,/Backup issue/);
+ rows.handlers.click({target:{closest:()=>({dataset:{ticketId:'A-123'}})}});
+ assert.match(detail.innerHTML,/Disk read alerts/);
+ assert.deepEqual(calls,[{preventScroll:true},{block:'nearest'},{preventScroll:true},{block:'nearest'}]);
+});
