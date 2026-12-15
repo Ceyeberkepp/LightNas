@@ -10,6 +10,16 @@ const stat = path => lstat(path, { bigint:true });
 const limit = message => Object.assign(new Error(message),{code:'SYNC_SCAN_LIMIT'});
 const changed = () => Object.assign(new Error('Sync folder changed during the scan; retry from a fresh inventory.'), { code:'SYNC_SCAN_CHANGED' });
 
+export async function fingerprintDesktopRoot(path) {
+  const invalid=()=>Object.assign(new Error('The selected folder has moved or changed.'),{code:'SYNC_ROOT_CHANGED'});
+  try {
+    if (typeof path!=='string' || !isAbsolute(path) || await realpath(path)!==path) throw invalid();
+    const info=await stat(path);
+    if (!info.isDirectory() || info.ino===0n) throw invalid();
+    return [info.dev,info.ino,info.birthtimeNs].join(':');
+  } catch { throw invalid(); }
+}
+
 // No partial inventory is returned. The caller owns selecting and authorizing
 // the sync root. A scan doesn't replace checking preconditions at commit time.
 export async function scanDesktopFolder(root, { signal, maxEntries = MAX_ENTRIES, maxBytes = Number.MAX_SAFE_INTEGER } = {}) {

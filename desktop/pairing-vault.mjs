@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, lstat, open, realpath, unlink } from 'node:fs/promises';
+import { link, lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
 const limit = 64 * 1024;
@@ -29,12 +29,12 @@ function vaultIO(directory,safeStorage,platform) {
     catch { throw unavailable(); }
     await privateDirectory();
   }
-  async function readRecord() {
+  async function readRecord(recordPath=path) {
     await ready();
-    const before = await lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+    const before = await lstat(recordPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
     if (!before) return null;
     if (!before.isFile() || !privateFile(before) || before.size < 1 || before.size > limit) throw invalid();
-    const fd = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const fd = await open(recordPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     let sealed;
     try {
       const stat = await fd.stat();
@@ -90,7 +90,45 @@ export function createDesktopPairingVault({ directory, origin, identity, deviceI
     if (!tokenMatches(value?.token, readToken) || (Object.hasOwn(value, 'createToken') && !tokenMatches(value.createToken, createToken))) throw invalid();
     return { token: value.token, ...(value.createToken ? { createToken: value.createToken } : {}) };
   }
+  const folderPath=join(directory,'desktop-folder.sealed');
+  const folderFields=value=>typeof value?.path==='string' && isAbsolute(value.path) &&
+    Buffer.byteLength(value.path)<=4096 && !value.path.includes('\0') &&
+    typeof value.fingerprint==='string' && /^-?\d+:-?\d+:-?\d+$/.test(value.fingerprint) && value.fingerprint.length<=100;
+  const tokenRef=token=>createHash('sha256').update(token).digest('hex');
+  async function pairedTokenRef() {
+    const record=await readRecord();
+    if (!matches(record)) throw invalid();
+    return tokenRef(credentials(record).token);
+  }
+  async function removePrivate(file) {
+    const info=await lstat(file).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+    if (!info) return;
+    if (!info.isFile() || !privateFile(info)) throw invalid();
+    await unlink(file);
+  }
   return Object.freeze({
+    async saveFolder(folder) {
+      if (!folderFields(folder)) throw invalid();
+      const pairing=await pairedTokenRef();
+      const record={pairing,path:folder.path,fingerprint:folder.fingerprint};
+      const sealed=await safeStorage.encryptStringAsync(JSON.stringify(record));
+      if (!Buffer.isBuffer(sealed) || !sealed.length || sealed.length>limit) throw unavailable();
+      const temp=join(directory,'.desktop-folder-'+randomUUID()+'.tmp');
+      const fd=await open(temp,'wx',0o600);
+      try {
+        try { await fd.writeFile(sealed); await fd.sync(); } finally { await fd.close(); }
+        if (await pairedTokenRef()!==pairing) throw invalid();
+        // Replacing this private reference never opens or edits files in the selected folder.
+        await rename(temp,folderPath);
+      } finally { await unlink(temp).catch(error=>{if(error.code!=='ENOENT')throw error;}); }
+    },
+    async loadFolder() {
+      const pairing=await pairedTokenRef();
+      const record=await readRecord(folderPath);
+      if (!record || record.pairing!==pairing) return null;
+      if (!folderFields(record) || Object.keys(record).length!==3) throw invalid();
+      return {path:record.path,fingerprint:record.fingerprint};
+    },
     async save(client) {
       if (!client || client.origin !== origin || client.identity !== identity || client.deviceId !== deviceId ||
           (client.ca === undefined) !== (trust === undefined) ||
@@ -114,10 +152,8 @@ export function createDesktopPairingVault({ directory, origin, identity, deviceI
       // Local only; this never contacts the NAS or affects other devices.
       // Forget is available even if the OS no longer decrypts the old record.
       await privateDirectory();
-      const stat = await lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-      if (!stat) return;
-      if (!stat.isFile() || !privateFile(stat)) throw invalid();
-      await unlink(path);
+      await removePrivate(folderPath);
+      await removePrivate(path);
     },
     async load() {
       const record=await readRecord();

@@ -4,6 +4,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { createDesktopPairingProof } from './pairing-proof.mjs';
 import { redeemDesktopPairing } from './pairing-client.mjs';
+import { fingerprintDesktopRoot } from './sync-scan.mjs';
 import { createDesktopSyncWorker } from './sync-worker.mjs';
 
 const id=value=>typeof value==='string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/.test(value);
@@ -21,12 +22,12 @@ async function existingFolder(path) {
 // Main process only. The connection and native picker come from trusted setup,
 // not renderer IPC. Remembering a pairing is a separate explicit action.
 export function createDesktopAppController({
-  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,pickDirectory,revealDirectory,pickReviewDirectory,pairingVault,
+  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,privateStorageRoot,pickDirectory,revealDirectory,pickReviewDirectory,pairingVault,
 }={}) {
   const url=new URL(origin);
   if (url.protocol!=='https:' || url.origin+'/'!==url.href || !id(expectedIdentity) ||
       !id(deviceId) || typeof pickDirectory!=='function') throw new Error('Invalid desktop app setup.');
-  let proof,client,folder,worker,completion,busy;
+  let proof,client,folder,folderFingerprint,worker,completion,busy;
   let uploads=false,reviewAbort,remembered=false;
   let review=new Map();
   let sync={status:'stopped'};
@@ -38,6 +39,17 @@ export function createDesktopAppController({
   const idle=()=>{
     if (busy || completion) throw new Error('Finish the current desktop operation first.');
   };
+
+  async function verifyFolder(path) {
+    const candidate=await existingFolder(path);
+    for (const internalPath of [stateDirectory,stagingDirectory,...(privateStorageRoot?[privateStorageRoot]:[])]) {
+      const internal=await existingFolder(internalPath);
+      if (contains(candidate,internal) || contains(internal,candidate)) {
+        throw new Error('The sync folder cannot overlap private app storage.');
+      }
+    }
+    return {path:candidate,fingerprint:await fingerprintDesktopRoot(candidate)};
+  }
 
   return {
     status,
@@ -74,6 +86,18 @@ export function createDesktopAppController({
           client=saved;
           uploads=!!saved.createToken;
           remembered=true;
+          // No NAS request and no automatic sync on reopen. A missing or
+          // replaced folder leaves the pairing valid but requires selection.
+          try {
+            const stored=await pairingVault.loadFolder?.();
+            if (stored) {
+              const current=await verifyFolder(stored.path);
+              if (current.path===stored.path && current.fingerprint===stored.fingerprint) {
+                folder=current.path;
+                folderFingerprint=current.fingerprint;
+              }
+            }
+          } catch { /* Ask the user to select a folder again. */ }
         }
       } finally { busy=undefined; }
       return status();
@@ -88,6 +112,7 @@ export function createDesktopAppController({
         if (await confirmRemember()===true) {
           await pairingVault.save(client);
           remembered=true;
+          if (folder) await pairingVault.saveFolder?.({path:folder,fingerprint:folderFingerprint});
         }
       } finally { busy=undefined; }
       return status();
@@ -99,7 +124,7 @@ export function createDesktopAppController({
       try {
         if (await confirmForget()===true) {
           await pairingVault.forget();
-          client=proof=folder=undefined;
+          client=proof=folder=folderFingerprint=undefined;
           uploads=remembered=false;
           review.clear();
           sync={status:'stopped'};
@@ -117,15 +142,11 @@ export function createDesktopAppController({
           busy=undefined;
           return status();
         }
-        const candidate=await existingFolder(choice);
-        for (const path of [stateDirectory,stagingDirectory]) {
-          const internal=await existingFolder(path);
-          if (contains(candidate,internal) || contains(internal,candidate)) {
-            throw new Error('The sync folder cannot overlap private app storage.');
-          }
-        }
-        if (candidate!==folder) review.clear();
-        folder=candidate;
+        const candidate=await verifyFolder(choice);
+        if (remembered) await pairingVault.saveFolder?.(candidate);
+        if (candidate.path!==folder || candidate.fingerprint!==folderFingerprint) review.clear();
+        folder=candidate.path;
+        folderFingerprint=candidate.fingerprint;
       } catch {
         throw new Error('Choose an existing local folder outside private app storage.');
       } finally {
@@ -140,7 +161,7 @@ export function createDesktopAppController({
       const selected=folder;
       busy='opening-folder';
       try {
-        if (await existingFolder(selected)!==selected) throw new Error('Folder location changed.');
+        if (await fingerprintDesktopRoot(selected)!==folderFingerprint) throw new Error('Folder location changed.');
         await revealDirectory(selected);
       } finally {
         busy=undefined;
@@ -158,6 +179,7 @@ export function createDesktopAppController({
       try {
         const choice=await pickReviewDirectory(row.path);
         if (choice==null) return {status:'cancelled'};
+        if (await fingerprintDesktopRoot(folder)!==folderFingerprint) throw new Error('Folder location changed.');
         const reviewDirectory=await existingFolder(choice);
         const result=await exportDesktopNasReviewCopy({
           client,localRoot:folder,stateDirectory,stagingDirectory,reviewDirectory,
@@ -173,7 +195,7 @@ export function createDesktopAppController({
       review.clear();
       sync={status:'starting'};
       worker=createDesktopSyncWorker({
-        config:{client,localRoot:folder,stateDirectory,stagingDirectory,uploadEnabled:uploads},
+        config:{client,localRoot:folder,expectedLocalFingerprint:folderFingerprint,stateDirectory,stagingDirectory,uploadEnabled:uploads},
         onUpdate:event=>{ sync=event; },
         onReview:rows=>{ review=new Map(rows.map(row=>[randomUUID(),row])); },
       });
