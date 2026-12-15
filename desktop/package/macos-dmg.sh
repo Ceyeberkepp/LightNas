@@ -45,9 +45,29 @@ plist="$product/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleName LightNAS Desktop' "$plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName LightNAS Desktop' "$plist" ||
   /usr/libexec/PlistBuddy -c 'Add :CFBundleDisplayName string LightNAS Desktop' "$plist"
-# The pinned runtime's nested code stays unchanged. Sign the enclosing
-# bundle after it changes, retaining only the runtime's needed entitlements.
-codesign --force --sign - --preserve-metadata=entitlements "$product"
+# The Electron archive can have incomplete distribution signatures on
+# nested code. Sign from the inside out and preserve each component's own
+# entitlements, never applying parent entitlements to nested binaries.
+sign_private() {
+  local item=$1
+  if codesign --display "$item" >/dev/null 2>&1; then
+    codesign --force --sign - --preserve-metadata=entitlements "$item"
+  else
+    codesign --force --sign - "$item"
+  fi
+}
+frameworks="$product/Contents/Frameworks"
+# BSD find's -d is depth-first. Write lists first so a traversal error fails
+# the build; NUL delimiters preserve spaces in Electron helper names.
+find -d "$frameworks" -type f \
+  \( -name '*.dylib' -o -name '*.so' -o -name 'chrome_crashpad_handler' \) \
+  -print0 > "$work/nested-binaries"
+while IFS= read -r -d '' item; do sign_private "$item"; done < "$work/nested-binaries"
+find -d "$frameworks" -type d \
+  \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' \) \
+  -print0 > "$work/nested-bundles"
+while IFS= read -r -d '' item; do sign_private "$item"; done < "$work/nested-bundles"
+sign_private "$product"
 codesign --verify --deep --strict "$product"
 hdiutil create -quiet -srcfolder "$work/volume" -volname 'LightNAS Desktop' -format UDZO "$work/complete.dmg"
 hdiutil verify -quiet "$work/complete.dmg"
