@@ -8,7 +8,7 @@ export function agentEndpoint(config = process.env.LIGHTNAS_LICENSE_SERVER_URL) 
     return new URL('/api/v1/agent/report', url).href;
   } catch { return null; }
 }
-export async function sendAgentReport({snapshot, credential, proofHeaders = {}, endpoint = agentEndpoint(), fetchImpl = fetch, trustedLicenseUrl = process.env.LIGHTNAS_LICENSE_SERVER_URL}) {
+export async function sendAgentReport({snapshot, credential, proofHeaders = {}, trustedLicenseUrl = process.env.LIGHTNAS_LICENSE_SERVER_URL, endpoint = agentEndpoint(trustedLicenseUrl), fetchImpl = fetch}) {
   if (!endpoint || !credential) return {sent:false, reason:'not-configured'};
   // Never forward a paid credential to an arbitrary or non-TLS endpoint.
   const target = new URL(endpoint);
