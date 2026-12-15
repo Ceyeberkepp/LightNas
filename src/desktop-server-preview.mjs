@@ -1,27 +1,44 @@
+import {lstat,realpath} from 'node:fs/promises';
+import {isAbsolute} from 'node:path';
 import {createDesktopGrantStore} from './desktop-grant-store.mjs';
 import {createDesktopPairing} from './desktop-pairing.mjs';
 import {createDesktopPairingRoute, desktopPairApprovePath, desktopPairRedeemPath,readDesktopPairingBody} from './desktop-pairing-route.mjs';
 import {createDesktopInventoryRoute, desktopInventoryPath} from './desktop-inventory-route.mjs';
+import {createDesktopCreateRoute, desktopCreatePath} from './desktop-create-route.mjs';
 import {createDesktopDownloadRoute, desktopDownloadPath} from './desktop-download-route.mjs';
 
 export const desktopShareListPath='/api/desktop-sync/approved-shares';
 export const desktopDevicesPath='/api/desktop-sync/devices';
-export const desktopPreviewPaths=new Set([desktopShareListPath,desktopDevicesPath,desktopPairApprovePath,desktopPairRedeemPath,desktopInventoryPath,desktopDownloadPath]);
+export const desktopPreviewPaths=new Set([desktopShareListPath,desktopDevicesPath,desktopPairApprovePath,desktopPairRedeemPath,desktopInventoryPath,desktopDownloadPath,desktopCreatePath]);
 
 // Explicit main-process configuration only. The appliance operator still needs
 // a share policy and a management surface before this can be enabled normally.
-export async function createDesktopServerPreview({approvalOrigin,stateDirectory,lookupScope,listScopes},authorizeApproval,authorizeList) {
+export async function createDesktopServerPreview({approvalOrigin,stateDirectory,lookupScope,listScopes,newFileStagingDirectory},authorizeApproval,authorizeList) {
   if (typeof lookupScope!=='function') throw new Error('Desktop preview requires a host share policy.');
   const grants=await createDesktopGrantStore({stateDirectory});
-  const readOnly=async (...args)=>{
+  // A host adapter must explicitly supply private staging. The existing
+  // sample configuration does not opt in and remains read-only.
+  const uploadsEnabled=newFileStagingDirectory!==undefined;
+  if (uploadsEnabled) {
+    if (process.platform!=='linux' || typeof newFileStagingDirectory!=='string' || !isAbsolute(newFileStagingDirectory)) {
+      throw new Error('Desktop uploads require private Linux staging.');
+    }
+    const stage=await lstat(newFileStagingDirectory);
+    if (!stage.isDirectory() || stage.uid!==process.getuid() || (stage.mode&0o777)!==0o700 ||
+        await realpath(newFileStagingDirectory)!==newFileStagingDirectory) {
+      throw new Error('Desktop uploads require canonical service-owned private staging.');
+    }
+  }
+  const scoped=async (...args)=>{
     const scope=await lookupScope(...args);
-    return scope?.canRead===true ? {root:scope.root,identity:scope.identity,canRead:true,canCreate:false} : null;
+    return scope?.canRead===true ? {root:scope.root,identity:scope.identity,canRead:true,canCreate:uploadsEnabled && scope.canCreate===true} : null;
   };
-  const pairing=createDesktopPairing({lookupScope:readOnly,persistGrants:grants.persistGrants});
+  const pairing=createDesktopPairing({lookupScope:scoped,persistGrants:grants.persistGrants});
   // The standard server applies its normal API budget before dispatch.
   const pair=createDesktopPairingRoute({pairing,approvalOrigin,authorizeApproval,admitRequest:()=>true});
-  const policy={lookupRecord:grants.lookupRecord,lookupScope:readOnly};
+  const policy={lookupRecord:grants.lookupRecord,lookupScope:scoped};
   const inventory=createDesktopInventoryRoute(policy),download=createDesktopDownloadRoute(policy);
+  const create=uploadsEnabled ? createDesktopCreateRoute({...policy,stagingDirectory:newFileStagingDirectory}) : null;
   const id=value=>typeof value==='string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/.test(value);
   const send=(res,status,body)=>{
     res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
@@ -71,6 +88,6 @@ export async function createDesktopServerPreview({approvalOrigin,stateDirectory,
         return send(res,200,{shares});
       } catch { return send(res,503,{error:'Desktop share catalog is unavailable.'}); }
     }
-    return await pair(req,res) || await inventory(req,res) || await download(req,res);
+    return await pair(req,res) || await inventory(req,res) || await download(req,res) || (create ? await create(req,res) : false);
   };
 }
