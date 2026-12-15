@@ -59,6 +59,40 @@ jobs:
           & (Join-Path $package 'runtime\electron.exe') --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Install, exercise, and uninstall Windows Desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) { throw 'NSIS is required on the Windows runner.' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'desktop-packaged\lightnas-desktop-preview-win-x64'
+          $setup = Join-Path $env:RUNNER_TEMP 'LightNAS-Desktop-Setup.exe'
+          $manifest = Join-Path $env:RUNNER_TEMP 'desktop-uninstall.nsh'
+          python desktop/package/windows-setup-manifest.py $bundle | Set-Content -Encoding ascii -LiteralPath $manifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $compiler /V2 "/DOUTPUT=$setup" "/DBUNDLE=$bundle" "/DUNINSTALL_MANIFEST=$manifest" desktop/package/windows-setup.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Join-Path $env:LOCALAPPDATA 'LightNAS Desktop'
+          if (Test-Path -LiteralPath $installed) { throw 'Unexpected previous install.' }
+          $process = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw 'Desktop installation failed.' }
+          $source = Join-Path $installed 'app'
+          $runtime = Join-Path $installed 'runtime\electron.exe'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'LightNAS Desktop.lnk'
+          if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut missing.' }
+          $env:LIGHTNAS_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          $env:LIGHTNAS_TEST_PACKAGED_DESKTOP_APP = $source
+          & $runtime --disable-gpu (Join-Path $source 'desktop\window\smoke.mjs')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $runtime --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $retained = Join-Path $installed 'app\not-installed.txt'
+          Set-Content -LiteralPath $retained -Value 'keep this'
+          $uninstall = Join-Path $installed 'Uninstall.exe'
+          Start-Process -FilePath $uninstall -ArgumentList '/S' -Wait
+          if ((Test-Path -LiteralPath $runtime) -or (Test-Path -LiteralPath $shortcut)) { throw 'Uninstall left installed files or shortcuts.' }
+          if ((Get-Content -LiteralPath $retained) -ne 'keep this') { throw 'Uninstall touched an unmanaged file.' }
+
 
   macos:
     name: macos-${{ matrix.arch }}
