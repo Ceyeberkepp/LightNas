@@ -23,7 +23,7 @@ export async function setupDesktopSampleHost(after) {
   const port=listener.address().port;
   await new Promise(resolve=>listener.close(resolve));
   const base=join(dir,'desktop-sample-preview'),root=join(base,'sample-share');
-  for (const path of [base,root,join(base,'private-grants')]) await mkdir(path,{mode:0o700});
+  for (const path of [base,root,join(base,'private-grants'),join(base,'private-upload-staging')]) await mkdir(path,{mode:0o700});
   const sample='disposable desktop trial';
   await writeFile(join(root,'sample.txt'),sample);
   await writeFile(join(dir,'outside.txt'),'not a desktop file');
@@ -45,9 +45,9 @@ export async function setupDesktopSampleHost(after) {
       req.on('error',fail);req.setTimeout(2500,()=>req.destroy());req.end(data);
     });
   }
-  async function start(enabled) {
+  async function start(enabled,{uploads=false}={}) {
     child=spawn(process.execPath,[fileURLToPath(new URL('../src/server.mjs',import.meta.url))],
-      {env:{...env,LIGHTNAS_DESKTOP_SAMPLE_PREVIEW:enabled},stdio:['ignore','ignore','pipe']});
+      {env:{...env,LIGHTNAS_DESKTOP_SAMPLE_PREVIEW:enabled,LIGHTNAS_DESKTOP_SAMPLE_NEW_FILE_UPLOADS:uploads?'1':'0'},stdio:['ignore','ignore','pipe']});
     let diagnostic='';
     child.stderr.on('data',chunk=>{if (diagnostic.length<5000) diagnostic+=chunk;});
     for (let tries=0;tries<60;tries++) {

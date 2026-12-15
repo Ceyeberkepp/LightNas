@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mkdir,mkdtemp,rm,realpath,rename,chmod} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm,realpath,rename,chmod,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createDesktopPairingProof} from '../desktop/pairing-proof.mjs';
 import {redeemDesktopPairing} from '../desktop/pairing-client.mjs';
+import {runDesktopSyncPass} from '../desktop/sync-pull-pass.mjs';
 import {configureDesktopSamplePreview} from '../src/desktop-preview-config.mjs';
 
 test('sample policy never enables without explicit HTTPS opt-in and rejects non-private folders',async t=>{
@@ -20,6 +21,9 @@ test('sample policy never enables without explicit HTTPS opt-in and rejects non-
  await chmod(root,0o755);
  await assert.rejects(configureDesktopSamplePreview({env,tls:true,isOwner:()=>true}),/private/);
  await chmod(root,0o700);
+ env.LIGHTNAS_DESKTOP_SAMPLE_NEW_FILE_UPLOADS='1';
+ await assert.rejects(configureDesktopSamplePreview({env,tls:true,isOwner:()=>true}),{code:'ENOENT'});
+ delete env.LIGHTNAS_DESKTOP_SAMPLE_NEW_FILE_UPLOADS;
  const policy=await configureDesktopSamplePreview({env,tls:true,isOwner:owner=>owner==='owner'});
  assert.equal((await policy.listScopes('owner')).length,1);
  assert.deepEqual(await policy.listScopes('reader'),[]);
@@ -57,3 +61,45 @@ test('appliance entry point boots a read-only trial and syncs only the disposabl
  await start('0');
  assert.equal((await call(download,{headers})).status,404);
 });
+
+test('standard appliance syncs new files both ways and catches up after a service outage',
+ {skip:process.platform!=='linux',timeout:20000},async t=>{
+  const host=await setupDesktopSampleHost(fn=>t.after(fn));
+  const {dir,root,origin,cert,call,start,stop,ownerSession}=host;
+  const localRoot=join(dir,'desktop-folder'),stateDirectory=join(dir,'desktop-state'),stagingDirectory=join(dir,'desktop-stage');
+  await Promise.all([localRoot,stateDirectory,stagingDirectory].map(path=>mkdir(path,{mode:0o700})));
+  await start('1',{uploads:true});
+  const headers=await ownerSession();
+  const {shares:[share]}=JSON.parse((await call('/api/desktop-sync/approved-shares',{headers})).text);
+  assert.equal(share.newFileUploads,true);
+  const proof=createDesktopPairingProof();
+  const deviceId='offline-test-desktop';
+  const approval=await call('/api/desktop-sync/pair/approve',{headers,body:{
+    shareId:share.id,deviceId,challenge:proof.challenge,allowUploads:true,
+  }});
+  assert.equal(approval.status,201,approval.text);
+  const client=await redeemDesktopPairing({origin,ca:cert,expectedIdentity:share.identity,expectedDeviceId:deviceId,
+    allowUploads:true,approvalId:JSON.parse(approval.text).id,verifier:proof.verifier});
+  const config={client,localRoot,stateDirectory,stagingDirectory,uploadEnabled:true};
+  await writeFile(join(localRoot,'initial.txt'),'desktop first pass');
+  const first=await runDesktopSyncPass(config);
+  assert.equal(first.transfers.upload?.status,'created');
+  assert.equal(first.transfers.download?.status,'copied');
+  assert.equal(await readFile(join(localRoot,'sample.txt'),'utf8'),host.sample);
+  await stop();
+  await writeFile(join(localRoot,'offline.txt'),'created while the server was offline');
+  await writeFile(join(root,'nas-side.txt'),'created on the NAS');
+  await assert.rejects(runDesktopSyncPass(config),{code:'ECONNREFUSED'});
+  await start('1',{uploads:true});
+  const recovered=await runDesktopSyncPass(config);
+  assert.equal(recovered.transfers.upload?.status,'created');
+  assert.equal(recovered.transfers.download?.status,'copied');
+  assert.equal(await readFile(join(root,'offline.txt'),'utf8'),'created while the server was offline');
+  assert.equal(await readFile(join(localRoot,'nas-side.txt'),'utf8'),'created on the NAS');
+  await stop();
+  await start('1');
+  await writeFile(join(localRoot,'now-blocked.txt'),'uploads disabled');
+  assert.notEqual((await runDesktopSyncPass(config)).transfers.upload?.status,'created');
+  await assert.rejects(readFile(join(root,'now-blocked.txt')),{code:'ENOENT'});
+  assert.equal(await readFile(join(root,'initial.txt'),'utf8'),'desktop first pass');
+ });

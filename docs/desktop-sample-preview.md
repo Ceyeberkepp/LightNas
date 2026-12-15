@@ -1,6 +1,7 @@
 # LightNAS Desktop sample-folder preview
 
-This is a read-only trial for an isolated test NAS. It is off by default. Do not
+This is a trial for an isolated test NAS. It is off by default, and uploads are
+disabled unless separately enabled. Do not
 use production data, bind mounts, public reverse proxies, or existing NAS
 shares for this trial. It does not install a desktop client or enable sync
 automatically.
@@ -30,7 +31,21 @@ pairing request, select it, and copy it. Paste it into NAS Settings and choose
 read-only access and paste the
 returned approval ID back into Desktop. Choose a fresh local folder and start
 sync. The first acceptance check is downloading one test file and verifying its
-contents. Sending files to the NAS is disabled for this preview.
+contents. Sending files to the NAS is disabled by default.
+
+### Optional create-only lab test (Linux)
+
+With the test service stopped, provision one more service-owned directory,
+`desktop-sample-preview/private-upload-staging/`, with mode `0700` on the
+same filesystem. Set `LIGHTNAS_DESKTOP_SAMPLE_NEW_FILE_UPLOADS=1` for this
+test service and start it. In Desktop, request new-file uploads. In NAS
+Settings, paste the complete request and separately confirm reading and
+adding new files. This grants no ability to replace or delete files.
+
+This flag permits writes to the fixed disposable sample only. Unset it and
+restart to restore read-only behavior. To permanently remove an existing
+device's credentials, revoke that device. Do not repurpose this lab setting
+for an existing share.
 
 To remove one device, refresh **Paired devices** in the same Settings card,
 select **Remove access**, and confirm the device ID. Files it already
