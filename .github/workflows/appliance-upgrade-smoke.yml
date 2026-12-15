@@ -14,27 +14,73 @@ jobs:
     name: Application upgrade from ${{ matrix.preview }}
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
+          - preview: standard-main
+            previous: 'cafc9cc365ccaac0c65ebc0374c4ab175a3f4e5b'
+            fast_forward: 'true'
           - preview: early-lds
             previous: '93dbdf35c10b282d2c404914762da8a7e6e4746f'
+            fast_forward: 'false'
           - preview: support
             previous: '89309c659d0da2e06a9f94bf24fd4650dbb06952'
+            fast_forward: 'false'
           - preview: two-replica-lds
             previous: '2067fe2466a68926822257d6fa9a84ab76349527'
+            fast_forward: 'false'
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: candidate
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
           ref: ${{ matrix.previous }}
+          fetch-depth: 0
           path: previous
+      - name: Verify the standard installer source update from a shallow checkout
+        env:
+          EXPECT_FAST_FORWARD: ${{ matrix.fast_forward }}
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          unset GIT_DIR GIT_WORK_TREE
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          previous=$(git -C previous rev-parse HEAD)
+          target=$(git -C candidate rev-parse HEAD)
+          git init --quiet --bare --initial-branch=main "$root/upstream.git"
+          git --git-dir="$root/upstream.git" fetch --quiet "$PWD/previous" HEAD:refs/heads/main
+          git clone --quiet --depth 1 "file://$root/upstream.git" "$root/installed"
+          test "$(git -C "$root/installed" rev-parse --is-shallow-repository)" = true
+          printf 'local appliance marker\n' > "$root/installed/appliance-local-marker"
+          git --git-dir="$root/upstream.git" fetch --quiet "$PWD/candidate" HEAD:refs/heads/candidate
+          git --git-dir="$root/upstream.git" update-ref refs/heads/main "$target" "$previous"
+
+          # Match install.sh's source update; neither install packages nor touch systemd.
+          git -C "$root/installed" fetch origin main
+          test "$(git -C "$root/installed" rev-parse FETCH_HEAD)" = "$target"
+          if [[ "$EXPECT_FAST_FORWARD" == 'true' ]]; then
+            git -C "$root/installed" merge --ff-only FETCH_HEAD
+            test "$(git -C "$root/installed" rev-parse HEAD)" = "$target"
+          else
+            if git -C "$root/installed" merge --ff-only FETCH_HEAD >"$root/merge.log" 2>&1; then
+              echo 'Preview unexpectedly fast-forwarded; review migration coverage.' >&2
+              exit 1
+            fi
+            cat "$root/merge.log"
+          grep -Eiq 'not possible to fast-forward|refusing to merge unrelated histories' "$root/merge.log"
+            test "$(git -C "$root/installed" rev-parse HEAD)" = "$previous"
+          fi
+          git -C "$root/installed" diff --quiet HEAD --
+          test "$(cat "$root/installed/appliance-local-marker")" = 'local appliance marker'
+          echo "PASS shallow source update (expected fast-forward: $EXPECT_FAST_FORWARD)"
       - name: Install application dependencies only
         run: |
           set -euo pipefail
