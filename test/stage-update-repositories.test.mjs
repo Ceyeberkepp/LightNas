@@ -120,3 +120,62 @@ test('independent staged verifier requires both packages, valid bytes, and the p
   await writeFile(pkg,original);
   assert.deepEqual(await verifyStagedUpdateRepositories(args),checked);
 });
+
+test('actual HTTPS NAS client verifies stable feeds, refuses unknown trust and never requests package bytes',
+ {skip:process.arch!=='x64'||process.platform!=='linux',timeout:15000},async t=>{
+  const {createServer}=await import('node:https');
+  const {execFile,execFileSync}=await import('node:child_process');
+  const {promisify}=await import('node:util');
+  const {input,publicPath,dir}=await fixture(t);
+  const manifests=await stageUpdateRepositories(input);
+  const envelope=await Promise.all(manifests.map(file=>readFile(file)));
+  const key=join(dir,'https.key'),cert=join(dir,'https.crt');
+  execFileSync('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-subj','/CN=LightNAS repository QA','-addext','subjectAltName=IP:127.0.0.1',
+    '-keyout',key,'-out',cert],{stdio:'ignore',timeout:8000});
+  const requests=[];
+  let mode='normal';
+  const server=createServer({key:await readFile(key),cert:await readFile(cert)},(req,res)=>{
+    const url=new URL(req.url,'https://127.0.0.1');
+    requests.push([url.pathname,Object.fromEntries(url.searchParams),req.headers.authorization??null]);
+    // Fixture transport only, not an authorization mechanism for serving Enterprise.
+    if(url.pathname!=='/api/v1/updates/manifest'){res.writeHead(404);return res.end();}
+    if(mode==='redirect'){
+      res.writeHead(302,{location:'/must-not-follow'});return res.end();
+    }
+    const tier=url.searchParams.get('tier');
+    if(!['community','enterprise'].includes(tier)){res.writeHead(400);return res.end();}
+    res.writeHead(200,{'content-type':'application/json'});
+    res.end(envelope[mode==='swapped'||tier==='enterprise'?1:0]);
+  });
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const moduleUrl=new URL('../src/secure-updates.mjs',import.meta.url).href;
+  async function check(edition,trust=true){
+    const env={...process.env};
+    for(const field of ['NODE_OPTIONS','NODE_EXTRA_CA_CERTS','NODE_TLS_REJECT_UNAUTHORIZED',
+        'SSL_CERT_FILE','SSL_CERT_DIR','NODE_USE_SYSTEM_CA','NODE_USE_ENV_PROXY']) delete env[field];
+    env.LIGHTNAS_UPDATE_MANIFEST_URL='https://127.0.0.1:'+server.address().port+'/api/v1/updates/manifest';
+    env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE=publicPath;
+    if(trust)env.NODE_EXTRA_CA_CERTS=cert;
+    const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',
+      'import { checkSignedUpdates } from '+JSON.stringify(moduleUrl)+'; console.log(JSON.stringify(await checkSignedUpdates({currentVersion:"0.12.0",edition:process.argv[1]})));',
+      edition],{env,timeout:8000});
+    return JSON.parse(stdout);
+  }
+  const untrusted=await check('community',false);
+  assert.equal(untrusted.checkStatus,'error');
+  assert.equal(requests.length,0,'untrusted TLS must not reach HTTP');
+  for(const edition of ['community','enterprise']){
+    const valid=await check(edition);
+    assert.equal(valid.checkStatus,'verified',valid.message);
+    assert.equal(valid.tier,edition);
+    assert.equal(valid.updateEnabled,false);
+  }
+  mode='swapped';
+  assert.match((await check('community')).message,/does not match device or edition/);
+  mode='redirect';
+  assert.equal((await check('community')).checkStatus,'error');
+  assert.deepEqual(requests,['community','enterprise','community','community'].map(tier=>
+    ['/api/v1/updates/manifest',{tier,channel:'stable',arch:'x64',platform:'linux'},null]));
+});
