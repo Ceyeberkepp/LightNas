@@ -153,3 +153,21 @@ test('Demo label, browser policy, and health endpoint are present',async()=>{
   assert.equal(response.headers.get('x-frame-options'),'DENY');
   assert.equal(response.headers.get('cache-control'),'no-store');
 });
+
+test('New demo screens read sample data, never send operations to live services',async()=>{
+  const {cookie}=await signIn('demo-admin','LightNASAdmin2026!');
+  const regular=(await signIn('demo-user','LightNASUser2026!')).cookie;
+  const exampleRoutes=['/api/lds/cluster','/api/lds/status','/api/lds/mount','/api/admin/compliance?profile=baseline','/api/support/status','/api/support/tickets'];
+  for(const route of exampleRoutes){
+    assert.equal((await fetch(base+route)).status,401,route);
+    assert.equal((await requestWithCookie(route,regular)).status,403,route);
+    assert.equal((await requestWithCookie(route,cookie,{method:'POST'})).status,403,route);
+  }
+  const get=async route=>(await requestWithCookie(route,cookie)).json();
+  assert.equal((await get('/api/lds/cluster')).required,2);
+  assert.equal((await get('/api/lds/mount')).canMount,false);
+  assert.match((await get('/api/admin/compliance?profile=baseline')).scope,/Simulated evidence/);
+  assert.equal((await get('/api/support/tickets')).tickets[0].id,'DEMO-001');
+  const style=await(await fetch(base+'/_demo/native.css')).text();
+  assert.match(style,/\[data-support-compose\]\{display:none!important\}/);
+});

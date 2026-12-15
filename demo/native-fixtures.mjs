@@ -1,3 +1,4 @@
+import {complianceProfiles} from '../public/compliance-profiles.js';
 const GiB=1024**3,TiB=1024**4;
 const timestamp=(minutes=0)=>new Date(Date.now()-minutes*60000).toISOString();
 const sampleDisks=Array.from({length:4},(_,i)=>({path:'/dev/demo'+(i+1),name:'demo'+(i+1),model:'DEMO VIRTUAL DISK',sizeBytes:4*TiB,system:false,blank:false,mounted:true,transport:'virtual',sample:true}));
@@ -61,6 +62,27 @@ const dataFor=(pathname,params,role='administrator')=>{
     case '/api/storage/pools':return {pools:[samplePool],visibleSummary:{verified:true,totalBytes:12*TiB,usedBytes:4.7*TiB,availableBytes:7.3*TiB},summary:{totalBytes:12*TiB,usedBytes:4.7*TiB,availableBytes:7.3*TiB},availableSources:[],detectedDisks:sampleDisks};
     case '/api/storage/agent/creation-options':return {sources:[],availableSources:[],devices:[],pools:[]};
     case '/api/backups/jobs':return {jobs:backupJobs};
+    case '/api/lds/cluster':return {phase:'initialized',cluster:'Demo two-replica namespace',required:2,peers:[
+      {id:'demo-east',domain:'Sample rack A',reachable:true,latencyMs:4},
+      {id:'demo-west',domain:'Sample rack B',reachable:true,latencyMs:7}
+    ]};
+    case '/api/lds/mount':return {state:'unmounted',available:false,canMount:false,reason:'Demo only. No disks or filesystems can be mounted.'};
+    case '/api/lds/status':return {fuseDevice:'unknown',mountInventoryAvailable:true,mounts:[]};
+    case '/api/support/status':return {available:true,configured:true,expiresAt:timestamp(-60),guides:[]};
+    case '/api/support/tickets':return {tickets:[
+      {id:'DEMO-001',subject:'Review backup schedule (sample)',status:'open',severity:3,createdAt:timestamp(120)},
+      {id:'DEMO-002',subject:'Storage capacity question (sample)',status:'resolved',severity:3,createdAt:timestamp(4200)}
+    ]};
+    case '/api/admin/compliance':{
+      const profile=params.get('profile')||'baseline';
+      if(!Object.hasOwn(complianceProfiles,profile))return null;
+      return {profile,title:complianceProfiles[profile].label+' · Demo example',scope:'Simulated evidence only. This does not assess or certify any appliance, guest, or organization.',checks:[
+        {id:'demo-inventory',title:'Appliance inventory',result:'observed',evidence:'Sample inventory is present. No live appliance was inspected.'},
+        {id:'demo-recovery',title:'Backup recovery evidence',result:'not-verified',evidence:'The example schedule does not prove that a restore works.',nextStep:'Run a disposable recovery test on a real test appliance.',action:'backups'},
+        {id:'demo-policy',title:'Organizational evidence',result:'manual-review',evidence:'Policy approval and control ownership require human review.'}
+      ]};
+    }
+
     case '/api/containers/inventory':return sampleContainers;
     case '/api/containers':return sampleContainers;
     case '/api/vms':return {virtualization:sampleVMs,vms:sampleVMs.machineDetails,machines:sampleVMs.machineDetails};
