@@ -37,6 +37,28 @@ jobs:
           if (-not (Test-Path -LiteralPath $env:LIGHTNAS_TEST_OPENSSL)) { throw 'Git for Windows OpenSSL not found.' }
           node test-support/desktop-native-check.mjs (Join-Path $runtime 'electron.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the extracted Windows ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
+          if (-not (Test-Path -LiteralPath $bash)) { throw 'Git Bash not found.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'desktop-electron.zip'
+          $preview = Join-Path $env:RUNNER_TEMP 'lightnas-desktop-preview-win-x64.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'desktop-packaged'
+          & $bash desktop/package/portable.sh win-x64 ($zip.Replace('\','/')) ($preview.Replace('\','/'))
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath $preview -DestinationPath $folder
+          $package = Join-Path $folder 'lightnas-desktop-preview-win-x64'
+          $env:LIGHTNAS_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          $env:LIGHTNAS_TEST_PACKAGED_DESKTOP_APP = Join-Path $package 'app'
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'packaged-appdata'
+          New-Item -ItemType Directory -Path $env:APPDATA | Out-Null
+          & (Join-Path $package 'LightNAS-Desktop.cmd') --smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $package 'runtime\electron.exe') --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 
   macos:
     name: macos-${{ matrix.arch }}

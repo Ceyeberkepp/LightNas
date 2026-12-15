@@ -42,7 +42,7 @@ Linux, using the matching official Electron 45.7.0 ZIP:
 - `bash desktop/package/portable.sh mac-arm64 electron-v45.7.0-darwin-arm64.zip new-preview.tar.gz`
 
 Targets also include `win-arm64` and `mac-x64` for Windows ARM and Intel Macs.
-Windows builds require `zip` in addition to the base build tools. The macOS
+Windows archive builds use Python 3 in addition to the base build tools. The macOS
 archive preserves the original Electron.app without editing its contents.
 These are private portable archives, not native or signed installers. Launch
 and sync still need verification on the matching Windows and macOS systems.
