@@ -38,7 +38,7 @@ void app.whenReady().then(async()=>{
     process.env.LIGHTNAS_DESKTOP_CA=join(f.dir,'cert');
   }
   const expectedProfile={origin:f.client.origin,expectedIdentity:f.client.identity};
-  let setupPrompts=0;
+  let setupPrompts=0, selectedPublicCertificate=false;
   let localPrompts=0;
   const opened=[];
   let reviewPrompts=0;
@@ -47,8 +47,9 @@ void app.whenReady().then(async()=>{
     revealDirectory:async path=>opened.push(path),
     confirmUploads:async()=>++localPrompts>1,
     ...(firstRun?{
-      connectionCa:await readFile(join(f.dir,'cert')),
-      confirmConnection:async profile=>{
+      pickConnectionCertificate:async()=>join(f.dir,selectedPublicCertificate?'cert':'key'),
+      confirmConnection:async (profile,fingerprint)=>{
+        assert.match(fingerprint,/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/);
         assert.deepEqual(profile,expectedProfile);
         return ++setupPrompts>1;
       },
@@ -66,7 +67,12 @@ void app.whenReady().then(async()=>{
   if (firstRun) {
     await until(()=>read("!document.getElementById('configure').disabled"));
     await read(`document.getElementById('nasAddress').value=${JSON.stringify(expectedProfile.origin)};
-      document.getElementById('nasShare').value=${JSON.stringify(expectedProfile.expectedIdentity)};`);
+      document.getElementById('nasShare').value=${JSON.stringify(expectedProfile.expectedIdentity)};
+      document.getElementById('nasCertificate').checked=true;`);
+    await click('configure');
+    await until(async()=>(await read("document.querySelector('#notice').textContent")).includes('selected public certificate'));
+    assert.equal(setupPrompts,0);
+    selectedPublicCertificate=true;
     await click('configure');
     await until(()=>setupPrompts===1);
     assert.equal(await read("document.getElementById('begin').disabled"),true);

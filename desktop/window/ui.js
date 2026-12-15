@@ -71,7 +71,7 @@ byId('uploads').addEventListener('change',()=>{
   void refresh();
 });
 on('configure',async()=>{
-  const value=await result(bridge.configure(byId('nasAddress').value,byId('nasShare').value));
+  const value=await result(bridge.configure(byId('nasAddress').value,byId('nasShare').value,byId('nasCertificate').checked));
   if (value) byId('nasAddress').value=byId('nasShare').value='';
 });
 on('begin',async()=>{
