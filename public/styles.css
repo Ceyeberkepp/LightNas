@@ -2535,3 +2535,32 @@ dialog:not(.embedded-terminal-dialog) {
     backdrop-filter: none;
   }
 }
+
+.profile-dialog .profile-disclosure {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  margin-top: 8px;
+}
+.profile-dialog .profile-disclosure summary {
+  cursor: pointer;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.profile-dialog .profile-disclosure-body {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+.profile-dialog .profile-disclosure-body > small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.profile-dialog .dialog-actions [data-profile-signout] {
+  margin-inline-end: auto;
+}
+@media (max-width: 380px) {
+  .profile-dialog .dialog-actions { flex-wrap: wrap; }
+  .profile-dialog .dialog-actions button { white-space: nowrap; }
+}
