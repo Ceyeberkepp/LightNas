@@ -11,9 +11,20 @@ permissions:
 
 jobs:
   source-upgrade:
+    name: Application upgrade from ${{ matrix.preview }}
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preview: early-lds
+            previous: '93dbdf35c10b282d2c404914762da8a7e6e4746f'
+          - preview: support
+            previous: '89309c659d0da2e06a9f94bf24fd4650dbb06952'
+          - preview: two-replica-lds
+            previous: '2067fe2466a68926822257d6fa9a84ab76349527'
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
@@ -22,7 +33,7 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
-          ref: 93dbdf35c10b282d2c404914762da8a7e6e4746f
+          ref: ${{ matrix.previous }}
           path: previous
       - name: Install application dependencies only
         run: |
