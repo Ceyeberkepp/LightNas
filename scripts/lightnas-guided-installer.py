@@ -49,17 +49,21 @@ def available_disks():
             not d.get("ro") and not d.get("rm") and int(d.get("size") or 0) >= 37580963840]
 
 
+def fit_installer_to_display(root):
+    # The live ISO starts Tk directly under Xorg, without a window manager
+    # to honor a maximize request. Fill the detected screen explicitly.
+    width, height = root.winfo_screenwidth(), root.winfo_screenheight()
+    root.geometry(f"{width}x{height}+0+0")
+    root.minsize(min(760, width), min(540, height))
+
+
 class Wizard:
     def __init__(self, root, theme="light", initial=None):
         set_theme(theme)
         self.theme = theme
         self.root = root
         root.title("LightNAS ISO Installer")
-        # Respect the detected virtual framebuffer. Fixed 1280x760 windows
-        # clipped controls on VirtualBox's initial 800x600 VGA surface.
-        screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
-        root.geometry(f"{min(1280, screen_w)}x{min(760, screen_h)}+0+0")
-        root.minsize(min(760, screen_w), min(540, screen_h))
+        fit_installer_to_display(root)
         # Native VirtualBox GTK/Tk pointer scaling does not agree when Tk
         # inherits display DPI from a higher-resolution Windows host.
         root.tk.call("tk", "scaling", 1.0)
