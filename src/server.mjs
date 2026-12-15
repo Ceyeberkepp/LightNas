@@ -1061,14 +1061,11 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
       store.addActivity('share', `SMB administrator sync needs attention: ${error.message}`, 'warning');
       await store.save();
     }
-    let readiness = null;
-    try { readiness = await localApplianceRepair(); }
-    catch (error) {
-      store.addActivity('health', `Initial appliance self-configuration needs attention: ${error.message}`, 'warning');
-      await store.save();
-    }
+    // The installer provisions the runtimes separately. Full host repair
+    // can restart this service before returning the setup session cookie.
+    // Keep explicit appliance repair available after sign-in.
     const token = sessions.create(input.username);
-    return send(res, 201, { ok: true, readiness }, { 'Set-Cookie': sessionCookie(req, token) });
+    return send(res, 201, { ok: true, readiness: null }, { 'Set-Cookie': sessionCookie(req, token) });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/login/options') {
