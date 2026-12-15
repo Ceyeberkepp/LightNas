@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {uploadMissingDesktopFile} from '../desktop/nas-create.mjs';
 import {once} from 'node:events';
 import {execFileSync} from 'node:child_process';
 import {mkdir,mkdtemp,readFile,rm,writeFile,realpath} from 'node:fs/promises';
@@ -110,6 +112,54 @@ test('standard HTTPS LightNAS server pairs a read-only desktop only by explicit 
   assert.equal((await call(port,download,{headers:{Authorization:'Bearer '+secondClient.token}})).text,'sample');
   await assert.rejects(redeemDesktopPairing({origin,ca:tls.cert,expectedIdentity:'preview/photos',
     expectedDeviceId:'test-desktop',allowUploads:false,approvalId:JSON.parse(pending.text).id,verifier:pendingProof.verifier}));
+  await t.test('the same NAS serves new-file uploads only with a separate grant and host opt-in',
+      {skip:process.platform!=='linux'},async()=>{
+    const freshGrants=join(dir,'upload-grants'), stage=join(dir,'upload-stage'), local=join(dir,'desktop-local');
+    await Promise.all([freshGrants,stage,local].map(path=>mkdir(path,{mode:0o700})));
+    let canCreate=false;
+    const config={...desktopPreview,stateDirectory:freshGrants,newFileStagingDirectory:stage,
+      listScopes:owner=>desktopPreview.listScopes(owner).map(row=>({...row,canCreate})),
+      lookupScope:async (...args)=>{
+        const scope=await desktopPreview.lookupScope(...args);
+        return scope?{...scope,canCreate}:null;
+      }};
+    const uploadPort=await listen({tls,desktopPreview:config});
+    const uploadOrigin=config.approvalOrigin='https://127.0.0.1:'+uploadPort;
+    const owner=await call(uploadPort,'/api/login',{body:{username:'owner',password:'Temporary-fixture-628!'},
+      headers:{'X-LightNAS-Request':'1'}});
+    assert.equal(owner.status,200,owner.text);
+    const auth={Origin:uploadOrigin,Cookie:owner.headers['set-cookie'][0].split(';')[0],'X-LightNAS-Request':'1'};
+    const uploadProof=createDesktopPairingProof();
+    const uploadBody={...body,challenge:uploadProof.challenge,allowUploads:true};
+    assert.equal((await call(uploadPort,pair,{body:uploadBody,headers:auth})).status,403);
+    const shares=await call(uploadPort,catalog,{headers:auth});
+    assert.equal(JSON.parse(shares.text).shares[0].newFileUploads,undefined);
+    canCreate=true;
+    const enabled=await call(uploadPort,catalog,{headers:auth});
+    assert.equal(JSON.parse(enabled.text).shares[0].newFileUploads,true);
+    const accepted=await call(uploadPort,pair,{body:uploadBody,headers:auth});
+    assert.equal(accepted.status,201,accepted.text);
+    const writable=await redeemDesktopPairing({origin:uploadOrigin,ca:tls.cert,expectedIdentity:'preview/photos',
+      expectedDeviceId:body.deviceId,allowUploads:true,approvalId:JSON.parse(accepted.text).id,verifier:uploadProof.verifier});
+    const bytes='offline work from the paired desktop';
+    const stageClient=join(dir,'client-stage');
+    await mkdir(stageClient,{mode:0o700});
+    for (const name of ['new.txt','later.txt','photo.jpg']) await writeFile(join(local,name),bytes);
+    const push=(path,val=writable)=>uploadMissingDesktopFile({client:val,localRoot:local,stagingDirectory:stageClient,
+      row:{action:'upload',path,local:createHash('sha256').update(bytes).digest('hex'),remote:null},size:Buffer.byteLength(bytes)});
+    assert.equal((await push('new.txt')).status,'created');
+    assert.equal(await readFile(join(root,'new.txt'),'utf8'),bytes);
+    await assert.rejects(push('photo.jpg'),{status:409});
+    assert.equal(await readFile(join(root,'photo.jpg'),'utf8'),'sample');
+    canCreate=false;
+    await assert.rejects(push('later.txt'),{status:403});
+    assert.equal((await call(uploadPort,download,{headers:{Authorization:'Bearer '+writable.token}})).text,'sample');
+    canCreate=true;
+    const removed=await call(uploadPort,devices,{body:revoke,headers:auth});
+    assert.deepEqual(JSON.parse(removed.text),{revoked:2});
+    await assert.rejects(push('later.txt'),{status:403});
+    await assert.rejects(readFile(join(root,'later.txt')),{code:'ENOENT'});
+  });
   permitted=false;
   assert.equal((await call(port,inventory,{headers})).status,403);
   assert.equal((await call(port,download,{headers})).status,403);

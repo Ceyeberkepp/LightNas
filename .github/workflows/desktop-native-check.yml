@@ -138,3 +138,5 @@ jobs:
           npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
           LIGHTNAS_TEST_PACKAGED_DESKTOP_APP="$packed" XDG_CONFIG_HOME="$RUNNER_TEMP/packaged-config" XDG_CACHE_HOME="$RUNNER_TEMP/packaged-cache" \
             "$sandbox_runtime/electron" --disable-gpu --ozone-platform=headless test-support/desktop-packaged-appliance-smoke.mjs
+          LIGHTNAS_TEST_PACKAGED_DESKTOP_APP="$packed" XDG_CONFIG_HOME="$RUNNER_TEMP/packaged-config" XDG_CACHE_HOME="$RUNNER_TEMP/packaged-cache" \
+            "$sandbox_runtime/electron" --disable-gpu --ozone-platform=headless test-support/desktop-packaged-appliance-smoke.mjs --test-upload-opt-in
