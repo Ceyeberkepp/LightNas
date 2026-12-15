@@ -1,3 +1,4 @@
+import {createTakeoutJob} from './google-photos-takeout-job.mjs';
 import {complianceReadiness} from './compliance-readiness.mjs';
 import {createHostS3BackupApproval} from './s3-backup-approval.mjs';
 import {createHostS3BackupProbe} from './s3-backup-host.mjs';
@@ -997,7 +998,7 @@ function usesDefaultBranding(config = {}) {
     .some(key => /^#[0-9a-f]{6}$/i.test(String(config[key] || '')));
 }
 
-async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
+async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob) {
   if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, { version: SOFTWARE_VERSION, setupRequired: !store.state.config });
   if (req.method === 'GET' && url.pathname === '/api/branding') {
     const config = store.state.config || {};
@@ -1229,6 +1230,16 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval) {
   const context = requireSession(req, res);
   if (!context) return;
   const { username, account, isAdmin, permissions } = context;
+
+  if ((req.method === 'GET' && url.pathname === '/api/photos/import/takeout') ||
+      (req.method === 'POST' && ['/api/photos/import/takeout/start','/api/photos/import/takeout/cancel'].includes(url.pathname))) {
+    if (!isAdmin || context.apiToken || !context.session) return send(res,403,{error:'Administrator session required.'});
+    res.setHeader('Cache-Control','no-store');
+    if (req.method === 'GET') return send(res,200,takeoutJob ? {available:true,...takeoutJob.snapshot()} : {available:false,state:'not-configured'});
+    if (!takeoutJob) return send(res,409,{error:'Google Photos import is not configured.'});
+    const result = takeoutJob[url.pathname.endsWith('/start') ? 'start' : 'cancel'](await bodyJson(req));
+    return send(res,result.status,result.body);
+  }
 
   if (req.method === 'GET' && url.pathname === '/api/admin/compliance') {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
@@ -3255,6 +3266,7 @@ function bridgeWebSocketToProcess(ws, process) {
 export function createServer(options = {}) {
   const checkS3BackupDestination = createHostS3BackupProbe(options.s3Backup);
   const s3BackupApproval = createHostS3BackupApproval(options.s3Backup);
+  const takeoutJob = createTakeoutJob(options.takeout);
   // Authenticated 2 MiB file chunks have their own bounded per-peer budget;
   // normal API calls remain capped at 240/min and cannot be starved by uploads.
   const apiRateAllowed = createApiRateLimiter();
@@ -3275,7 +3287,7 @@ export function createServer(options = {}) {
       const hostileOrigin = Boolean(req.headers.origin) && !sameOrigin(req);
       if (url.pathname.startsWith('/api/') && !bearer && (hostileOrigin || fetchSite === 'cross-site')) send(res, 403, { error: 'Cross-site API requests are not allowed.' });
       else if (url.pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(req.method) && req.headers['x-lightnas-request'] !== '1' && !bearer) send(res, 403, { error: 'This request must originate from the LightNAS interface or use a scoped API token.' });
-      else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval);
+      else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob);
       else await staticAsset(req, res, url);
     } catch (error) {
       const status = error.status || ({ ENOENT: 404, EEXIST: 409, ENOTEMPTY: 409, EACCES: 403 }[error.code] || 500);

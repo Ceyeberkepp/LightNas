@@ -30,7 +30,7 @@ async function hash(path, signal) {
 // For a server worker, after owner approval. Use an isolated, immutable,
 // already-extracted Takeout/Google Photos tree and an approved private pool.
 // This function does not unpack archives or accept arbitrary paths from a request.
-export async function importGooglePhotosTakeout({ source, approvedPool, destination, signal }) {
+export async function importGooglePhotosTakeout({ source, approvedPool, destination, signal, onProgress }) {
   signal?.throwIfAborted();
   const input = await checkedDirectory(source);
   const pool = await checkedDirectory(approvedPool);
@@ -51,6 +51,7 @@ export async function importGooglePhotosTakeout({ source, approvedPool, destinat
       }
       if (!entry.isFile() || !extensions.has(extname(entry.name).toLowerCase())) {
         counts.skipped++;
+        onProgress?.({...counts});
         continue;
       }
       let parent = target;
@@ -80,6 +81,7 @@ export async function importGooglePhotosTakeout({ source, approvedPool, destinat
           else counts.conflicts++;
         }
       } finally { await rm(staged, {recursive:true, force:true}); }
+      onProgress?.({...counts});
     }
   }
   await walk(input, 0);
