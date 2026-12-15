@@ -16,12 +16,13 @@ async function checkedDirectory(path) {
   return resolve(path);
 }
 
-async function hash(path) {
+async function hash(path, signal) {
+  signal?.throwIfAborted();
   const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     if (!(await fd.stat()).isFile()) throw new Error('Expected a regular media file.');
     const sum = createHash('sha256');
-    for await (const data of fd.createReadStream({autoClose:false})) sum.update(data);
+    for await (const data of fd.createReadStream({autoClose:false,signal})) sum.update(data);
     return sum.digest('hex');
   } finally { await fd.close(); }
 }
@@ -30,6 +31,7 @@ async function hash(path) {
 // already-extracted Takeout/Google Photos tree and an approved private pool.
 // This function does not unpack archives or accept arbitrary paths from a request.
 export async function importGooglePhotosTakeout({ source, approvedPool, destination, signal }) {
+  signal?.throwIfAborted();
   const input = await checkedDirectory(source);
   const pool = await checkedDirectory(approvedPool);
   const target = await checkedDirectory(destination);
@@ -64,16 +66,17 @@ export async function importGooglePhotosTakeout({ source, approvedPool, destinat
         const tempFile = join(staged, 'media');
         if (!(await lstat(from)).isFile()) throw new Error('Source no longer contains a regular media file.');
         await copyFile(from, tempFile, constants.COPYFILE_EXCL);
+        signal?.throwIfAborted();
         await chmod(tempFile, 0o600);
-        const sourceHash = await hash(from);
-        if (await hash(tempFile) !== sourceHash) throw new Error('The copied media did not match the source.');
+        const sourceHash = await hash(from, signal);
+        if (await hash(tempFile, signal) !== sourceHash) throw new Error('The copied media did not match the source.');
         signal?.throwIfAborted();
         try {
           await link(tempFile, to);
           counts.copied++;
         } catch (error) {
           if (error.code !== 'EEXIST') throw error;
-          if ((await lstat(to)).isFile() && await hash(to) === sourceHash) counts.unchanged++;
+          if ((await lstat(to)).isFile() && await hash(to, signal) === sourceHash) counts.unchanged++;
           else counts.conflicts++;
         }
       } finally { await rm(staged, {recursive:true, force:true}); }

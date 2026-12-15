@@ -43,3 +43,17 @@ test('rejects outside destinations and never follows a destination album symlink
   await assert.rejects(importGooglePhotosTakeout(f),/without symlinks/);
   await assert.rejects(readFile(join(f.root,'IMG.JPG')), {code:'ENOENT'});
 });
+
+test('a stopped import does not publish files and the same export is safe to resume',async t=>{
+  const f = await fixture(t);
+  const filename='IMG.JPG';
+  const original=Buffer.alloc(1024*1024,57);
+  await writeFile(join(f.album,filename),original);
+  const controller=new AbortController();
+  controller.abort(new Error('Import paused'));
+  await assert.rejects(importGooglePhotosTakeout({...f,signal:controller.signal}),/Import paused/);
+  const imported=join(f.destination,'Photos from 2026',filename);
+  await assert.rejects(readFile(imported),{code:'ENOENT'});
+  assert.deepEqual(await importGooglePhotosTakeout(f),{copied:1,unchanged:0,conflicts:0,skipped:0});
+  assert.deepEqual(await readFile(imported),original);
+});

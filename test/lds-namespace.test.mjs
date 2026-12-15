@@ -230,3 +230,32 @@ test('replay rejects subtree moves whose descendant paths exceed the namespace l
     await assert.rejects(openNamespace(path,{}),{code:'EINVAL'});
   } finally { await rm(root,{recursive:true,force:true}); }
 });
+
+test('namespace rejects same-length corrupt adapter data and false publication acknowledgements', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-adapter-integrity-'));
+  let ns;
+  try {
+    const store = await new LdsChunkStore(root).init();
+    const path = join(root,'namespace.wal');
+    let corrupt = false, falseAck = false;
+    ns = await openNamespace(path,{
+      get: async id => corrupt ? Buffer.from('xxxx') : store.get(id),
+      put: async bytes => falseAck ? '0'.repeat(64) : store.put(bytes)
+    });
+    await ns.write('/file',Buffer.from('good'));
+    const before = await ns.stat('/file');
+    corrupt = true;
+    await assert.rejects(ns.read('/file'),{code:'LDS_CHECKSUM_MISMATCH'});
+    await assert.rejects(ns.readRange('/file',1,2),{code:'LDS_CHECKSUM_MISMATCH'});
+    await assert.rejects(ns.writeRange('/file',1,Buffer.from('a')),{code:'LDS_CHECKSUM_MISMATCH'});
+    corrupt = false;
+    falseAck = true;
+    await assert.rejects(ns.write('/file',Buffer.from('next')),{code:'LDS_CHECKSUM_MISMATCH'});
+    await assert.rejects(ns.truncate('/file',2),{code:'LDS_CHECKSUM_MISMATCH'});
+    assert.deepEqual(await ns.stat('/file'),before);
+    await ns.close();
+    ns = await openNamespace(path,store);
+    assert.deepEqual(await ns.stat('/file'),before);
+    assert.equal((await ns.read('/file')).toString(),'good');
+  } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
+});

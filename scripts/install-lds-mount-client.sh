@@ -32,9 +32,24 @@ work="$(mktemp -d)"
 stage=''
 cleanup() { rm -rf -- "$work"; if [[ -n "$stage" ]]; then rm -f -- "$stage"; fi; }
 trap cleanup EXIT
-curl --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time 60 \
-  --max-filesize 2097152 -fsSL "$archive_url" -o "$work/client.tar.gz"
-printf '%s  %s\n' "$archive_sha" "$work/client.tar.gz" | sha256sum --check --status
+# The standard Git checkout already contains the pinned package. Prefer it
+# so a redundant download is not needed for clean installs or upgrades.
+bundled="$root/test-artifacts/${archive_url##*/}"
+if [[ -e "$bundled" || -L "$bundled" ]]; then
+  if [[ ! -f "$bundled" || -L "$bundled" ]]; then
+    echo 'LDS: Bundled native mount archive is not a regular file.' >&2
+    exit 1
+  fi
+  cp --no-dereference -- "$bundled" "$work/client.tar.gz"
+else
+  curl --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 --max-time 60 \
+    --max-filesize 2097152 -fsSL "$archive_url" -o "$work/client.tar.gz"
+fi
+if [[ ! -f "$work/client.tar.gz" || -L "$work/client.tar.gz" ]] ||
+   ! printf '%s  %s\n' "$archive_sha" "$work/client.tar.gz" | sha256sum --check --status; then
+  echo 'LDS: Native mount archive failed verification. Existing client was not changed.' >&2
+  exit 1
+fi
 # Extract only the verified binary bytes, never any archive paths or scripts.
 tar -xzOf "$work/client.tar.gz" lightnas-lds-mount-kit/lds-mount > "$work/lds-mount"
 printf '%s  %s\n' "$client_sha" "$work/lds-mount" | sha256sum --check --status
