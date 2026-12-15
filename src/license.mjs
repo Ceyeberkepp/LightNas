@@ -116,6 +116,19 @@ export async function supportAuthorization({instanceId}) {
   }
 }
 
+// Agent credentials are separate from support-only Community entitlements.
+export async function agentAuthorization({instanceId}) {
+  if (typeof instanceId !== 'string' || !instanceId.trim()) throw Object.assign(Error('Appliance identity required.'),{status:403});
+  try {
+    const receipt = JSON.parse(await readFile(receiptFile,'utf8'));
+    const payload = signedReceiptPayload(receipt,instanceId,await configuredPublicKey());
+    if (payload.edition !== 'enterprise' || !payload.expiresAt || Date.parse(payload.expiresAt) <= Date.now()) throw Error('not entitled');
+    return receipt.payload+'.'+receipt.signature;
+  } catch {
+    throw Object.assign(Error('An active Enterprise entitlement is required.'),{status:403});
+  }
+}
+
 export async function licenseStatus({ instanceId, version }) {
   const verificationKey = await configuredPublicKey();
   let payload = null;
