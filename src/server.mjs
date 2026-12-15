@@ -1,3 +1,4 @@
+import {configureDesktopSamplePreview} from './desktop-preview-config.mjs';
 import {defaultRegional,validatedRegional} from '../public/regional-preferences.js';
 import {createTakeoutJob} from './google-photos-takeout-job.mjs';
 import {complianceReadiness} from './compliance-readiness.mjs';
@@ -3395,7 +3396,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   const tls = certPath ? { cert: await readFile(certPath), key: await readFile(keyPath), minVersion: 'TLSv1.2' } : null;
   await recoverResumableImports();
-  createServer({ tls }).listen(port, host, () => {
+  let desktopPreview;
+  try {
+    desktopPreview=await configureDesktopSamplePreview({tls,
+      isOwner:account=>Boolean(account && store.state.config?.username===account && !store.state.config.disabled)});
+  } catch {
+    console.warn('Desktop sample preview stayed disabled. Check its HTTPS origin and private directories.');
+  }
+  createServer({ tls,desktopPreview }).listen(port, host, () => {
     console.log(`LightNAS is running at ${tls ? 'https' : 'http'}://${host}:${port}`);
     // Prime the community App Store cache shortly after boot. Fresh installs
     // often reach the UI before WAN/DNS is fully ready, so retry quietly in
