@@ -2,6 +2,7 @@ import {readFile} from 'node:fs/promises';
 import {supportAuthorization} from './license.mjs';
 
 const fail=(status,message)=>Object.assign(Error(message),{status});
+const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
 export const SUPPORT_GUIDES=Object.freeze([
  ['KB-003-slow-ui','Slow dashboard','Diagnose a slow or unresponsive interface.'],
  ['KB-004-novnc-slow','VM console problems','Troubleshoot noVNC responsiveness.'],
@@ -50,10 +51,16 @@ async function boundedJson(response) {
   return JSON.parse(Buffer.concat(chunks,size).toString('utf8'));
  }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
 }
-export async function supportTickets({instanceId,input,fetchImpl=fetch,authorize=supportAuthorization,endpoint=supportEndpoint()}){
+export async function supportTickets({instanceId,input,ticketId,action,fetchImpl=fetch,authorize=supportAuthorization,endpoint=supportEndpoint()}){
+ const ticketAction=action!==undefined;
+ if(ticketAction && (!uuid(ticketId)||!['messages','reply','resolve'].includes(action))) throw fail(404,'Support ticket not found.');
+ const reply=action==='reply'&&typeof input?.body==='string'?input.body.trim():'';
+ if(action==='reply'&&(!reply||Buffer.byteLength(reply)>10000))throw fail(400,'Write a reply of up to 10,000 bytes.');
  const credential=await authorize({instanceId});
  if(!endpoint)throw fail(409,'Control Center support endpoint is not configured.');
- const body=input===undefined?undefined:ticketInput(input);
+ const body=ticketAction?(action==='messages'?undefined:action==='reply'?{body:reply}:{})
+   :input===undefined?undefined:ticketInput(input);
+ if(ticketAction)endpoint+='/'+ticketId+'/'+(action==='resolve'?'resolve':'messages');
  let response;
  try{
   response=await fetchImpl(endpoint,{method:body?'POST':'GET',redirect:'error',
@@ -63,11 +70,19 @@ export async function supportTickets({instanceId,input,fetchImpl=fetch,authorize
  if(!response.ok){
   void response.body?.cancel().catch(()=>{});
   if([401,403].includes(response.status))throw fail(403,'Control Center rejected the support entitlement. Verify the license again.');
+  if(ticketAction && response.status===404)throw fail(404,'Support ticket not found.');
+  if(ticketAction && response.status===409)throw fail(409,'The ticket status changed. Refresh and try again.');
   throw fail(502,'Control Center could not process the support request.');
  }
  try{
   const result=await boundedJson(response);
-  const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
+  if(action==='messages'){
+   if(!Array.isArray(result)||result.length>100)throw Error('Invalid messages');
+   return {messages:result.map(m=>{
+    if(!uuid(m?.id)||!['human','ai','customer'].includes(m.author)||typeof m.body!=='string'||Buffer.byteLength(m.body)>40000)throw Error('Invalid message');
+    return {id:m.id,author:m.author,body:m.body,createdAt:typeof m.created_at==='string'?m.created_at.slice(0,64):null};
+   })};
+  }
   if(body){
    if(!uuid(result?.id))throw Error('Invalid ticket ID');
    return {id:result.id};
@@ -75,7 +90,7 @@ export async function supportTickets({instanceId,input,fetchImpl=fetch,authorize
   if(!Array.isArray(result)||result.length>100)throw Error('Invalid tickets');
   return {tickets:result.map(t=>{
    if(!uuid(t.id)||typeof t.subject!=='string'||typeof t.status!=='string'||!Number.isInteger(t.reported_severity))throw Error('Invalid ticket');
-   return {id:t.id,subject:t.subject.slice(0,200),status:t.status.slice(0,80),severity:t.reported_severity,createdAt:typeof t.created_at==='string'?t.created_at.slice(0,64):null};
+   return {id:t.id,subject:t.subject.slice(0,200),status:t.status.slice(0,80),severity:t.reported_severity,description:typeof t.description==='string'?t.description.slice(0,10000):'',createdAt:typeof t.created_at==='string'?t.created_at.slice(0,64):null};
   })};
  }catch{throw fail(502,'Control Center returned an invalid support response.');}
 }

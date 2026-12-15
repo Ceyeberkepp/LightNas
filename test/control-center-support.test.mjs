@@ -23,7 +23,7 @@ test('support uses the exact configured HTTPS manager, never redirects or forwar
  await assert.rejects(supportTickets({...options,authorize:async()=>{throw Object.assign(Error('expired'),{status:403});}}),{status:403});
  await assert.rejects(supportTickets({...options,fetchImpl:async()=>Response.json({error:'private detail'},{status:403})}),{status:403});
  const result=await supportTickets({...options,fetchImpl:async()=>Response.json([{id,subject:'Storage',description:'private description',reported_severity:5,status:'pending_review',created_at:'2026-01-01'}])});
- assert.deepEqual(result,{tickets:[{id,subject:'Storage',severity:5,status:'pending_review',createdAt:'2026-01-01'}]});
+ assert.deepEqual(result,{tickets:[{id,subject:'Storage',description:'private description',severity:5,status:'pending_review',createdAt:'2026-01-01'}]});
 });
 test('all common issue links point to bundled guides and path traversal is rejected',async()=>{
  for(const guide of SUPPORT_GUIDES)assert.match((await supportGuide(guide.id)).content,/^# KB-/);
@@ -74,4 +74,33 @@ test('only verified unexpired receipts with explicit support grant a server-side
   for(const [k,v] of Object.entries(old))if(v===undefined)delete process.env[k];else process.env[k]=v;
   await rm(dir,{recursive:true,force:true});
  }
+});
+
+test('appliance forwards only scoped customer replies, history, and resolution',async()=>{
+ const endpoint=supportEndpoint('https://manager.example/api/v1/license/verify');
+ const id='f867c844-0730-4baf-bf0c-5baf2c82dd2e';
+ const requests=[];
+ const common={instanceId:'test',endpoint,ticketId:id,authorize:async ({instanceId})=>{
+  assert.equal(instanceId,'test');return 'only-server-signed.payload';
+ },fetchImpl:async(url,init)=>{
+  requests.push([url,init.method,init.body ? JSON.parse(init.body):null]);
+  assert.equal(init.headers.Authorization,'Bearer only-server-signed.payload');
+  assert.equal(init.redirect,'error');
+  return Response.json(init.method==='GET'
+   ? [{id,body:'A support reply',author:'human',created_at:'2026-12-15',internal:'not returned'}]:{id});
+ }};
+ assert.deepEqual(await supportTickets({...common,action:'messages'}),{messages:[
+  {id,body:'A support reply',author:'human',createdAt:'2026-12-15'}
+ ]});
+ await supportTickets({...common,action:'reply',input:{body:' Thanks ',role:'admin'}});
+ await supportTickets({...common,action:'resolve',input:{force:true}});
+ assert.deepEqual(requests,[
+  [endpoint+'/'+id+'/messages','GET',null],
+  [endpoint+'/'+id+'/messages','POST',{body:'Thanks'}],
+  [endpoint+'/'+id+'/resolve','POST',{}]
+ ]);
+ await assert.rejects(supportTickets({...common,ticketId:'../../admin',action:'messages'}),{status:404});
+ await assert.rejects(supportTickets({...common,action:'reply',input:{body:' '}}),{status:400});
+ await assert.rejects(supportTickets({...common,action:'messages',fetchImpl:async()=>Response.json({}, {status:404})}),{status:404});
+ await assert.rejects(supportTickets({...common,action:'resolve',fetchImpl:async()=>Response.json({}, {status:409})}),{status:409});
 });
