@@ -1,0 +1,50 @@
+/* Small screens: one compact card with normal page scrolling for setup/MFA. */
+@media (max-width: 760px) {
+  #auth.auth-shell {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 100vh;
+    min-height: 100svh;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-content: safe center;
+    justify-items: center;
+    gap: 10px;
+    padding: max(12px, env(safe-area-inset-top))
+             max(12px, env(safe-area-inset-right))
+             max(16px, env(safe-area-inset-bottom))
+             max(12px, env(safe-area-inset-left));
+    overflow: visible;
+  }
+  #auth .auth-story {
+    box-sizing: border-box;
+    width: min(100%, 28rem);
+    min-height: 0;
+    align-items: center;
+    padding: 4px;
+    border: 0;
+    background: transparent !important;
+  }
+  #auth .auth-story .brand { max-width: 100%; }
+  #auth .auth-story .brand-mark.custom-logo {
+    width: min(9.5rem, 58vw);
+    height: 42px;
+  }
+  #auth .auth-panel {
+    box-sizing: border-box;
+    width: min(100%, 28rem);
+    min-width: 0;
+    min-height: 0;
+    padding: clamp(14px, 4vw, 24px);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    place-items: start stretch;
+  }
+  #auth .auth-form { width: 100%; max-width: none; min-width: 0; overflow-wrap: anywhere; }
+  #auth .auth-form h2 { font-size: clamp(1.35rem, 5.9vw, 1.75rem); margin: 8px 0; }
+  #auth .auth-form > p { margin: 0 0 12px; line-height: 1.45; }
+  #auth .auth-form label { margin-block: 12px; }
+  #auth .auth-form :is(input, select, textarea) { min-width: 0; font-size: 16px; }
+  #auth .auth-form :is(button, input, select) { min-height: 44px; }
+  #auth .auth-method-tabs > button { white-space: normal; }
+}
