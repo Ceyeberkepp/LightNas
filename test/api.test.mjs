@@ -3,14 +3,16 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { signedEnterpriseFixture } from './fixtures/signed-enterprise.mjs';
 
 const protectedField = ['pass', 'word'].join('');
 const protectedValue = ['Example', 'Credential', '123'].join('');
 const apiFetch = (url, options = {}) => fetch(url, { ...options, headers: { ...options.headers, 'X-LightNAS-Request': '1' } });
 
-async function configuredServer(context, suffix) {
+async function configuredServer(context, suffix, enterprise = false) {
   const temporary = await mkdtemp(join(tmpdir(), `lightnas-${suffix}-`));
   process.env.NAS_DATA_FILE = join(temporary, 'state.json');
+  const issueReceipt = enterprise ? signedEnterpriseFixture(context, temporary) : null;
   const { createServer } = await import(`../src/server.mjs?${suffix}=${Date.now()}`);
   const server = createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -18,11 +20,11 @@ async function configuredServer(context, suffix) {
     await new Promise(resolve => server.close(resolve));
     await rm(temporary, { recursive: true, force: true });
   });
-  return { server, base: `http://127.0.0.1:${server.address().port}` };
+  return { server, issueReceipt, base: `http://127.0.0.1:${server.address().port}` };
 }
 
 test('LightNAS 0.12 setup and owner APIs', async context => {
-  const { base } = await configuredServer(context, 'api');
+  const { base, issueReceipt } = await configuredServer(context, 'api', true);
   let response = await apiFetch(`${base}/api/status`);
   assert.deepEqual(await response.json(), { version: '0.12.0', setupRequired: true });
 
@@ -54,6 +56,12 @@ test('LightNAS 0.12 setup and owner APIs', async context => {
 
   const compliance = `${base}/api/admin/compliance?profile=hipaa`;
   assert.equal((await apiFetch(compliance)).status,401);
+  const locked = await apiFetch(compliance,{headers:{Cookie:cookie}});
+  assert.equal(locked.status,403);
+  assert.equal((await locked.json()).code,'FEATURE_LOCKED');
+  const license = await apiFetch(`${base}/api/license`,{headers:{Cookie:cookie}});
+  assert.equal(license.status,200);
+  await issueReceipt((await license.json()).instanceId,{compliance_assessments:true,distributed_lds:true});
   const check = await apiFetch(compliance,{headers:{Cookie:cookie}});
   assert.equal(check.status,200);
   assert.equal(check.headers.get('cache-control'),'no-store');

@@ -5,6 +5,7 @@ import { request as httpsRequest } from 'node:https';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { signedEnterpriseFixture } from './fixtures/signed-enterprise.mjs';
 import { complianceReadiness } from '../src/compliance-readiness.mjs';
 
 function request(server, ca, version, path, {cookie, body} = {}) {
@@ -50,6 +51,7 @@ test('administrator readiness API reports real TLS 1.2 and 1.3 handshakes', asyn
     '-addext','subjectAltName=IP:127.0.0.1','-keyout',keyPath,'-out',certPath],{stdio:'ignore'});
   const [cert,key] = await Promise.all([readFile(certPath),readFile(keyPath)]);
   process.env.NAS_DATA_FILE = join(directory,'state.json');
+  const issueReceipt = signedEnterpriseFixture(context, directory);
   const { createServer } = await import('../src/server.mjs');
   server = createServer({tls:{cert,key,minVersion:'TLSv1.2'}});
   await new Promise((resolve,reject) => server.once('error',reject).listen(0,'127.0.0.1',resolve));
@@ -60,6 +62,9 @@ test('administrator readiness API reports real TLS 1.2 and 1.3 handshakes', asyn
   }});
   assert.equal(setup.status,201);
   const cookie = setup.headers['set-cookie'][0].split(';')[0];
+  const license = await request(server,cert,'TLSv1.3','/api/license',{cookie});
+  assert.equal(license.status,200);
+  await issueReceipt(license.body.instanceId,{compliance_assessments:true});
   for (const version of ['TLSv1.2','TLSv1.3']) {
     const scan = await request(server,cert,version,path,{cookie});
     assert.equal(scan.status,200);
