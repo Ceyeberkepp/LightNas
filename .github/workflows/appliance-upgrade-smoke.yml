@@ -144,6 +144,12 @@ jobs:
           - preview: early-lds
             previous: '93dbdf35c10b282d2c404914762da8a7e6e4746f'
             fast_forward: 'false'
+          - preview: support
+            previous: '89309c659d0da2e06a9f94bf24fd4650dbb06952'
+            fast_forward: 'false'
+          - preview: two-replica-lds
+            previous: '2067fe2466a68926822257d6fa9a84ab76349527'
+            fast_forward: 'false'
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
