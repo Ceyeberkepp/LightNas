@@ -3,12 +3,12 @@ import test from 'node:test';
 import { registerDesktopBridge } from '../desktop/window/bridge.mjs';
 
 const page='file:///app/desktop/window/index.html';
-function harness(controller,confirmUploads,pairing) {
+function harness(controller,confirmUploads,pairing,configure) {
   const frame={url:page}, sender={mainFrame:frame};
   const event={sender,senderFrame:frame};
   let call;
   registerDesktopBridge({handle:(name,callback)=>{assert.equal(name,'lightnas:desktop');call=callback;}},
-    {webContents:sender},page,controller,confirmUploads,pairing);
+    {webContents:sender},page,controller,confirmUploads,pairing,configure);
   return {event,call,frame};
 }
 
@@ -85,4 +85,36 @@ test('the local view can ask to remember or forget, but cannot supply credential
   await call(event,'forget');
   assert.deepEqual(changes,['save','forget']);
   assert.equal((await call(event,'status')).value.pairingWarning,undefined);
+});
+
+test('first-run setup accepts only a bare HTTPS origin and an exact share ID before confirmation',async()=>{
+  let requested, resolveSetup;
+  const {event,call,frame}=harness(undefined,undefined,undefined,profile=>{
+    requested=profile;
+    return new Promise(resolve=>{resolveSetup=resolve;});
+  });
+  for (const invalid of ['http://nas.test','https://nas.test/private','https://nas.test/?key=x',
+    'https://nas.test/#x','https://user:secret@nas.test','https://nas.test/a/../','https://nas.test\\other']) {
+    assert.ok((await call(event,'configure',invalid,'share-01')).error,invalid);
+  }
+  assert.ok((await call(event,'configure','https://nas.test','a b')).error);
+  assert.ok((await call(event,'configure','https://nas.test','share-01','override')).error);
+  frame.url='https://outside.test/';
+  assert.ok((await call(event,'configure','https://nas.test','share-01')).error);
+  frame.url=page;
+  assert.equal(requested,undefined);
+
+  const denied=call(event,'configure',' https://NAS.test:9443/ ','share-01');
+  assert.deepEqual(requested,{origin:'https://nas.test:9443',expectedIdentity:'share-01'});
+  assert.ok((await call(event,'configure','https://other.test','other')).error);
+  assert.ok((await call(event,'begin',false)).error);
+  resolveSetup(null);
+  assert.deepEqual(await denied,{value:null});
+  assert.deepEqual(await call(event,'status'),{value:{unconfigured:true}});
+
+  const accepted=call(event,'configure','https://nas.test','share-01');
+  resolveSetup({status:()=>({paired:false}),beginPairing:allowUploads=>({allowUploads})});
+  assert.deepEqual(await accepted,{value:{paired:false}});
+  assert.deepEqual(await call(event,'begin',false),{value:{allowUploads:false}});
+  assert.ok((await call(event,'configure','https://other.test','other')).error);
 });

@@ -13,6 +13,15 @@
     <h1>Your LightNAS folder</h1>
     <p>Pair this computer, choose a local folder, then start syncing. Downloads only by default. You can opt in to sending new files to LightNAS. Sync does not overwrite or delete existing files.</p>
     <p id="status" role="status">Checking desktop setup…</p>
+    <section id="setup" aria-label="Connect to LightNAS" hidden>
+      <h2>Connect to your NAS</h2>
+      <p>Use the HTTPS address and share ID given by your LightNAS administrator. This connection lasts until you close the app.</p>
+      <label for="nasAddress">NAS HTTPS address</label>
+      <input id="nasAddress" type="url" placeholder="https://nas.example" maxlength="1024" autocomplete="off" spellcheck="false">
+      <label for="nasShare">Share ID</label>
+      <input id="nasShare" maxlength="512" autocomplete="off" spellcheck="false">
+      <div><button id="configure" disabled>Use this NAS…</button></div>
+    </section>
     <section aria-label="Pair this computer">
       <h2>1. Pair this computer</h2>
       <label><input id="uploads" type="checkbox" disabled> Allow new-file uploads</label>

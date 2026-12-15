@@ -40,6 +40,13 @@ if (!transfer.includes('opt-in new-file upload and download passed including rev
   throw new Error('No verified desktop pairing, transfers or revocation.');
 }
 
+const setup=run([...flags,'test-support/desktop-window-sync-smoke.mjs',
+  ...(process.platform==='linux'?[]:['--portable-fixture']),'--test-first-run']);
+if (!setup.includes('First-run setup accepted a confirmed HTTPS connection without environment settings.') ||
+    !setup.includes('default download only passed including revocation')) {
+  throw new Error('No verified first-run setup and read-only transfer.');
+}
+
 // Separate app processes, real OS encryption, and no plaintext fallback.
 // Restrict this to disposable GitHub-hosted profiles: Keychain/DPAPI state is
 // owned by the current login beyond the lifetime of an Electron data folder.

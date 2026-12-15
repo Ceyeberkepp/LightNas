@@ -1,6 +1,18 @@
+// A setup request names a server and share, never a credential, file, or trust override.
+export function normalizeDesktopSetup(address,share) {
+  if (typeof address!=='string' || address.length>1024 || typeof share!=='string' || share.length>512 ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/.test(share.trim())) throw new Error('Invalid server or share.');
+  const url=new URL(address.trim());
+  if (url.protocol!=='https:' || url.href!==url.origin+'/' ||
+      !/^https:\/\/[^/\\?#@]+\/?$/i.test(address.trim()) || /\s/.test(address.trim())) {
+    throw new Error('Invalid HTTPS origin.');
+  }
+  return {origin:url.origin,expectedIdentity:share.trim()};
+}
+
 const guid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
-// No generic dispatch, renderer-supplied connection settings, or local paths.
+// No generic dispatch, local paths, or renderer-supplied credentials.
 export function desktopCommands(controller,confirmUploads=async()=>false,
   {confirmRemember,pairingWarning,confirmForget,onForgot}={}) {
   let confirming=false;
@@ -42,12 +54,27 @@ export function desktopCommands(controller,confirmUploads=async()=>false,
   ]);
 }
 
-export function registerDesktopBridge(ipc,window,page,controller,confirmUploads,pairing) {
-  const commands=desktopCommands(controller,confirmUploads,pairing);
+export function registerDesktopBridge(ipc,window,page,controller,confirmUploads,pairing,configure) {
+  let commands=desktopCommands(controller,confirmUploads,pairing);
+  let configuring=false;
   ipc.handle('lightnas:desktop',async (event,action,...args)=>{
     if (event.sender!==window.webContents || !event.senderFrame ||
         event.senderFrame!==event.sender.mainFrame || event.senderFrame.url!==page) {
       return {error:'Request not allowed.'};
+    }
+    if (action==='configure') {
+      if (controller || configuring || !configure || args.length!==2) return {error:'Action unavailable.'};
+      configuring=true;
+      try {
+        const profile=normalizeDesktopSetup(...args);
+        const next=await configure(profile);
+        if (!next) return {value:null};
+        controller=next;
+        commands=desktopCommands(controller,confirmUploads,pairing);
+        return {value:controller.status()};
+      } catch {
+        return {error:'Could not set up this connection. Enter the HTTPS address only and the exact share ID.'};
+      } finally { configuring=false; }
     }
     const run=commands.get(action);
     const validArgs=action==='begin'?args.length===1 && typeof args[0]==='boolean':

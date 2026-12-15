@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { app,BrowserWindow,dialog,ipcMain,safeStorage,shell } from 'electron';
 import { lstat,mkdir,readFile,realpath } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import { createDesktopPairingVault } from '../pairing-vault.mjs';
 import { registerDesktopBridge } from './bridge.mjs';
 
 // Options are main-process dependencies, never passed through IPC.
-export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads,revealDirectory,pickReviewDirectory}={}) {
+export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads,revealDirectory,pickReviewDirectory,confirmConnection,connectionCa}={}) {
   const page=new URL('./index.html',import.meta.url).href;
   const win=new BrowserWindow({
     title:'LightNAS Desktop',width:720,height:760,minWidth:420,minHeight:570,show:false,
@@ -22,52 +23,53 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
   win.webContents.session.setPermissionRequestHandler((_contents,_permission,reply)=>reply(false));
   win.webContents.session.setPermissionCheckHandler(()=>false);
 
-  const {LIGHTNAS_DESKTOP_ORIGIN:origin,LIGHTNAS_DESKTOP_SHARE:expectedIdentity,
+  const {LIGHTNAS_DESKTOP_ORIGIN:devOrigin,LIGHTNAS_DESKTOP_SHARE:devIdentity,
     LIGHTNAS_DESKTOP_DEVICE:deviceId,LIGHTNAS_DESKTOP_CA:caFile}=process.env;
-  let controller, pairingWarning;
+  let controller, pairingWarning, origin=devOrigin, expectedIdentity=devIdentity;
+  async function prepare({origin,expectedIdentity,deviceId,ca,allowVault=false}) {
+    const stateDirectory=join(storageRoot,'sync-state');
+    const stagingDirectory=join(storageRoot,'sync-staging');
+    await Promise.all([stateDirectory,stagingDirectory].map(path=>mkdir(path,{recursive:true,mode:0o700})));
+    let pairingVault;
+    if (allowVault && ['win32','darwin'].includes(process.platform)) {
+      try {
+        const vaultDirectory=join(stateDirectory,'protected-pairing');
+        await mkdir(vaultDirectory,{recursive:true,mode:0o700});
+        if (!(await lstat(vaultDirectory)).isDirectory() || !(await lstat(stateDirectory)).isDirectory()) {
+          throw new Error('Invalid protected pairing location.');
+        }
+        pairingVault=createDesktopPairingVault({directory:await realpath(vaultDirectory),origin,
+          identity:expectedIdentity,deviceId,ca,safeStorage});
+      } catch { pairingWarning='Protected pairing storage is unavailable. Pairing is for this session only.'; }
+    }
+    const next=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,pairingVault,
+      revealDirectory:revealDirectory??(async folder=>{
+        if (await shell.openPath(folder)) throw new Error('Could not open the folder.');
+      }),
+      pickReviewDirectory:pickReviewDirectory??(async()=>{
+        const result=await dialog.showOpenDialog(win,{title:'Choose a separate folder for the NAS review copy',
+          properties:['openDirectory']});
+        return result.canceled?null:result.filePaths[0];
+      }),
+      pickDirectory:pickDirectory??(async()=>{
+        const result=await dialog.showOpenDialog(win,{title:'Choose your LightNAS folder',properties:['openDirectory']});
+        return result.canceled?null:result.filePaths[0];
+      }),
+    });
+    if (pairingVault) {
+      try { await next.restorePairing(); }
+      catch (error) {
+        pairingWarning=error.code==='DESKTOP_VAULT_UNAVAILABLE'
+          ? 'Protected pairing storage is unavailable. Pairing is for this session only.'
+          : 'Saved pairing could not be opened. Forget it on this computer or pair for this session.';
+      }
+    }
+    return next;
+  }
   if (origin && expectedIdentity && deviceId) {
     try {
-      const stateDirectory=join(storageRoot,'sync-state');
-      const stagingDirectory=join(storageRoot,'sync-staging');
-      await Promise.all([stateDirectory,stagingDirectory].map(path=>mkdir(path,{recursive:true,mode:0o700})));
-      const ca=caFile?await readFile(caFile):undefined;
-      let pairingVault;
-      if (['win32','darwin'].includes(process.platform)) {
-        try {
-          const vaultDirectory=join(stateDirectory,'protected-pairing');
-          await mkdir(vaultDirectory,{recursive:true,mode:0o700});
-          if (!(await lstat(vaultDirectory)).isDirectory() || !(await lstat(stateDirectory)).isDirectory()) {
-            throw new Error('Invalid protected pairing location.');
-          }
-          pairingVault=createDesktopPairingVault({directory:await realpath(vaultDirectory),origin,
-            identity:expectedIdentity,deviceId,ca,safeStorage});
-        } catch { pairingWarning='Protected pairing storage is unavailable. Pairing is for this session only.'; }
-      }
-      controller=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,pairingVault,
-        revealDirectory:revealDirectory??(async folder=>{
-          if (await shell.openPath(folder)) throw new Error('Could not open the folder.');
-        }),
-        pickReviewDirectory:pickReviewDirectory??(async()=>{
-          const result=await dialog.showOpenDialog(win,{title:'Choose a separate folder for the NAS review copy',
-            properties:['openDirectory']});
-          return result.canceled?null:result.filePaths[0];
-        }),
-        pickDirectory:pickDirectory??(async()=>{
-          const result=await dialog.showOpenDialog(win,{title:'Choose your LightNAS folder',properties:['openDirectory']});
-          return result.canceled?null:result.filePaths[0];
-        }),
-      });
-      if (pairingVault) {
-        try { await controller.restorePairing(); }
-        catch (error) {
-          pairingWarning=error.code==='DESKTOP_VAULT_UNAVAILABLE'
-            ? 'Protected pairing storage is unavailable. Pairing is for this session only.'
-            : 'Saved pairing could not be opened. Forget it on this computer or pair for this session.';
-        }
-      }
-    } catch {
-      console.error('LightNAS Desktop could not load the test connection configuration.');
-    }
+      controller=await prepare({origin,expectedIdentity,deviceId,ca:caFile?await readFile(caFile):undefined,allowVault:true});
+    } catch { console.error('LightNAS Desktop could not load the test connection configuration.'); }
   }
   registerDesktopBridge(ipcMain,win,page,controller,confirmUploads??(async()=>{
     const {response}=await dialog.showMessageBox(win,{
@@ -94,6 +96,23 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
       return response===1;
     },
     onForgot:()=>{ pairingWarning=undefined; },
+  },async profile=>{
+    const ask=confirmConnection??(async()=>{
+      const {response}=await dialog.showMessageBox(win,{
+        type:'question',title:'Connect to LightNAS?',
+        message:'Use this NAS and share for this session?',
+        detail:`NAS: ${profile.origin}\nShare ID: ${profile.expectedIdentity}\nThe server must use a trusted HTTPS certificate. No files sync until you pair and start sync.`,
+        buttons:['Cancel','Use this connection'],defaultId:0,cancelId:0,noLink:true,
+      });
+      return response===1;
+    });
+    if (await ask(profile)!==true || win.isDestroyed()) return null;
+    const next=await prepare({...profile,deviceId:randomUUID(),ca:connectionCa});
+    if (win.isDestroyed()) return null;
+    ({origin,expectedIdentity}=profile);
+    pairingWarning=undefined;
+    controller=next;
+    return next;
   });
   let closing=false;
   win.on('close',event=>{
