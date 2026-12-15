@@ -57,13 +57,15 @@ sign_private() {
   fi
 }
 frameworks="$product/Contents/Frameworks"
-# BSD find's -d is depth-first. Write lists first so a traversal error fails
-# the build; NUL delimiters preserve spaces in Electron helper names.
-find -d "$frameworks" -type f \
-  \( -name '*.dylib' -o -name '*.so' -o -name 'chrome_crashpad_handler' \) \
-  -print0 > "$work/nested-binaries"
-while IFS= read -r -d '' item; do sign_private "$item"; done < "$work/nested-binaries"
-find -d "$frameworks" -type d \
+# Enumerate by file format, not filename: Electron's framework can
+# contain extensionless helpers as well as libraries. Do not follow
+# framework symlinks or sign ordinary data files. Run deepest first.
+find "$frameworks" -depth -type f -print0 > "$work/nested-files"
+while IFS= read -r -d '' item; do
+  kind=$(LC_ALL=C file -b "$item")
+  if [[ "$kind" == Mach-O* ]]; then sign_private "$item"; fi
+done < "$work/nested-files"
+find "$frameworks" -depth -type d \
   \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' \) \
   -print0 > "$work/nested-bundles"
 while IFS= read -r -d '' item; do sign_private "$item"; done < "$work/nested-bundles"
