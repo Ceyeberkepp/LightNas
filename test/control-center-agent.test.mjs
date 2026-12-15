@@ -8,9 +8,29 @@ test('agent endpoint only derives from configured HTTPS license endpoint',()=>{
 test('report transport uses bounded outbound POST and rejects redirects',async()=>{
  const result=await sendAgentReport({snapshot:{agent_version:'0.1.0'},credential:'test',endpoint:agentEndpoint('https://manager.example/api/v1/license/verify'),fetchImpl:async(url,options)=>{
  assert.equal(options.redirect,'error');assert.equal(options.method,'POST');
- assert.equal(options.headers.Authorization,'Bearer test');
+ assert.equal(options.headers.get('authorization'),'Bearer test');
  return new Response(null,{status:204});
  }});
  assert.equal(result.sent,true);
  await assert.rejects(sendAgentReport({snapshot:{data:'x'.repeat(65537)},credential:'test',endpoint:'https://manager.example/api/v1/agent/report'}),/size limit/);
+});
+
+test('rejects unsafe destinations and credential-overriding proof before network access',async()=>{
+ const fetchImpl=async()=>{assert.fail('unexpected network access')};
+ const endpoint='https://manager.example/api/v1/agent/report';
+ const args={snapshot:{agent_version:'0.1.0'},credential:'test',endpoint,fetchImpl};
+ for(const target of ['http://manager.example/api/v1/agent/report','https://user@manager.example/api/v1/agent/report',endpoint+'?x=1',endpoint+'#fragment','https://manager.example/other'])
+  await assert.rejects(sendAgentReport({...args,endpoint:target}),/Invalid agent report endpoint/);
+ await assert.rejects(sendAgentReport({...args,proofHeaders:{authorization:'Bearer other'}}),/Invalid device proof header/);
+ await assert.rejects(sendAgentReport({...args,snapshot:[]}),/must be an object/);
+});
+test('passes device proof and reports denied requests without reading response content',async()=>{
+ const endpoint='https://manager.example/api/v1/agent/report';
+ const result=await sendAgentReport({snapshot:{agent_version:'0.1.0'},credential:'test',endpoint,proofHeaders:{'X-LightNAS-Device-Nonce':'nonce'},fetchImpl:async(url,options)=>{
+  assert.equal(options.headers.get('x-lightnas-device-nonce'),'nonce');
+  assert.equal(options.headers.get('authorization'),'Bearer test');
+  assert.equal(options.headers.get('content-type'),'application/json');
+  return new Response('denied',{status:403});
+ }});
+ assert.deepEqual(result,{sent:false,status:403});
 });
