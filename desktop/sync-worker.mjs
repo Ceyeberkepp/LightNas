@@ -26,8 +26,8 @@ export function createDesktopSyncWorker({
       } catch (err) {
         if (signal.aborted) break;
         onReview([]);
-        if (['SYNC_SCAN_LIMIT','NAS_SYNC_SCAN_LIMIT'].includes(err?.code)) {
-          const reason=err.code==='SYNC_SCAN_LIMIT'?'local-inventory-limit':'nas-inventory-limit';
+        if (['SYNC_SCAN_LIMIT','NAS_SYNC_SCAN_LIMIT','SYNC_ROOT_CHANGED'].includes(err?.code)) {
+          const reason=err.code==='SYNC_ROOT_CHANGED'?'local-folder-changed':err.code==='SYNC_SCAN_LIMIT'?'local-inventory-limit':'nas-inventory-limit';
           onUpdate({status:'paused',reason});
           return {status:'paused',reason};
         }

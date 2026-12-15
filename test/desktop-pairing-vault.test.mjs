@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createDesktopPairingVault } from '../desktop/pairing-vault.mjs';
 import { createDesktopAppController } from "../desktop/app-controller.mjs";
@@ -149,4 +149,54 @@ test('first-run connection can be found after closing without exposing pairing k
   await assert.rejects(discoverDesktopPairingConnection({...options,platform:'linux'}),{code:'DESKTOP_VAULT_UNAVAILABLE'});
   await vault.forget();
   assert.equal(await discoverDesktopPairingConnection(options),null);
+});
+
+test('saved folders restore silently, changed roots pause, and forgetting removes only local references',async t=>{
+  const nas=await setup(t,{portable:process.platform!=='linux'});
+  const configDir=join(nas.dir,'config'),directory=join(configDir,'vault'),stateDirectory=join(configDir,'state'),
+    stagingDirectory=join(configDir,'stage'),local=join(nas.dir,'local'),other=join(nas.dir,'another-folder');
+  await mkdir(configDir,{mode:0o700});
+  await Promise.all([directory,stateDirectory,stagingDirectory,local,other].map(x=>mkdir(x,{mode:0o700})));
+  await writeFile(join(local,'keep.txt'),'original');
+  const {origin,ca,identity}=nas.client;
+  const deviceId='remember-folder-fixture';
+  const options={directory:await realpath(directory),origin,ca,identity,deviceId,platform:'win32',safeStorage:mockKeyStore()};
+  const vault=()=>createDesktopPairingVault(options);
+  let selected=local;
+  const app=()=>createDesktopAppController({origin,ca,expectedIdentity:identity,deviceId,stateDirectory,stagingDirectory,
+    privateStorageRoot:configDir,pickDirectory:async()=>selected,pairingVault:vault()});
+  const first=app();
+  const proof=first.beginPairing(false);
+  const approved=await pairCall(nas,desktopPairApprovePath,{shareId:'share',deviceId,challenge:proof.challenge,allowUploads:false},
+    {Origin:'https://fixture.nas',Cookie:'session=fixture','X-CSRF-Token':'fixture-session-proof'});
+  assert.equal(approved.status,201);
+  await first.completePairing(approved.body.id);
+  await first.chooseFolder();
+  await first.rememberPairing(async()=>true);
+  const stored=await vault().loadFolder();
+  assert.equal(stored.path,await realpath(local));
+  assert.ok(!(await readFile(join(directory,'desktop-folder.sealed'))).includes(local));
+  const second=app();
+  const restored=await second.restorePairing();
+  assert.equal(restored.folderSelected,true);
+  assert.equal(restored.sync.status,'stopped');
+  assert.ok(!JSON.stringify(restored).includes(local));
+  selected=directory;
+  await assert.rejects(second.chooseFolder(),/private app storage/);
+  selected=other;
+  await second.chooseFolder();
+  assert.equal((await vault().loadFolder()).path,await realpath(other));
+  await rename(other,join(nas.dir,'previous-folder'));
+  await mkdir(other,{mode:0o700});
+  const third=app();
+  const fresh=await third.restorePairing();
+  assert.equal(fresh.paired,true);
+  assert.equal(fresh.folderSelected,false);
+  second.start();
+  for(let i=0;i<50&&second.status().sync.status!=='paused';i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual(second.status().sync,{status:'paused',reason:'local-folder-changed'});
+  await second.stop();
+  await third.forgetPairing(async()=>true);
+  assert.deepEqual(await readdir(directory),[]);
+  assert.equal(await readFile(join(local,'keep.txt'),'utf8'),'original');
 });

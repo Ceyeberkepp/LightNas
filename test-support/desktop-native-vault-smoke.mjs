@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app, safeStorage } from 'electron';
+import { fingerprintDesktopRoot } from '../desktop/sync-scan.mjs';
 
 const {LIGHTNAS_TEST_VAULT_ROOT:root,LIGHTNAS_TEST_VAULT_ID:id,LIGHTNAS_TEST_VAULT_PHASE:phase}=process.env;
 async function check() {
@@ -15,7 +16,9 @@ async function check() {
   assert.ok(process.env.CI==='true' && process.env.GITHUB_ACTIONS==='true');
   assert.ok(['win32','darwin'].includes(process.platform));
   app.setName('LightNAS Disposable Vault QA');
-  app.setPath('userData',root);
+  const profile=join(root,'profile'), selectedFolder=join(root,'approved-folder');
+  await Promise.all([profile,selectedFolder].map(path=>mkdir(path,{recursive:true,mode:0o700})));
+  app.setPath('userData',profile);
   await app.whenReady();
 
   const packaged=process.env.LIGHTNAS_TEST_PACKAGED_DESKTOP_APP;
@@ -23,7 +26,7 @@ async function check() {
   const entry=file=>packaged?pathToFileURL(join(packaged,'desktop',file)):new URL('../desktop/'+file,import.meta.url);
   const {openDesktopWindow}=await import(entry('window/open-window.mjs').href);
   const {createDesktopPairingVault}=await import(entry('pairing-vault.mjs').href);
-  const storageRoot=await realpath(root);
+  const storageRoot=await realpath(profile), chosen=await realpath(selectedFolder);
   const protectedDirectory=join(storageRoot,'remembered-connection');
   await mkdir(protectedDirectory,{recursive:true,mode:0o700});
   const directory=await realpath(protectedDirectory);
@@ -34,6 +37,7 @@ async function check() {
   if (phase==='save') {
     assert.equal(await vault.load(),null);
     await vault.save({origin,identity,deviceId,token});
+    await vault.saveFolder({path:chosen,fingerprint:await fingerprintDesktopRoot(chosen)});
     assert.ok(!(await readFile(join(directory,'desktop-pairing.sealed'))).includes(token));
   } else {
     const pairing=await vault.load();
@@ -47,15 +51,16 @@ async function check() {
     do {
       displayed=await win.webContents.executeJavaScript(
         "document.getElementById('status').textContent");
-      if (displayed==='Paired. Choose a folder.') break;
+      if (displayed==='Folder selected. Sync is stopped.') break;
       await delay(40);
     } while (Date.now()<end);
-    assert.equal(displayed,'Paired. Choose a folder.');
+    assert.equal(displayed,'Folder selected. Sync is stopped.');
     const status=await win.webContents.executeJavaScript('window.lightnasDesktop.status()');
     assert.equal(status.value?.remembered,true);
     assert.equal(status.value?.paired,true);
     assert.equal(status.value?.sync?.status,'stopped');
-    assert.equal(status.value?.folderSelected,false);
+    assert.equal(status.value?.folderSelected,true);
+    assert.ok(!JSON.stringify(status).includes(chosen));
     assert.ok(!JSON.stringify(status).includes(token));
     await vault.forget();
     assert.equal(await vault.load(),null);

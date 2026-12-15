@@ -67,7 +67,7 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
           identity:expectedIdentity,deviceId,ca,safeStorage,discoverable});
       } catch { pairingWarning='Protected pairing storage is unavailable. Pairing is for this session only.'; }
     }
-    const next=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,pairingVault,
+    const next=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,privateStorageRoot:storageRoot,pairingVault,
       revealDirectory:revealDirectory??(async folder=>{
         if (await shell.openPath(folder)) throw new Error('Could not open the folder.');
       }),
@@ -119,7 +119,7 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
     pairingWarning:()=>pairingWarning,
     confirmRemember:async()=>{
       const {response}=await dialog.showMessageBox(win,{type:'question',title:'Remember this device?',
-        message:'Save this pairing on this computer?',
+        message:'Save this pairing and the folder you choose on this computer?',
         detail:'LightNAS will use this computer’s protected storage. Sync will still be stopped when you reopen the app.',
         buttons:['Keep for this session','Remember device'],defaultId:0,cancelId:0,noLink:true});
       return response===1;
