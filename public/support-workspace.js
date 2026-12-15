@@ -10,12 +10,12 @@ export function filterSupportTickets(tickets, query = '', status = '') {
   return tickets.filter(ticket => (!status || ticket.status === status) &&
     (!term || [ticket.subject,ticket.id,label(ticket.status)].some(text => String(text ?? '').toLowerCase().includes(term))));
 }
-export function supportTicketDetails(ticket) {
+export function supportTicketDetails(ticket,formatDate=date) {
   if (!ticket) return '<h3>Ticket details</h3><p class="muted">Select a ticket from the queue.</p>';
   return `<p class="ln-support-kicker">Ticket details</p><h3>${html(ticket.subject)}</h3>
     <dl><div><dt>Status</dt><dd>${pill(ticket.status)}</dd></div>
       <div><dt>Severity</dt><dd>${html(ticket.severity)} / 10</dd></div>
-      <div><dt>Created</dt><dd>${html(date(ticket.createdAt))}</dd></div>
+      <div><dt>Created</dt><dd>${html(formatDate(ticket.createdAt))}</dd></div>
       <div><dt>Ticket ID</dt><dd class="ln-support-id">${html(ticket.id)}</dd></div></dl>`;
 }
 export function supportQueueMarkup() {
@@ -30,7 +30,7 @@ export function supportQueueMarkup() {
   </section>`;
 }
 
-export function createSupportQueue(root) {
+export function createSupportQueue(root,formatDate=date) {
   const search = root.querySelector('[data-ticket-search]');
   const status = root.querySelector('[data-ticket-status]');
   const summary = root.querySelector('[data-ticket-summary]');
@@ -42,8 +42,8 @@ export function createSupportQueue(root) {
     if (!shown.some(ticket => ticket.id === selected)) selected=shown[0]?.id ?? '';
     if (loaded) summary.textContent = tickets.length ? `${shown.length} of ${tickets.length} recent tickets` : 'No support tickets yet.';
     rows.innerHTML = shown.map(ticket => `<tr data-ticket-row="${html(ticket.id)}"><td>${html(ticket.subject)}</td>
-      <td>${pill(ticket.status)}</td><td>${html(ticket.severity)} / 10</td><td>${html(date(ticket.createdAt))}</td><td><button type="button" data-ticket-id="${html(ticket.id)}" aria-label="Open ticket: ${html(ticket.subject)}" aria-pressed="${ticket.id===selected}">Open</button></td></tr>`).join('');
-    detail.innerHTML = supportTicketDetails(shown.find(ticket => ticket.id === selected));
+      <td>${pill(ticket.status)}</td><td>${html(ticket.severity)} / 10</td><td>${html(formatDate(ticket.createdAt))}</td><td><button type="button" data-ticket-id="${html(ticket.id)}" aria-label="Open ticket: ${html(ticket.subject)}" aria-pressed="${ticket.id===selected}">Open</button></td></tr>`).join('');
+    detail.innerHTML = supportTicketDetails(shown.find(ticket => ticket.id === selected),formatDate);
     if (moveFocus) {
       if (root.ownerDocument?.defaultView?.matchMedia('(max-width:940px)').matches) {
         detail.focus({preventScroll:true});

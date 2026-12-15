@@ -1,3 +1,4 @@
+import {defaultRegional,regionalDate,regionalStrings} from './regional-preferences.js';
 import { bindTakeoutImport, takeoutImportMarkup } from './takeout-import-ui.js';
 import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
 import {makeComplianceDocumentation, makeComplianceAIBrief} from './compliance-documentation.js';
@@ -2593,7 +2594,7 @@ function softwareSummary(software) {
       : software?.checkStatus === 'pending' ? 'Waiting for verification'
       : software?.updateAvailable ? 'Available'
       : software ? 'No update available' : 'Loading…',
-    checked: software?.checkedAt ? new Date(software.checkedAt).toLocaleString() : 'Not checked yet',
+    checked: software?.checkedAt ? formatAppDate(software.checkedAt) : 'Not checked yet',
     message: software?.message || 'Checking local software status…'
   };
 }
@@ -2658,6 +2659,93 @@ function settingsPermission(scope) {
   return permissions.includes(scope) || permissions.includes('settings.manage');
 }
 
+function currentRegional() {
+  return state.overview?.appliance?.regional ?? defaultRegional;
+}
+const formatAppDate = (value,options) => regionalDate(value,currentRegional(),options);
+
+function openRegionalDialog() {
+  if (document.querySelector('#regional-dialog')) return;
+  const original = currentRegional();
+  const dialog = document.createElement('dialog');
+  dialog.id = 'regional-dialog';
+  dialog.className = 'lightnas-dialog runtime-dialog';
+  const labels = regionalStrings(original.language);
+  const sample = new Date();
+  let zones;
+  try { zones = Intl.supportedValuesOf('timeZone'); } catch { zones = ['America/New_York','America/Los_Angeles','America/Mexico_City','Europe/London','Asia/Kolkata']; }
+  // The runtime may canonicalize a zone to an alias not included in supportedValuesOf().
+  const options = [...new Set(['UTC',...zones,...(original.timeZone !== 'browser' ? [original.timeZone] : [])])];
+  dialog.innerHTML = `<form class="settings-form">
+    <div class="dialog-head"><div><h2 id="regional-title">${labels.title}</h2><p class="muted">${labels.note}</p></div></div>
+    <label>${labels.language}<select name="language"><option value="en-US" lang="en">English (US)</option><option value="es-MX" lang="es">Español (México)</option></select></label>
+    <label>${labels.zone}<select name="timeZone"><option value="browser">${labels.browser}</option>${options.map(zone=>`<option value="${escapeHtml(zone)}">${escapeHtml(zone.replaceAll('_',' '))}</option>`).join('')}</select></label>
+    <label>${labels.format}<select name="dateFormat"><option value="locale">${labels.automatic}</option><option value="mdy">MM/DD/YYYY</option><option value="dmy">DD/MM/YYYY</option><option value="iso">YYYY-MM-DD</option></select></label>
+    <p class="muted">${labels.preview}: <output data-regional-preview></output></p>
+    <div class="form-error" role="alert"></div>
+    <div class="dialog-actions"><button type="button" class="secondary" data-cancel-regional>${labels.cancel}</button><button type="submit" class="primary">${labels.save}</button></div>
+  </form>`;
+  dialog.setAttribute('aria-labelledby','regional-title');
+  dialog.lang = original.language;
+  document.body.append(dialog);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  const form = dialog.querySelector('form');
+  for (const key of ['language','timeZone','dateFormat']) form.elements[key].value = original[key];
+  const values = () => Object.fromEntries(new FormData(form));
+  const preview = () => { dialog.querySelector('[data-regional-preview]').textContent = regionalDate(sample,values()); };
+  preview();
+  form.onchange = preview;
+  dialog.querySelector('[data-cancel-regional]').onclick = () => dialog.close();
+  const save = dialog.querySelector('[type="submit"]');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    const error = dialog.querySelector('[role="alert"]');
+    error.textContent = '';
+    try {
+      const result = await request('/api/profile/regional',{method:'PUT',body:JSON.stringify(values())});
+      state.overview.appliance.regional = result;
+      dialog.close();
+      render(state.view);
+      toast(regionalStrings(result.language).saved);
+    } catch (cause) { error.textContent = cause.message; }
+    finally { save.disabled = false; }
+  };
+  dialog.showModal();
+}
+
+document.addEventListener('click',event=>{
+  if (!event.target.closest?.('[data-open-regional]')) return;
+  event.target.closest('dialog')?.close();
+  openRegionalDialog();
+});
+
+const regionalNavigation = new Map(Object.entries({
+  'Overview':'Resumen','Storage':'Almacenamiento','Pools & datasets':'Grupos y conjuntos de datos',
+  'Files & media':'Archivos y multimedia','All files':'Todos los archivos','Documents':'Documentos','Photos':'Fotos','Folders':'Carpetas',
+  'Shares':'Recursos compartidos','Backups':'Copias de seguridad','Datacenter':'Centro de datos',
+  'Apps & compute':'Aplicaciones y cómputo','App Store':'Tienda de aplicaciones','AI':'IA','Containers':'Contenedores',
+  'Virtual machines':'Máquinas virtuales','Connectivity':'Conectividad','Networking':'Redes','Firewall':'Cortafuegos',
+  'Administration':'Administración','Admin Center':'Centro de administración','Settings':'Configuración','Support':'Soporte',
+}));
+const navigationOriginal = new WeakMap();
+function applyRegionalNavigation() {
+  const spanish = currentRegional().language === 'es-MX';
+  for (const item of document.querySelectorAll('#nav a[data-view], #nav .nav-group > summary, .sidebar-foot a[data-view]')) {
+    for (const node of item.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      const initial = navigationOriginal.get(node) ?? node.textContent;
+      const label = regionalNavigation.get(initial.trim());
+      if (!label) continue;
+      navigationOriginal.set(node,initial);
+      const text = spanish ? initial.replace(initial.trim(),label) : initial;
+      if (text !== node.textContent) node.textContent = text;
+    }
+  }
+  document.querySelector('#nav')?.setAttribute('lang',currentRegional().language);
+}
+
 function settingsView() {
   const appliance = resolvedBranding(state.overview.appliance);
   const zoneValues = (() => {
@@ -2675,6 +2763,7 @@ function settingsView() {
   return `${pageHead('Settings & security', 'Only the settings sections assigned to your account are shown.')}
     <nav class="lightnas-settings-tabs" aria-label="Settings tabs">
       <button type="button" class="secondary" data-settings-tab="general" aria-selected="true">General</button>
+      <button type="button" class="secondary" data-open-regional lang="${currentRegional().language}">${regionalStrings(currentRegional().language).title}</button>
       ${canGeneral ? '<button type="button" class="secondary" data-settings-tab="branding" aria-selected="false">Appliance identity & branding</button>' : ''}
     </nav>
     <section class="settings-dashboard" data-settings-tab-content>
@@ -2699,7 +2788,7 @@ function settingsView() {
           <label>Performance tabs color<div class="accent-color-control"><input name="performanceTabsColor" type="color" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}"><input name="performanceTabsHex" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Background behind CPU, Load, Memory, Storage, and Network tabs.</small></label>
           <label>Active performance tab<div class="accent-color-control"><input name="performanceTabsActiveColor" type="color" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}"><input name="performanceTabsActiveHex" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Selected performance tab background.</small></label>
           <label>Performance tab text<div class="accent-color-control"><input name="performanceTabsTextColor" type="color" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}"><input name="performanceTabsTextHex" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Text on unselected performance tabs.</small></label>
-          <label>Display time zone<select name="timezone">${zones.map(([value, label]) => `<option value="${value}" ${appliance.timezone === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+          <label>Appliance time zone<select name="timezone">${zones.map(([value, label]) => `<option value="${value}" ${appliance.timezone === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
         </div>
         <div class="general-branding-row branding-card">
           <div class="branding-preview compact-branding-preview" data-branding-preview>
@@ -2847,7 +2936,7 @@ const supportQueues=new WeakMap();
 async function refreshSupportTickets(target,preferred){
   if(!target)return;
   let queue=supportQueues.get(target);
-  if(!queue){queue=createSupportQueue(target);supportQueues.set(target,queue);}
+  if(!queue){queue=createSupportQueue(target, value => formatAppDate(value,{dateOnly:true}));supportQueues.set(target,queue);}
   await queue.refresh(()=>supportStatus?.configured
     ? request('/api/support/tickets')
     : Promise.reject(new Error('Connect Control Center to load tickets.')),preferred);
@@ -3389,7 +3478,7 @@ function openLogsModal() {
 function renderLogsModal(dialog) {
   const logs = state.logs || [];
   const body = dialog.querySelector('[data-logs-modal-body]');
-  body.innerHTML = `<div class="logs-table"><div class="logs-head"><span>Time</span><span>Type</span><span>Severity</span><span>Message</span></div>${logs.length ? logs.map(item => `<div class="logs-row"><time>${escapeHtml(new Date(item.timestamp).toLocaleString())}</time><span>${escapeHtml(item.type || 'event')}</span><span class="log-severity ${escapeHtml(item.severity || 'info')}">${escapeHtml((item.severity || 'info').toUpperCase())}</span><b>${escapeHtml(item.message || '')}</b></div>`).join('') : '<div class="empty compact-empty"><p>No persisted activity has been recorded yet.</p></div>'}</div>`;
+  body.innerHTML = `<div class="logs-table"><div class="logs-head"><span>Time</span><span>Type</span><span>Severity</span><span>Message</span></div>${logs.length ? logs.map(item => `<div class="logs-row"><time>${escapeHtml(formatAppDate(item.timestamp))}</time><span>${escapeHtml(item.type || 'event')}</span><span class="log-severity ${escapeHtml(item.severity || 'info')}">${escapeHtml((item.severity || 'info').toUpperCase())}</span><b>${escapeHtml(item.message || '')}</b></div>`).join('') : '<div class="empty compact-empty"><p>No persisted activity has been recorded yet.</p></div>'}</div>`;
 }
 
 function logsView() {
@@ -3398,7 +3487,7 @@ function logsView() {
     <section class="panel logs-panel"><div class="panel-head"><div><span class="eyebrow">AUDIT & ACTIVITY</span><h2>System activity log</h2></div><small>${logs.length} events loaded</small></div>
       <div class="logs-table">
         <div class="logs-head"><span>Time</span><span>Type</span><span>Severity</span><span>Message</span></div>
-        ${logs.length ? logs.map(item => `<div class="logs-row"><time>${escapeHtml(new Date(item.timestamp).toLocaleString())}</time><span>${escapeHtml(item.type || 'event')}</span><span class="log-severity ${escapeHtml(item.severity || 'info')}">${escapeHtml((item.severity || 'info').toUpperCase())}</span><b>${escapeHtml(item.message || '')}</b></div>`).join('') : '<div class="empty compact-empty"><p>No persisted activity has been recorded yet.</p></div>'}
+        ${logs.length ? logs.map(item => `<div class="logs-row"><time>${escapeHtml(formatAppDate(item.timestamp))}</time><span>${escapeHtml(item.type || 'event')}</span><span class="log-severity ${escapeHtml(item.severity || 'info')}">${escapeHtml((item.severity || 'info').toUpperCase())}</span><b>${escapeHtml(item.message || '')}</b></div>`).join('') : '<div class="empty compact-empty"><p>No persisted activity has been recorded yet.</p></div>'}
       </div>
     </section>`;
 }
@@ -3433,6 +3522,7 @@ function render(view) {
   $("[data-view=\"" + state.view + "\"]", $('#nav'))?.closest('details')?.setAttribute('open', '');
   content.focus({ preventScroll: true });
   applyWorkspaceMode();
+  applyRegionalNavigation();
   bindViewActions();
   syncSupportNavigation();
   void loadSupportStatus();
@@ -4719,6 +4809,7 @@ function ensureProfileDialog() {
             <div><span>Account type</span><b data-profile-role>Local user</b></div>
             <div><span>Created</span><b data-profile-created>Unknown</b></div>
           </div>
+          <button class="secondary" type="button" data-open-regional lang="${currentRegional().language}">${regionalStrings(currentRegional().language).title}</button>
           <p class="module-note">Changing your profile does not change your login username or permissions.</p>
         </section>
       </div>
@@ -4753,12 +4844,15 @@ async function openProfileDialog() {
   const y = dialog.querySelector('[data-profile-y]');
   error.textContent = '';
 
+  const regionButton = dialog.querySelector('[data-open-regional]');
+  regionButton.lang = currentRegional().language;
+  regionButton.textContent = regionalStrings(currentRegional().language).title;
   const profile = await request('/api/profile');
   form.elements.username.value = profile.username || '';
   form.elements.displayName.value = profile.displayName || '';
   form.elements.email.value = profile.email || '';
   dialog.querySelector('[data-profile-role]').textContent = profile.isAdmin ? 'Appliance owner' : 'Local user';
-  dialog.querySelector('[data-profile-created]').textContent = profile.createdAt ? new Date(profile.createdAt).toLocaleDateString() : 'Unknown';
+  dialog.querySelector('[data-profile-created]').textContent = profile.createdAt ? formatAppDate(profile.createdAt,{dateOnly:true}) : 'Unknown';
 
   let image = null;
   let selectedFile = null;

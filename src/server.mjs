@@ -1,3 +1,4 @@
+import {defaultRegional,validatedRegional} from '../public/regional-preferences.js';
 import {createTakeoutJob} from './google-photos-takeout-job.mjs';
 import {complianceReadiness} from './compliance-readiness.mjs';
 import {createHostS3BackupApproval} from './s3-backup-approval.mjs';
@@ -1464,6 +1465,16 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     return send(res, 201, { ok: true, path: target, library: folder });
   }
 
+  if (url.pathname === '/api/profile/regional' && ['GET','PUT'].includes(req.method)) {
+    if (context.apiToken || !context.session) return send(res,403,{error:'Regional preferences require an interactive session.'});
+    if (req.method === 'GET') return send(res,200,validatedRegional(account.regional) ?? defaultRegional);
+    const preference=validatedRegional(await bodyJson(req));
+    if (!preference) return send(res,400,{error:'Choose a supported language, display time zone, and date format.'});
+    account.regional=preference;
+    await store.save();
+    return send(res,200,preference);
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/profile') {
     if (context.apiToken) return send(res, 403, { error: 'Profile settings require an interactive user session.' });
     return send(res, 200, {
@@ -2678,6 +2689,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
         performanceTabsTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsTextColor || '')) ? store.state.config.performanceTabsTextColor : (store.state.config.contentTextColor || '#242b32'),
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
+        ...(!context.apiToken ? {regional:validatedRegional(account.regional) ?? defaultRegional} : {}),
         ...(isAdmin && !context.apiToken && context.session && s3BackupApproval ? { nativeS3Recovery: true, ...(s3BackupApproval.fileJobsEnabled ? { nativeS3FileJobs: true } : {}) } : {}),
         permissions,
         timezone: store.state.config.timezone,

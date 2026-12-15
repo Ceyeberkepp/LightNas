@@ -29,6 +29,7 @@ test('render updates every navigation item and reaches action binding', () => {
     loadLdsStatus(target){assert.equal(target,ldsStatus); actions.push('load LDS status');},
     supportPanel:()=>'<h1>Support</h1>',
     applyWorkspaceMode(){},
+    applyRegionalNavigation(){},
     bindViewActions(){actions.push('bind');},
     syncSupportNavigation(){actions.push('sync support navigation');},
     loadSupportStatus(){actions.push('load support status');},
