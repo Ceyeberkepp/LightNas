@@ -15,14 +15,20 @@ export async function sendAgentReport({snapshot, credential, proofHeaders = {}, 
   if (target.protocol !== 'https:' || target.username || target.password ||
       target.search || target.hash || target.pathname !== '/api/v1/agent/report')
     throw Error('Invalid agent report endpoint');
-  const body = JSON.stringify(snapshot);
-  if (typeof body !== 'string' || !snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))
     throw Error('Agent report must be an object');
+  const body = JSON.stringify(snapshot);
+  if (typeof body !== 'string' || !body.startsWith('{')) throw Error('Agent report must be an object');
   const headers = new Headers();
+  const seen = new Set();
   for (const [name, value] of Object.entries(proofHeaders)) {
     if (!['x-lightnas-device-nonce','x-lightnas-device-time','x-lightnas-device-signature'].includes(name.toLowerCase()))
       throw Error('Invalid device proof header');
-    headers.set(name, value);
+    const normalized = name.toLowerCase();
+    if (seen.has(normalized) || typeof value !== 'string' || !value.trim())
+      throw Error('Invalid device proof header');
+    seen.add(normalized);
+    headers.set(normalized, value);
   }
   headers.set('Authorization', 'Bearer '+credential);
   headers.set('Content-Type', 'application/json');
