@@ -75,8 +75,46 @@ jobs:
               exit 1
             fi
             cat "$root/merge.log"
-          grep -Eiq 'not possible to fast-forward|refusing to merge unrelated histories' "$root/merge.log"
+            grep -Eiq 'not possible to fast-forward|refusing to merge unrelated histories' "$root/merge.log"
             test "$(git -C "$root/installed" rev-parse HEAD)" = "$previous"
+
+            # Rehearse the source-only cutover for a known divergent preview.
+            # Service stop/restart and persistent state are qualified separately.
+            git -C "$root/installed" update-ref refs/lightnas-qa/previous "$previous" ''
+            switch_preview() {
+              test "$(git -C "$root/installed" rev-parse HEAD)" = "$previous" || return 1
+              git -C "$root/installed" diff --quiet HEAD -- || return 1
+              git -C "$root/installed" checkout --detach --no-overwrite-ignore "$target"
+            }
+            printf 'local tracked change\n' >> "$root/installed/README.md"
+            if switch_preview; then
+              echo 'Refusing a dirty checkout failed.' >&2
+              exit 1
+            fi
+            grep -Fq 'local tracked change' "$root/installed/README.md"
+            git -C "$root/installed" restore --worktree README.md  # fixture only
+
+            collision=public/regional-preferences.js
+            test ! -e "$root/installed/$collision"
+            git -C "$root/installed" cat-file -e "$target:$collision"
+            printf '%s\n' "$collision" >> "$root/installed/.git/info/exclude"
+            printf 'operator-owned file\n' > "$root/installed/$collision"
+            if switch_preview; then
+              echo 'An ignored operator file was overwritten.' >&2
+              exit 1
+            fi
+            test "$(cat "$root/installed/$collision")" = 'operator-owned file'
+            mv -- "$root/installed/$collision" "$root/preserved-operator-file"
+
+            switch_preview
+            test "$(git -C "$root/installed" rev-parse HEAD)" = "$target"
+            # Stock updater is usable again after switching to the exact upstream source.
+            git -C "$root/installed" fetch origin main
+            git -C "$root/installed" merge --ff-only FETCH_HEAD
+            git -C "$root/installed" checkout --detach --no-overwrite-ignore refs/lightnas-qa/previous
+            test "$(git -C "$root/installed" rev-parse HEAD)" = "$previous"
+            test "$(cat "$root/preserved-operator-file")" = 'operator-owned file'
+            echo 'PASS exact preview source switch and rollback; tracked edits and ignored conflicts refused.'
           fi
           git -C "$root/installed" diff --quiet HEAD --
           test "$(cat "$root/installed/appliance-local-marker")" = 'local appliance marker'
