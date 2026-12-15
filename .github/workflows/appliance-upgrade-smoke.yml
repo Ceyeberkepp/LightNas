@@ -237,10 +237,24 @@ jobs:
               jq -nc --arg username "$1" --arg password "$password" '{username:$username,password:$password}'
             )" >/dev/null
           }
-          api /api/setup "${json[@]}" --cookie-jar "$root/owner.cookies" --data "$(
-            jq -nc --arg password "$password" \
-              '{deviceName:"upgrade-fixture",username:"owner",timezone:"UTC",password:$password}'
-          )" >/dev/null
+          # These older builds persist the owner before asking the host agent
+          # to provision runtimes again. Libvirt group refresh can restart the
+          # HTTPS process before the 201 arrives. Don't repeat the mutating POST.
+          if setup_status=$(api /api/setup "${json[@]}" --max-time 120 --output "$root/setup.json" \
+              --write-out '%{http_code}' --data "$(
+                jq -nc --arg password "$password" \
+                  '{deviceName:"upgrade-fixture",username:"owner",timezone:"UTC",password:$password}'
+              )"); then
+            test "$setup_status" = 201
+          else
+            setup_error=$?
+            test "$setup_error" = 52
+            test "$setup_status" = 000
+            echo 'Previous build disconnected during first setup; verifying committed owner via fresh login.'
+          fi
+          await_listener
+          health false
+          login owner
           api /api/users "${json[@]}" --cookie "$root/owner.cookies" --data "$(
             jq -nc --arg password "$password" \
               '{username:"reader",password:$password,permissions:["files.view.own","files.own"]}'
