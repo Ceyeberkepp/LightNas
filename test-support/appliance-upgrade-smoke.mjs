@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
+import {generateKeyPairSync, sign} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer as reservePort} from 'node:net';
 import {join, resolve} from 'node:path';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 // Run only against source checkouts. State, mock Unix socket location and TLS
@@ -15,7 +16,13 @@ const dir=await mkdtemp(join(tmpdir(),'lightnas-appliance-upgrade-'));
 process.umask(0o077);
 const password='Local-upgrade-fixture-123!';
 const bytes='LightNAS upgrade fixture: '+ 'keep this data\n'.repeat(1000);
-const env={PATH:process.env.PATH,HOME:dir,NAS_DATA_FILE:join(dir,'state.json'),LIGHTNAS_HOST_SOCKET:join(dir,'absent.sock'),LIGHTNAS_TLS_CERT_FILE:join(dir,'cert.pem'),LIGHTNAS_TLS_KEY_FILE:join(dir,'key.pem'),
+const receiptPath=join(dir,'license-receipt.json');
+const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+const env={
+  LIGHTNAS_LICENSE_RECEIPT:receiptPath,
+  LIGHTNAS_LICENSE_PUBLIC_KEY_PEM:publicKey.export({type:'spki',format:'pem'}),
+  LIGHTNAS_LICENSE_SERVER_URL:'',LIGHTNAS_CONTROL_CENTER_SUPPORT_URL:'',
+  PATH:process.env.PATH,HOME:dir,NAS_DATA_FILE:join(dir,'state.json'),LIGHTNAS_HOST_SOCKET:join(dir,'absent.sock'),LIGHTNAS_TLS_CERT_FILE:join(dir,'cert.pem'),LIGHTNAS_TLS_KEY_FILE:join(dir,'key.pem'),
   LIGHTNAS_CATALOG_CACHE_DIR:join(dir,'catalog'),LIGHTNAS_MIGRATION_RESUME_DIR:join(dir,'resumable'),NAS_HOST:'127.0.0.1'};
 let child,port;
 async function stop(){
@@ -61,6 +68,38 @@ function verify(){
  assert.equal(call('/api/users',{cookie:owner}).status,200);
  return reader;
 }
+let instanceId, receipt;
+function issueReceipt(owner){
+ const response=call('/api/license',{cookie:owner});
+ assert.equal(response.status,200,response.body);
+ const initial=JSON.parse(response.body);
+ assert.equal(initial.edition,'community');
+ instanceId=initial.instanceId;
+ assert.ok(instanceId);
+ const payload=Buffer.from(JSON.stringify({
+   instanceId,edition:'enterprise',features:{support:true,branding:true},
+   expiresAt:new Date(Date.now()+3600_000).toISOString()
+ }));
+ receipt=JSON.stringify({payload:payload.toString('base64url'),signature:sign(null,payload,privateKey).toString('base64url')});
+ return writeFile(receiptPath,receipt,{flag:'wx',mode:0o600});
+}
+async function verifyEntitlement(requireSupport){
+ const owner=login('owner');
+ const response=call('/api/license',{cookie:owner});
+ assert.equal(response.status,200,response.body);
+ const status=JSON.parse(response.body);
+ assert.equal(status.instanceId,instanceId);
+ assert.equal(status.edition,'enterprise');
+ assert.equal(status.enterpriseUseAllowed,true);
+ assert.equal(status.features.branding,true);
+ const support=call('/api/support/status',{cookie:owner});
+ if(requireSupport || support.status!==404){
+   assert.equal(support.status,200,support.body);
+   assert.equal(JSON.parse(support.body).available,true);
+   assert.equal(call('/api/support/status',{cookie:login('reader')}).status,403);
+ }
+ assert.equal(await readFile(receiptPath,'utf8'),receipt);
+}
 try{
  execFileSync('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1',
    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',env.LIGHTNAS_TLS_KEY_FILE,'-out',env.LIGHTNAS_TLS_CERT_FILE],
@@ -72,16 +111,22 @@ try{
  assert.equal(call('/api/users',{method:'POST',cookie:setup.cookie,body:{username:'reader',password,permissions:['files.view.own','files.own']}}).status,201);
  const w=call('/api/files?path=Documents%2Fupgrade.txt',{method:'PUT',cookie:login('reader'),body:bytes});
  assert.equal(w.status,201,w.body);
+ await issueReceipt(setup.cookie);
+ await verifyEntitlement(false);
  verify();console.log('PASS original preview: owner, ordinary account, file bytes and roles');
  await stop();await boot(current);
  const user=verify();
+ await verifyEntitlement(true);
  const preference={language:'es-MX',timeZone:'America/New_York',dateFormat:'dmy'};
  const regional=call('/api/profile/regional',{method:'PUT',cookie:user,body:preference});
  assert.equal(regional.status,200,regional.body);
  assert.deepEqual(JSON.parse(regional.body),preference);
  await stop();await boot(current);
  assert.deepEqual(JSON.parse(call('/api/profile/regional',{cookie:verify()}).body),preference);
+ await verifyEntitlement(true);
  console.log('PASS new build, then restart: file bytes, roles, and new regional preference');
  await stop();await boot(old);verify();
+ await verifyEntitlement(false);
+ console.log('PASS signed fixture receipt and instance ID survived upgrade, restart and rollback');
  console.log('PASS previous app code reopened upgraded fixture, preserving file bytes and roles');
 }finally{await stop();await rm(dir,{recursive:true,force:true});}
