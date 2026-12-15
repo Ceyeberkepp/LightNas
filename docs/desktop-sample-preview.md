@@ -30,6 +30,10 @@ returned approval ID back into Desktop. Choose a fresh local folder and start
 sync. The first acceptance check is downloading one test file and verifying its
 contents. Sending files to the NAS is disabled for this preview.
 
+To remove one device, refresh **Paired devices** in the same Settings card,
+select **Remove access**, and confirm the device ID. Files it already
+downloaded are not deleted. A new pairing requires another approval.
+
 Remove the opt-in setting and restart the test service to stop all preview
 access. Changing the sample directory or grant-directory identity also makes
 current approvals unusable. No data is removed automatically.

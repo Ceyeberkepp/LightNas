@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {isAbsolute,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {mkdir,readFile,rename,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {app} from 'electron';
 import {setupDesktopSampleHost} from './desktop-sample-host.mjs';
@@ -62,15 +62,18 @@ const result=app.whenReady().then(async()=>{
   await assert.rejects(readFile(join(host.root,'local-only.txt')),{code:'ENOENT'});
   await click('stop');
   await until(async()=>await status()==='Folder selected. Sync is stopped.');
-  await rename(host.root,join(host.dir,'withdrawn-sample-share'));
-  await mkdir(host.root,{mode:0o700});
+  const devices='/api/desktop-sync/devices';
+  const paired=await host.call(devices,{headers});
+  assert.deepEqual(JSON.parse(paired.text).devices.map(entry=>entry.deviceId),[deviceId]);
+  const removed=await host.call(devices,{headers,body:{deviceId,confirm:true}});
+  assert.deepEqual(JSON.parse(removed.text),{revoked:1});
   await writeFile(join(host.root,'after-opt-out.txt'),'not approved');
   await click('start');
   await until(async()=>(await status()).startsWith('Sync paused.'));
   await assert.rejects(readFile(join(local,'after-opt-out.txt')),{code:'ENOENT'});
   assert.equal(await readFile(join(local,'sample.txt'),'utf8'),host.sample);
   assert.equal(await read(`${byId('stop')}.disabled`),true);
-  console.log('Packaged Desktop paired with the standard NAS, copied only the sample, and lost access when the share was withdrawn.');
+  console.log('Packaged Desktop paired with the standard NAS, copied only the sample, and lost access when the owner revoked the device.');
 });
 result.then(async()=>{
   for (const cleanup of cleanups.reverse()) await cleanup();
