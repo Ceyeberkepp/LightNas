@@ -149,3 +149,14 @@
   .console .workspace-search-input::placeholder {font-size:11px;}
   .console .topbar .top-actions {gap:3px;}
 }
+
+/* Small Enterprise marker, independent of access enforcement. */
+.ln-enterprise-diamond {
+  display: inline-block;
+  margin-inline-start: .45em;
+  color: var(--accent, #15803d);
+  font-size: .65em;
+  line-height: 1;
+  flex: 0 0 auto;
+  vertical-align: .12em;
+}
