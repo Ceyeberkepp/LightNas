@@ -1,0 +1,41 @@
+// Disposable native CI only. Never touch a user's desktop profile or NAS.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile, realpath } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+import { app, safeStorage } from 'electron';
+import { createDesktopPairingVault } from '../desktop/pairing-vault.mjs';
+
+const {LIGHTNAS_TEST_VAULT_ROOT:root,LIGHTNAS_TEST_VAULT_ID:id,LIGHTNAS_TEST_VAULT_PHASE:phase}=process.env;
+async function check() {
+  assert.ok(root && isAbsolute(root) && /^lightnas-native-vault-[\w-]+$/.test(root.split(/[\\/]/).at(-1)));
+  assert.match(id??'',/^[a-f0-9-]{36}$/);
+  assert.ok(['save','reopen'].includes(phase));
+  assert.ok(process.env.CI==='true' && process.env.GITHUB_ACTIONS==='true');
+  assert.ok(['win32','darwin'].includes(process.platform));
+  app.setName('LightNAS Disposable Vault QA');
+  app.setPath('userData',root);
+  await app.whenReady();
+
+  const directory=await realpath(root);
+  const origin='https://fixture.invalid', identity='native-vault-test', deviceId='qa-'+id;
+  const secret=createHash('sha256').update(id).digest('base64url');
+  const token='lnsync1.'+id+'.'+secret;
+  const vault=createDesktopPairingVault({directory,origin,identity,deviceId,safeStorage});
+  if (phase==='save') {
+    assert.equal(await vault.load(),null);
+    await vault.save({origin,identity,deviceId,token});
+    assert.ok(!(await readFile(join(directory,'desktop-pairing.sealed'))).includes(token));
+  } else {
+    const pairing=await vault.load();
+    assert.ok(pairing?.token===token && pairing.deviceId===deviceId && pairing.origin===origin);
+    await vault.forget();
+    assert.equal(await vault.load(),null);
+  }
+  console.log('Native protected pairing: '+phase+' passed');
+}
+void check().then(()=>app.exit(0),error=>{
+  // The receipt is synthetic, but still never log token values.
+  console.error('Native protected pairing failed:',error.code??error.name);
+  app.exit(1);
+});
