@@ -1,3 +1,4 @@
+import {createDesktopServerPreview,desktopPreviewPaths} from './desktop-server-preview.mjs';
 import {ldsStatus} from './lds-status.mjs';
 import {localLdsLiveMount} from './local-host.mjs';
 import {createLdsManagement} from './lds-management.mjs';
@@ -3206,6 +3207,16 @@ export function createServer(options = {}) {
   // Authenticated 2 MiB file chunks have their own bounded per-peer budget;
   // normal API calls remain capped at 240/min and cannot be starved by uploads.
   const apiRateAllowed = createApiRateLimiter();
+  let desktopPreview;
+  const loadDesktopPreview=()=>{
+    desktopPreview??=createDesktopServerPreview(options.desktopPreview,req=>{
+      if (req.headers['x-lightnas-request']!=='1' || req.headers.authorization || !sameOrigin(req)) return null;
+      const context=localContext(req);
+      return context?.isAdmin ? context.username : null;
+    }).catch(()=>null);
+    return desktopPreview;
+  };
+
   const server = (options.tls ? https.createServer.bind(https, options.tls) : http.createServer.bind(http))(async (req, res) => {
     try {
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -3217,6 +3228,13 @@ export function createServer(options = {}) {
       if (url.pathname.startsWith('/api/') && !apiRateAllowed(req, authorizedChunk)) {
         return send(res, 429, { error: 'API request rate limit exceeded. Retry shortly.' },
           { 'Retry-After': '60' });
+      }
+      if (desktopPreviewPaths.has(url.pathname)) {
+        if (!options.desktopPreview || !options.tls) return send(res,404,{error:'Not found.'});
+        const preview=await loadDesktopPreview();
+        if (!preview) return send(res,503,{error:'Desktop pairing is unavailable.'});
+        if (await preview(req,res)) return;
+        return send(res,404,{error:'Not found.'});
       }
       const bearer = /^Bearer\s+/i.test(req.headers.authorization || '');
       const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
