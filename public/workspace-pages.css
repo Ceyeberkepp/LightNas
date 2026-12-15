@@ -310,3 +310,21 @@ dialog.ln-management-editor .form-error:not(:empty) {margin-top:12px;overflow-wr
   #content[data-current-view="home"] .ln-compliance-dashboard-grid {gap:6px;}
   #content[data-current-view="home"] .ln-compliance-workload {padding:6px;}
 }
+
+/* Keep storage discovery and its actions inside a narrow appliance viewport. */
+@media (max-width: 760px) {
+  #content[data-current-view="storage"] #storage-manager :is(.inventory-grid,.storage-volume-chips) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  }
+  #content[data-current-view="storage"] #storage-manager :is(.inventory-card,.storage-volume-chips > span) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  #content[data-current-view="storage"] #storage-manager :is(.volume-title,.storage-volume-capacity) {
+    flex-wrap: wrap;
+  }
+  #content[data-current-view="storage"] #storage-manager .available-volume-card > button {
+    max-width: 100%;
+    white-space: normal;
+  }
+}
