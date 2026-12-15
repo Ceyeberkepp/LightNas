@@ -34,3 +34,10 @@ test('passes device proof and reports denied requests without reading response c
  }});
  assert.deepEqual(result,{sent:false,status:403});
 });
+
+test('rejects ambiguous proof and serialized non-object telemetry before sending',async()=>{
+ const args={snapshot:{agent_version:'0.1.0'},credential:'test',endpoint:'https://manager.example/api/v1/agent/report',fetchImpl:async()=>assert.fail('unexpected network access')};
+ for(const proofHeaders of [{'X-LightNAS-Device-Nonce':'one','x-lightnas-device-nonce':'two'},{'x-lightnas-device-nonce':''},{'x-lightnas-device-time':123}])
+  await assert.rejects(sendAgentReport({...args,proofHeaders}),/Invalid device proof header/);
+ await assert.rejects(sendAgentReport({...args,snapshot:{toJSON:()=>[]}}),/must be an object/);
+});
