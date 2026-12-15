@@ -53,6 +53,7 @@ test('branding is Enterprise-only and returns without data loss after a signed r
   process.env.LIGHTNAS_LICENSE_PUBLIC_KEY_PEM=publicKey.export({type:'spki',format:'pem'});
   let fixtureMode = 'enterprise', verificationRequests = 0;
   const tls = await import('node:tls');
+  const tiers = [];
   const canTestTLS = typeof tls.setDefaultCACertificates === 'function';
   if (canTestTLS) {
     const [https, {execFileSync}] = await Promise.all([import('node:https'), import('node:child_process')]);
@@ -66,6 +67,14 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     const originalTrust = tls.getCACertificates('default');
     tls.setDefaultCACertificates([...originalTrust, certificate]);
     const oldEndpoint = process.env.LIGHTNAS_LICENSE_SERVER_URL;
+    const {privateKey:updateKey,publicKey:updatePublic} = generateKeyPairSync('ed25519');
+    const updateKeyPath = join(dir,'update-public.pem');
+    await writeFile(updateKeyPath,updatePublic.export({type:'spki',format:'pem'}));
+    const updateVars = ['LIGHTNAS_UPDATE_MANIFEST_URL','LIGHTNAS_UPDATE_PUBLIC_KEY_FILE'];
+    const oldUpdate = updateVars.map(key=>process.env[key]);
+    context.after(()=>updateVars.forEach((key,i)=>{
+      if(oldUpdate[i]===undefined) delete process.env[key]; else process.env[key]=oldUpdate[i];
+    }));
     context.after(() => {
       tls.setDefaultCACertificates(originalTrust);
       if (oldEndpoint === undefined) delete process.env.LIGHTNAS_LICENSE_SERVER_URL;
@@ -73,6 +82,17 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     });
     const fixture = https.createServer({key:await readFile(key),cert:certificate}, async (req,res) => {
       try {
+        const url = new URL(req.url,'https://localhost');
+        if (url.pathname==='/manifest' && req.method==='GET') {
+          const tier=url.searchParams.get('tier');
+          if (!['community','enterprise'].includes(tier)) return res.writeHead(400).end();
+          tiers.push(tier);
+          // Disposable scope fixture, not a production access-control server.
+          const payload={product:'lightnas-nas',tier,channel:'stable',arch:process.arch,platform:process.platform,
+            version:tier==='enterprise'?'0.12.2':'0.12.1',expiresAt:new Date(Date.now()+90_000).toISOString()};
+          const signature=sign(null,Buffer.from(JSON.stringify(payload)),updateKey).toString('base64');
+          return res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({payload,signature}));
+        }
         if (req.url !== '/verify' || req.method !== 'POST') return res.writeHead(404).end();
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -91,7 +111,10 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     });
     await new Promise((resolve,reject)=>fixture.once('error',reject).listen(0,'127.0.0.1',resolve));
     context.after(() => new Promise(resolve => fixture.close(resolve)));
-    process.env.LIGHTNAS_LICENSE_SERVER_URL = 'https://127.0.0.1:' + fixture.address().port + '/verify';
+    const origin='https://127.0.0.1:' + fixture.address().port;
+    process.env.LIGHTNAS_LICENSE_SERVER_URL=origin+'/verify';
+    process.env.LIGHTNAS_UPDATE_MANIFEST_URL=origin+'/manifest';
+    process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE=updateKeyPath;
   }
   const { base } = await configuredServer(context, 'branding');
   const branding = async () => (await apiFetch(`${base}/api/branding`)).json();
@@ -163,6 +186,16 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     const verify = () => apiFetch(`${base}/api/license/verify`, {method:'POST', headers,
       body:JSON.stringify({licenseKey:'branding-fixture-only'})});
     assert.equal((await verify()).status,200);
+    const updates = async (tier,latestVersion) => {
+      const response=await apiFetch(`${base}/api/software?check=1`,{headers});
+      assert.equal(response.status,200);
+      const status=await response.json();
+      assert.equal(status.checkStatus,'verified',status.message);
+      assert.equal(status.tier,tier);
+      assert.equal(status.latestVersion,latestVersion);
+      assert.equal(status.updateEnabled,false);
+    };
+    await updates('enterprise','0.12.2');
     fixtureMode = 'offline';
     assert.equal((await verify()).status,409);
     assert.equal((await branding()).brandName,'Test custom');
@@ -173,12 +206,17 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     assert.equal(status.edition,'community');
     assert.equal(status.supportAvailable,true);
     assert.deepEqual(status.features,{support:true});
+    const cache=await (await apiFetch(`${base}/api/software`,{headers})).json();
+    assert.notEqual(cache.latestVersion,'0.12.2','must not show cached Enterprise update');
+    await updates('community','0.12.1');
     await expectLocked();
     fixtureMode = 'enterprise';
     assert.equal((await verify()).status,200);
     assert.equal((await branding()).brandName,'Test custom');
     const logo = await apiFetch(`${base}/api/branding/logo`);
     assert.deepEqual(Buffer.from(await logo.arrayBuffer()),custom);
+    await updates('enterprise','0.12.2');
+    assert.ok(tiers.includes('community') && tiers.includes('enterprise'));
     assert.equal(verificationRequests,4);
   });
   assert.equal((await saveSettings({brandName:'LightNAS',accentColor:'#00b83f'})).status,200);
