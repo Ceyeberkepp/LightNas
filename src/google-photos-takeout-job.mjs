@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
-import { importGooglePhotosTakeout } from './google-photos-takeout.mjs';
+import { importGooglePhotosTakeout, MAX_TAKEOUT_PARTS } from './google-photos-takeout.mjs';
 
 const initialCounts=()=>({copied:0,unchanged:0,conflicts:0,skipped:0});
 const confirmed=(input,keyCount)=>input && typeof input==='object' && !Array.isArray(input) &&
@@ -8,12 +8,21 @@ const confirmed=(input,keyCount)=>input && typeof input==='object' && !Array.isA
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function createTakeoutJob({env=process.env}={}) {
+  if (env.LIGHTNAS_TAKEOUT_ENABLE!=='1') return null;
+  const source=env.LIGHTNAS_TAKEOUT_SOURCE?.trim();
+  const list=env.LIGHTNAS_TAKEOUT_PARTS?.trim();
+  let sources=source?[source]:[];
+  if (list) {
+    if (source || list.length>65536) return null;
+    try { sources=JSON.parse(list); } catch { return null; }
+  }
   const roots={
-    source:env.LIGHTNAS_TAKEOUT_SOURCE?.trim(),
     approvedPool:env.LIGHTNAS_TAKEOUT_POOL?.trim(),
     destination:env.LIGHTNAS_TAKEOUT_DESTINATION?.trim()
   };
-  if(env.LIGHTNAS_TAKEOUT_ENABLE!=='1' || Object.values(roots).some(p=>!p || !isAbsolute(p) || resolve(p)!==p)) return null;
+  const pathIsCanonical=p=>typeof p==='string' && p.length>0 && isAbsolute(p) && resolve(p)===p;
+  if (!Array.isArray(sources) || sources.length<1 || sources.length>MAX_TAKEOUT_PARTS ||
+      new Set(sources).size!==sources.length || ![...sources,...Object.values(roots)].every(pathIsCanonical)) return null;
   let current=null;
   let controller=null;
   const snapshot=()=>current ? {...current,counts:{...current.counts}} : {state:'idle',counts:initialCounts()};
@@ -26,7 +35,7 @@ export function createTakeoutJob({env=process.env}={}) {
       controller=abort;
       current={id:randomUUID(),state:'running',startedAt:new Date().toISOString(),counts:initialCounts()};
       const job=current;
-      importGooglePhotosTakeout({...roots,signal:abort.signal,onProgress:counts=>{job.counts=counts;}})
+      importGooglePhotosTakeout({...roots,sources,signal:abort.signal,onProgress:counts=>{job.counts=counts;}})
         .then(counts=>{
           job.counts=counts;
           job.state='completed';

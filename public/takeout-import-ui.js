@@ -9,7 +9,7 @@ const labels = new Map([
 
 export const takeoutImportMarkup = () => `<div class="files-setting-box" data-takeout-import>
   <b>Google Photos import</b>
-  <p class="muted">Copy photos and videos from an unpacked Google Takeout export already on this NAS. The import keeps running if you close this page.</p>
+  <p class="muted">Copy photos and videos from one or more extracted parts of a Google Takeout export already on this NAS. The import keeps running if you close this page.</p>
   <p data-takeout-status role="status">Checking import status…</p>
   <p class="muted" data-takeout-counts hidden></p>
   <div class="head-actions">
