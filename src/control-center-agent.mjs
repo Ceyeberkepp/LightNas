@@ -8,10 +8,12 @@ export function agentEndpoint(config = process.env.LIGHTNAS_LICENSE_SERVER_URL) 
     return new URL('/api/v1/agent/report', url).href;
   } catch { return null; }
 }
-export async function sendAgentReport({snapshot, credential, proofHeaders = {}, endpoint = agentEndpoint(), fetchImpl = fetch}) {
+export async function sendAgentReport({snapshot, credential, proofHeaders = {}, endpoint = agentEndpoint(), fetchImpl = fetch, trustedLicenseUrl = process.env.LIGHTNAS_LICENSE_SERVER_URL}) {
   if (!endpoint || !credential) return {sent:false, reason:'not-configured'};
   // Never forward a paid credential to an arbitrary or non-TLS endpoint.
   const target = new URL(endpoint);
+  const trusted = agentEndpoint(trustedLicenseUrl);
+  if (!trusted || target.href !== trusted) throw Error('Invalid agent report endpoint');
   if (target.protocol !== 'https:' || target.username || target.password ||
       target.search || target.hash || target.pathname !== '/api/v1/agent/report')
     throw Error('Invalid agent report endpoint');
@@ -33,7 +35,7 @@ export async function sendAgentReport({snapshot, credential, proofHeaders = {}, 
   headers.set('Authorization', 'Bearer '+credential);
   headers.set('Content-Type', 'application/json');
   if (Buffer.byteLength(body) > 65536) throw Error('Agent report exceeds size limit');
-  const response = await fetchImpl(endpoint, {
+  const response = await fetchImpl(target.href, {
     method:'POST', redirect:'error', signal:AbortSignal.timeout(15000),
     headers,
     body
