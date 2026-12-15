@@ -1434,6 +1434,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
   if(url.pathname.startsWith('/api/storage/agent/')) {
     if(!isAdmin || context.apiToken) return send(res,403,{error:'Storage operations require the appliance administrator session.'});
     if(!storageAgentRoute(url.pathname,req.method)) return send(res,404,{error:'Unknown storage operation endpoint.'});
+    if (url.pathname === '/api/storage/agent/kubernetes' && !(await requirePremium(res, 'advanced_kubernetes'))) return;
     if(req.method==='GET'&&url.pathname==='/api/storage/agent/inventory'){
       const dashboard=await getStorageInventory();
       let agent;
@@ -1442,10 +1443,14 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     }
     const input=req.method==='POST'?await bodyJson(req):undefined;
     if(req.method==='POST') {
-      if(url.pathname.endsWith('/preview'))assertRawStorageOperationAllowed(input?.type,await detectStorageEnvironment());
-      const approval=url.pathname.match(/\/jobs\/([0-9a-f-]{36})\/approve$/);
+      if(url.pathname.endsWith('/preview')) {
+        if (String(input?.type || '').startsWith('kubernetes.') && !(await requirePremium(res, 'advanced_kubernetes'))) return;
+        assertRawStorageOperationAllowed(input?.type,await detectStorageEnvironment());
+      }
+      const approval=url.pathname.match(/\/jobs\/([0-9a-f-]{36})\/(approve|rollback-preview)$/);
       if(approval){
         const job=await storageAgentJson('/v1/jobs/'+approval[1]);
+        if (String(job.impact?.type || '').startsWith('kubernetes.') && !(await requirePremium(res, 'advanced_kubernetes'))) return;
         assertRawStorageOperationAllowed(job.impact?.type,await detectStorageEnvironment());
       }
       store.addActivity('storage-operation',`Administrator ${username} requested ${url.pathname.split('/').pop()}.`);
