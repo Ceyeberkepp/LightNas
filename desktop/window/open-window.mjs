@@ -1,14 +1,38 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, X509Certificate } from 'node:crypto';
 import { app,BrowserWindow,dialog,ipcMain,safeStorage,shell } from 'electron';
-import { lstat,mkdir,readFile,realpath } from 'node:fs/promises';
+import { lstat,mkdir,open,readFile,realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDesktopAppController } from '../app-controller.mjs';
 import { createDesktopPairingVault } from '../pairing-vault.mjs';
 import { registerDesktopBridge } from './bridge.mjs';
 
+async function readConnectionCertificate(path) {
+  const maxBytes=32*1024;
+  const info=await lstat(path);
+  if (!info.isFile() || info.size>maxBytes) throw new Error('Invalid NAS public certificate.');
+  const handle=await open(path,'r');
+  try {
+    const found=await handle.stat();
+    if (!found.isFile() || found.dev!==info.dev || found.ino!==info.ino || found.size!==info.size) {
+      throw new Error('Certificate changed while opening.');
+    }
+    const buffer=Buffer.alloc(maxBytes+1);
+    const {bytesRead}=await handle.read(buffer,0,buffer.length,0);
+    const value=buffer.subarray(0,bytesRead).toString('ascii').trim();
+    if (bytesRead!==info.size || !/^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+\/=\r\n]+\r?\n-----END CERTIFICATE-----$/.test(value)) {
+      throw new Error('Choose one public certificate in PEM format.');
+    }
+    const certificate=new X509Certificate(value);
+    if (Date.parse(certificate.validFrom)>Date.now() || Date.parse(certificate.validTo)<=Date.now()) {
+      throw new Error('NAS public certificate is not currently valid.');
+    }
+    return certificate;
+  } finally { await handle.close(); }
+}
+
 // Options are main-process dependencies, never passed through IPC.
-export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads,revealDirectory,pickReviewDirectory,confirmConnection,connectionCa}={}) {
+export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads,revealDirectory,pickReviewDirectory,confirmConnection,pickConnectionCertificate}={}) {
   const page=new URL('./index.html',import.meta.url).href;
   const win=new BrowserWindow({
     title:'LightNAS Desktop',width:720,height:760,minWidth:420,minHeight:570,show:false,
@@ -96,18 +120,30 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
       return response===1;
     },
     onForgot:()=>{ pairingWarning=undefined; },
-  },async profile=>{
+  },async (profile,usePrivateCertificate)=>{
+    let certificate;
+    if (usePrivateCertificate) {
+      const pick=pickConnectionCertificate??(async()=>{
+        const selection=await dialog.showOpenDialog(win,{title:'Choose the NAS public certificate',
+          filters:[{name:'PEM certificates',extensions:['pem','crt','cer']}],properties:['openFile']});
+        return selection.canceled?null:selection.filePaths[0];
+      });
+      const path=await pick();
+      if (!path || win.isDestroyed()) return null;
+      certificate=await readConnectionCertificate(path);
+      if (win.isDestroyed()) return null;
+    }
     const ask=confirmConnection??(async()=>{
       const {response}=await dialog.showMessageBox(win,{
         type:'question',title:'Connect to LightNAS?',
         message:'Use this NAS and share for this session?',
-        detail:`NAS: ${profile.origin}\nShare ID: ${profile.expectedIdentity}\nThe server must use a trusted HTTPS certificate. No files sync until you pair and start sync.`,
+        detail:`NAS: ${profile.origin}\nShare ID: ${profile.expectedIdentity}\n${certificate?'Compare this SHA-256 fingerprint with the one from your NAS administrator before continuing:\n'+certificate.fingerprint256:'The server must use a trusted HTTPS certificate.'}\nNo files sync until you pair and start sync.`,
         buttons:['Cancel','Use this connection'],defaultId:0,cancelId:0,noLink:true,
       });
       return response===1;
     });
-    if (await ask(profile)!==true || win.isDestroyed()) return null;
-    const next=await prepare({...profile,deviceId:randomUUID(),ca:connectionCa});
+    if (await ask(profile,certificate?.fingerprint256)!==true || win.isDestroyed()) return null;
+    const next=await prepare({...profile,deviceId:randomUUID(),ca:certificate?.toString()});
     if (win.isDestroyed()) return null;
     ({origin,expectedIdentity}=profile);
     pairingWarning=undefined;

@@ -63,17 +63,17 @@ export function registerDesktopBridge(ipc,window,page,controller,confirmUploads,
       return {error:'Request not allowed.'};
     }
     if (action==='configure') {
-      if (controller || configuring || !configure || args.length!==2) return {error:'Action unavailable.'};
+      if (controller || configuring || !configure || (args.length!==2 && (args.length!==3 || typeof args[2]!=='boolean'))) return {error:'Action unavailable.'};
       configuring=true;
       try {
-        const profile=normalizeDesktopSetup(...args);
-        const next=await configure(profile);
+        const profile=normalizeDesktopSetup(args[0],args[1]);
+        const next=await configure(profile,args[2]===true);
         if (!next) return {value:null};
         controller=next;
         commands=desktopCommands(controller,confirmUploads,pairing);
         return {value:controller.status()};
       } catch {
-        return {error:'Could not set up this connection. Enter the HTTPS address only and the exact share ID.'};
+        return {error:'Could not set up this connection. Check the HTTPS address, share ID, and selected public certificate.'};
       } finally { configuring=false; }
     }
     const run=commands.get(action);

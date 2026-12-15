@@ -4,8 +4,11 @@ Run from a checkout with the official [Electron 45.7.0 runtime](https://releases
 `electron desktop/window/main.mjs`. The NAS server package does not depend on Electron.
 
 Without environment variables, enter the NAS HTTPS address and share ID in the
-app, then confirm the connection in the native dialog. This setup is session-only
-and uses the runtime’s normal TLS trust. The NAS must support desktop pairing,
+app, then confirm the connection in the native dialog. This setup is session-only.
+For a private NAS certificate, select the public PEM certificate your administrator
+provided and verify its SHA-256 fingerprint in the native dialog. The chosen
+certificate applies only to this connection; HTTPS hostname checks still apply.
+Without a selected certificate, the app uses normal TLS trust. The NAS must support desktop pairing,
 and an administrator must still approve the device. A developer can supply LIGHTNAS_DESKTOP_ORIGIN (bare HTTPS origin), LIGHTNAS_DESKTOP_SHARE
 (expected receipt identity), LIGHTNAS_DESKTOP_DEVICE (approved local device
 identifier), and optionally LIGHTNAS_DESKTOP_CA (trusted test CA file) in the
