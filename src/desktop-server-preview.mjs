@@ -83,7 +83,8 @@ export async function createDesktopServerPreview({approvalOrigin,stateDirectory,
           if (!id(row?.id) || !id(row?.identity) || typeof row.label!=='string' || !row.label.trim() ||
               row.label.length>120 || seen.has(row.id)) throw new Error('Invalid catalog entry.');
           seen.add(row.id);
-          shares.push({id:row.id,identity:row.identity,label:row.label});
+          shares.push({id:row.id,identity:row.identity,label:row.label,
+            ...(uploadsEnabled && row.canCreate===true?{newFileUploads:true}:{})});
         }
         return send(res,200,{shares});
       } catch { return send(res,503,{error:'Desktop share catalog is unavailable.'}); }

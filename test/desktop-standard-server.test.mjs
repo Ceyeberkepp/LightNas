@@ -118,6 +118,7 @@ test('standard HTTPS LightNAS server pairs a read-only desktop only by explicit 
     await Promise.all([freshGrants,stage,local].map(path=>mkdir(path,{mode:0o700})));
     let canCreate=false;
     const config={...desktopPreview,stateDirectory:freshGrants,newFileStagingDirectory:stage,
+      listScopes:owner=>desktopPreview.listScopes(owner).map(row=>({...row,canCreate})),
       lookupScope:async (...args)=>{
         const scope=await desktopPreview.lookupScope(...args);
         return scope?{...scope,canCreate}:null;
@@ -131,7 +132,11 @@ test('standard HTTPS LightNAS server pairs a read-only desktop only by explicit 
     const uploadProof=createDesktopPairingProof();
     const uploadBody={...body,challenge:uploadProof.challenge,allowUploads:true};
     assert.equal((await call(uploadPort,pair,{body:uploadBody,headers:auth})).status,403);
+    const shares=await call(uploadPort,catalog,{headers:auth});
+    assert.equal(JSON.parse(shares.text).shares[0].newFileUploads,undefined);
     canCreate=true;
+    const enabled=await call(uploadPort,catalog,{headers:auth});
+    assert.equal(JSON.parse(enabled.text).shares[0].newFileUploads,true);
     const accepted=await call(uploadPort,pair,{body:uploadBody,headers:auth});
     assert.equal(accepted.status,201,accepted.text);
     const writable=await redeemDesktopPairing({origin:uploadOrigin,ca:tls.cert,expectedIdentity:'preview/photos',
