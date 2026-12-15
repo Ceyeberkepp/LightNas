@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
+import {createServer as reservePort} from 'node:net';
 import {join, resolve} from 'node:path';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -14,26 +15,34 @@ const dir=await mkdtemp(join(tmpdir(),'lightnas-appliance-upgrade-'));
 process.umask(0o077);
 const password='Local-upgrade-fixture-123!';
 const bytes='LightNAS upgrade fixture: '+ 'keep this data\n'.repeat(1000);
-const env={PATH:process.env.PATH,HOME:dir,NAS_DATA_FILE:join(dir,'state.json'),LIGHTNAS_HOST_SOCKET:join(dir,'absent.sock'),CERT:join(dir,'cert.pem'),KEY:join(dir,'key.pem')};
+const env={PATH:process.env.PATH,HOME:dir,NAS_DATA_FILE:join(dir,'state.json'),LIGHTNAS_HOST_SOCKET:join(dir,'absent.sock'),LIGHTNAS_TLS_CERT_FILE:join(dir,'cert.pem'),LIGHTNAS_TLS_KEY_FILE:join(dir,'key.pem'),
+  LIGHTNAS_CATALOG_CACHE_DIR:join(dir,'catalog'),LIGHTNAS_MIGRATION_RESUME_DIR:join(dir,'resumable'),NAS_HOST:'127.0.0.1'};
 let child,port;
 async function stop(){
  if(!child || child.exitCode!==null || child.signalCode!==null)return;
  const done=once(child,'exit'); child.kill(); await done;
 }
 async function boot(cwd){
- const source="const {readFile}=await import('node:fs/promises');const {createServer}=await import('./src/server.mjs');const server=createServer({tls:{cert:await readFile(process.env.CERT),key:await readFile(process.env.KEY)}});server.listen(0,'127.0.0.1',()=>console.log('READY:'+server.address().port));";
- child=spawn(process.execPath,['--input-type=module','-e',source],{cwd,env,stdio:['ignore','pipe','pipe']});
+ // A new loopback port for each process. The TLS certificate belongs only
+ // to this synthetic fixture, so a port collision cannot hit real NAS data.
+ const socket=reservePort();
+ await new Promise((resolve,reject)=>{socket.once('error',reject);socket.listen(0,'127.0.0.1',resolve);});
+ port=String(socket.address().port);
+ await new Promise((resolve,reject)=>socket.close(error=>error?reject(error):resolve()));
+ child=spawn(process.execPath,['--max-old-space-size=256','src/server.mjs'],{
+   cwd,env:{...env,NAS_PORT:port},stdio:['ignore','pipe','pipe']
+ });
  let log='';
  child.stdout.on('data',x=>{log+=x;});child.stderr.on('data',x=>{log+=x;});
  for(let i=0;i<120;i++){
-   const m=log.match(/READY:(\d+)/); if(m){port=m[1];return;}
+   if(log.includes('LightNAS is running at https://127.0.0.1:'+port+'\n'))return;
    if(child.exitCode!==null)break;
    await delay(50);
  }
  throw Error(log);
 }
 function call(path,{method='GET',cookie,body}={}){
- const a=['--silent','--show-error','--max-time','10','--noproxy','*','--cacert',env.CERT,'-i','-X',method,'-H','X-LightNAS-Request: 1'];
+ const a=['--silent','--show-error','--max-time','10','--noproxy','*','--cacert',env.LIGHTNAS_TLS_CERT_FILE,'-i','-X',method,'-H','X-LightNAS-Request: 1'];
  if(cookie)a.push('-H','Cookie: '+cookie);
  if(body!==undefined)a.push('-H','Content-Type: '+(typeof body==='string'?'text/plain':'application/json'),'--data-binary',typeof body==='string'?body:JSON.stringify(body));
  const res=execFileSync('curl',[...a,'https://127.0.0.1:'+port+path],{encoding:'utf8'});
@@ -54,7 +63,7 @@ function verify(){
 }
 try{
  execFileSync('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1',
-   '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',env.KEY,'-out',env.CERT],
+   '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',env.LIGHTNAS_TLS_KEY_FILE,'-out',env.LIGHTNAS_TLS_CERT_FILE],
    {stdio:'ignore',timeout:15000});
  await boot(old);
  assert.equal(call('/api/status').status,200);
