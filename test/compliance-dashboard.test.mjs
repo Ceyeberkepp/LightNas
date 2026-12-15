@@ -50,11 +50,14 @@ test('Admin Center shows Compliance beside General for admins and opens its scan
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   const state = { overview: { appliance: { role: 'administrator' } }, adminSection: 'general' };
   const ctx = vm.createContext({ state, canView: () => true, escapeHtml: String, complianceProfiles: {baseline:{label:'Baseline'}} });
-  vm.runInContext(app.slice(app.indexOf('const ADMIN_CENTER_SECTIONS'), app.indexOf('function appThumbnail')), ctx);
+  const badge = app.match(/^const enterpriseDiamond = .+;$/m)?.[0];
+  assert.ok(badge, 'Enterprise badge declaration must be available to Admin Center');
+  vm.runInContext(badge + '\n' + app.slice(app.indexOf('const ADMIN_CENTER_SECTIONS'), app.indexOf('function appThumbnail')), ctx);
   const render = () => vm.runInContext('adminView()', ctx);
   const general = render();
   assert.match(general, /data-admin-section="general">General<\/button>\s*<button[^>]*data-admin-section="compliance">Compliance<\/button>/);
   assert.match(general, /data-admin-section="compliance">Open compliance<\/button>/);
+  assert.match(general, /aria-label="Enterprise feature"/);
   state.adminSection = 'compliance';
   assert.match(render(), /data-admin-content="compliance"[\s\S]*data-compliance-scan/);
   state.overview.appliance.role = 'operator';
