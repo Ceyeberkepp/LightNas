@@ -27,3 +27,19 @@ host. Paid Community Support still uses the Community feed. Keep firmware
 bundles separate from NAS application artifacts. Client download, package
 verification, transactional activation and rollback remain separate work;
 this command does not enable the update button or publish anything.
+
+## Independent pre-publication check
+
+On a trusted local copy of the stage, a reviewer can verify both tiers
+using the separately pinned public key:
+
+```sh
+node scripts/verify-staged-update-repositories.mjs \
+  --root STAGED-DIRECTORY --version EXPECTED-RELEASE-VERSION \
+  --public-key PINNED-UPDATE-PUBLIC-KEY
+```
+
+This read-only check refuses expired, cross-tier or wrongly signed metadata,
+missing, tampered or wrongly sized packages, and symlinked artifacts. It
+does not execute package code, qualify hardware, check server download
+authorization or approve publication.

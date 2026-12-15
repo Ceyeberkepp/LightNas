@@ -85,3 +85,38 @@ test('NAS updater accepts the exact staged tier and refuses an Enterprise feed f
   assert.equal(result.checkStatus,'error',result.message);
   assert.match(result.message,/does not match device or edition/);
 });
+
+test('independent staged verifier requires both packages, valid bytes, and the pinned public key', async t=>{
+  const {verifyStagedUpdateRepositories}=await import('../scripts/verify-staged-update-repositories.mjs');
+  const {input,publicPath,dir}=await fixture(t);
+  const args={root:input.output,version:input.version,publicKey:publicPath};
+  const [one,two]=await stageUpdateRepositories(input);
+  const checked=await verifyStagedUpdateRepositories(args);
+  assert.deepEqual(checked.map(item=>item.tier),['community','enterprise']);
+  await assert.rejects(verifyStagedUpdateRepositories({...args,version:'0.12.2'}),/marker/);
+  await assert.rejects(verifyStagedUpdateRepositories({...args,now:Date.now()+700_000}),/expiry/);
+  const {publicKey}=generateKeyPairSync('ed25519');
+  const wrongKey=join(dir,'wrong.pub');
+  await writeFile(wrongKey,publicKey.export({type:'spki',format:'pem'}));
+  await assert.rejects(verifyStagedUpdateRepositories({...args,publicKey:wrongKey}),/signature/);
+  await assert.rejects(verifyStagedUpdateRepositories({...args,publicKey:input.key}),/never a private key/);
+  const manifestOne=await readFile(one);
+  await writeFile(one,await readFile(two));
+  await assert.rejects(verifyStagedUpdateRepositories(args),/expected release scope/);
+  await writeFile(one,manifestOne);
+  const pkg=join(input.output,JSON.parse(manifestOne).payload.artifact.path);
+  const original=await readFile(pkg);
+  const tampered=Buffer.from(original);
+  tampered[0]^=1;
+  await writeFile(pkg,tampered);
+  await assert.rejects(verifyStagedUpdateRepositories(args),/package bytes do not match/);
+  await writeFile(pkg,Buffer.concat([original,Buffer.from([1])]));
+  await assert.rejects(verifyStagedUpdateRepositories(args),/staged file type or size/);
+  await rm(pkg);
+  await symlink(input.community,pkg);
+  await assert.rejects(verifyStagedUpdateRepositories(args),/Symlink/);
+  await rm(pkg);
+  await assert.rejects(verifyStagedUpdateRepositories(args),{code:'ENOENT'});
+  await writeFile(pkg,original);
+  assert.deepEqual(await verifyStagedUpdateRepositories(args),checked);
+});
