@@ -66,7 +66,7 @@ jobs:
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           if (-not (Test-Path -LiteralPath $compiler)) {
             # Disposable GitHub runner only. Keep Chocolatey's package checksum checks enabled.
-            choco install nsis --yes --no-progress --source 'https://community.chocolatey.org/api/v2/'
+            choco install nsis --version=3.13.0 --yes --no-progress --source 'https://community.chocolatey.org/api/v2/'
             if ($LASTEXITCODE -ne 0) { throw 'Could not install NSIS on the Windows runner.' }
           }
           if (-not (Test-Path -LiteralPath $compiler)) { throw 'NSIS compiler not found after provisioning.' }
@@ -87,10 +87,18 @@ jobs:
           if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut missing.' }
           $env:LIGHTNAS_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
           $env:LIGHTNAS_TEST_PACKAGED_DESKTOP_APP = $source
-          & $runtime --disable-gpu (Join-Path $source 'desktop\window\smoke.mjs')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $runtime --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($relative in @('app\desktop\window\main.mjs', 'app\desktop\window\open-window.mjs', 'app\desktop\window\index.html', 'runtime\electron.exe')) {
+            $installedHash = (Get-FileHash -LiteralPath (Join-Path $installed $relative) -Algorithm SHA256).Hash
+            $bundleHash = (Get-FileHash -LiteralPath (Join-Path $bundle $relative) -Algorithm SHA256).Hash
+            if ($installedHash -ne $bundleHash) { throw "Installed payload differs: $relative" }
+          }
+          # Electron is a GUI executable; direct invocation need not wait in PowerShell.
+          $smoke = Join-Path $source 'desktop\window\smoke.mjs'
+          $windowTest = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}"' -f $smoke) -PassThru -Wait
+          if ($windowTest.ExitCode -ne 0) { throw 'Installed window failed to start.' }
+          $sync = Join-Path (Get-Location) 'test-support\desktop-window-sync-smoke.mjs'
+          $syncTest = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}" --portable-fixture --test-first-run' -f $sync) -PassThru -Wait
+          if ($syncTest.ExitCode -ne 0) { throw 'Installed sync test failed.' }
           $retained = Join-Path $installed 'app\not-installed.txt'
           Set-Content -LiteralPath $retained -Value 'keep this'
           $uninstall = Join-Path $installed 'Uninstall.exe'
