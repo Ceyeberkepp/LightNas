@@ -1,3 +1,4 @@
+import { bindTakeoutImport, takeoutImportMarkup } from './takeout-import-ui.js';
 import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
 import {makeComplianceDocumentation, makeComplianceAIBrief} from './compliance-documentation.js';
 import {dashboardComplianceSummary, workloadStatusRing} from './compliance-dashboard.js';
@@ -1894,6 +1895,7 @@ function filesView() {
       <article class="panel files-settings-card">
         <div class="section-heading"><div><span class="eyebrow">FILES & MEDIA SETTINGS</span><h2>Library settings</h2><p class="muted">Manage phone library sync and desktop file display preferences.</p></div><button class="secondary" type="button" data-files-settings-close>Back to files</button></div>
         <div class="files-settings-grid">
+          ${state.filesSettingsOpen && !mobileFiles && state.overview.appliance.role === 'administrator' && !document.getElementById('lightnas-demo-indicator') ? takeoutImportMarkup() : ''}
           <div class="files-setting-box"><b>Desktop view</b><p class="muted">Choose List, Grid, or Photos view on desktop.</p><div class="head-actions"><button class="secondary" type="button" data-file-view="list">☷ List</button><button class="secondary" type="button" data-file-view="grid">▦ Grid</button><button class="secondary" type="button" data-file-view="gallery">▦ Photos</button></div></div>
           ${state.overview.appliance.role === 'administrator' && state.overview.appliance.features?.phoneSync !== false ? '<div class="files-setting-box"><b>Phone library sync</b><p class="muted">Automatically route phone photos to Photos and phone videos to Videos.</p><button class="primary phone-sync-button" type="button" data-phone-sync>Configure phone sync</button></div>' : ''}
         </div>
@@ -3497,6 +3499,7 @@ function openMigrationWizardWindow() {
   dialog.showModal();
 }
 function bindViewActions() {
+  bindTakeoutImport($('[data-takeout-import]', $('#content')), request);
   const supportForm=$('[data-support-ticket]', $('#content'));
   const compose=$('[data-support-compose]', $('#content'));
   const composer=$('#support-composer', $('#content'));
