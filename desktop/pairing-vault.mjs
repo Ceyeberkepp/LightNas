@@ -1,0 +1,100 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { link, lstat, open, realpath, unlink } from 'node:fs/promises';
+import { isAbsolute, join, resolve } from 'node:path';
+
+const limit = 16 * 1024;
+const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/.test(value);
+const tokenSuffix = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\\.[A-Za-z0-9_-]{43}';
+const readToken = new RegExp('^lnsync1\\.' + tokenSuffix + '$');
+const createToken = new RegExp('^lncreate1\\.' + tokenSuffix + '$');
+const tokenMatches = (token, expected) => typeof token === 'string' && expected.test(token);
+const unavailable = () => Object.assign(new Error('Protected desktop pairing storage is unavailable.'), { code: 'DESKTOP_VAULT_UNAVAILABLE' });
+const invalid = () => new Error('Saved desktop pairing is invalid or belongs to another connection.');
+
+// Main-process only. The caller supplies a canonical app-owned private
+// directory and chooses when to remember a pairing. No persistence occurs
+// on construction. Until a Linux Secret Service/keyring is qualified, never
+// write credentials there through Electron's potentially fallback backend.
+export function createDesktopPairingVault({ directory, origin, identity, deviceId, ca, safeStorage, platform = process.platform } = {}) {
+  const url = new URL(origin);
+  if (url.protocol !== 'https:' || url.origin !== origin || !id(identity) || !id(deviceId) ||
+      !isAbsolute(directory) || (ca !== undefined && !(typeof ca === 'string' || Buffer.isBuffer(ca)))) throw invalid();
+  const trust = Buffer.isBuffer(ca) ? Buffer.from(ca) : ca;
+  const binding = { version: 1, origin, identity, deviceId,
+    trust: trust === undefined ? null : createHash('sha256').update(trust).digest('hex') };
+  const path = join(directory, 'desktop-pairing.sealed');
+  const privateFile = stat => platform === 'win32' || (stat.uid === process.getuid() && (stat.mode & 0o077) === 0);
+  async function privateDirectory() {
+    if (!['win32', 'darwin'].includes(platform)) throw unavailable();
+    const stat = await lstat(directory);
+    if (!stat.isDirectory() || !privateFile(stat) || await realpath(directory) !== resolve(directory)) throw unavailable();
+  }
+  async function ready() {
+    if (typeof safeStorage?.isAsyncEncryptionAvailable !== 'function' ||
+        typeof safeStorage?.encryptStringAsync !== 'function' ||
+        typeof safeStorage?.decryptStringAsync !== 'function') throw unavailable();
+    try { if (!await safeStorage.isAsyncEncryptionAvailable()) throw unavailable(); }
+    catch { throw unavailable(); }
+    await privateDirectory();
+  }
+  const matches = value => value && Object.entries(binding).every(([key, expected]) => value[key] === expected);
+  function credentials(value) {
+    if (!tokenMatches(value?.token, readToken) || (Object.hasOwn(value, 'createToken') && !tokenMatches(value.createToken, createToken))) throw invalid();
+    return { token: value.token, ...(value.createToken ? { createToken: value.createToken } : {}) };
+  }
+  return Object.freeze({
+    async save(client) {
+      if (!client || client.origin !== origin || client.identity !== identity || client.deviceId !== deviceId ||
+          (client.ca === undefined) !== (trust === undefined) ||
+          (trust !== undefined && (!(typeof client.ca === 'string' || Buffer.isBuffer(client.ca)) ||
+            createHash('sha256').update(client.ca).digest('hex') !== binding.trust))) throw invalid();
+      const record = { ...binding, ...credentials(client) };
+      await ready();
+      let sealed;
+      try { sealed = await safeStorage.encryptStringAsync(JSON.stringify(record)); }
+      catch { throw unavailable(); }
+      if (!Buffer.isBuffer(sealed) || !sealed.length || sealed.length > limit) throw unavailable();
+      const temp = join(directory, '.desktop-pairing-' + randomUUID() + '.tmp');
+      const fd = await open(temp, 'wx', 0o600);
+      try {
+        try { await fd.writeFile(sealed); await fd.sync(); } finally { await fd.close(); }
+        // Exclusive publication: an existing credential or link is not replaced.
+        await link(temp, path);
+      } finally { await unlink(temp); }
+    },
+    async forget() {
+      // Local only; this never contacts the NAS or affects other devices.
+      // Forget is available even if the OS no longer decrypts the old record.
+      await privateDirectory();
+      const stat = await lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (!stat) return;
+      if (!stat.isFile() || !privateFile(stat)) throw invalid();
+      await unlink(path);
+    },
+    async load() {
+      await ready();
+      const before = await lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (!before) return null;
+      if (!before.isFile() || !privateFile(before) || before.size < 1 || before.size > limit) throw invalid();
+      const fd = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      let sealed;
+      try {
+        const stat = await fd.stat();
+        if (!stat.isFile() || !privateFile(stat) || stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size) throw invalid();
+        sealed = Buffer.alloc(stat.size);
+        const { bytesRead } = await fd.read(sealed, 0, sealed.length, 0);
+        if (bytesRead !== sealed.length || (await fd.stat()).size !== stat.size) throw invalid();
+      } finally { await fd.close(); }
+      let record;
+      try {
+        const decoded = await safeStorage.decryptStringAsync(sealed);
+        // Re-pair for now instead of keeping stale encrypted material.
+        if (decoded?.shouldReEncrypt) throw invalid();
+        record = JSON.parse(decoded?.result);
+      } catch { throw invalid(); }
+      if (!matches(record) || Object.keys(record).length !== 6 + Number(Object.hasOwn(record, 'createToken'))) throw invalid();
+      return { origin, identity, deviceId, ca: Buffer.isBuffer(trust) ? Buffer.from(trust) : trust, ...credentials(record) };
+    },
+  });
+}

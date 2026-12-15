@@ -1,0 +1,115 @@
+name: Desktop native preview checks
+
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'src/desktop-*.mjs'
+      - 'test/desktop-*.test.mjs'
+      - 'test-support/desktop-*.mjs'
+      - 'public/assets/lightnas-logo.png'
+      - '.github/workflows/desktop-native-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Launch window and verify pairing and transfers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'desktop-electron.zip'
+          $runtime = Join-Path $env:RUNNER_TEMP 'desktop-electron'
+          Invoke-WebRequest -Uri 'https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-win32-x64.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -ne '911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82') {
+            throw 'Electron archive SHA-256 mismatch.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $runtime
+          $env:LIGHTNAS_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          if (-not (Test-Path -LiteralPath $env:LIGHTNAS_TEST_OPENSSL)) { throw 'Git for Windows OpenSSL not found.' }
+          node test-support/desktop-native-check.mjs (Join-Path $runtime 'electron.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  macos:
+    name: macos-${{ matrix.arch }}
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            machine: arm64
+            runner: macos-15
+            sha256: 6ccded869a1211225ae94258a0988429fe02aedbdafd979e09fb91c9445a01b3
+          - arch: x64
+            machine: x86_64
+            runner: macos-15-intel
+            sha256: 1c1610dd4f2176690ad8b89a4db62f1beef155c05db372bd5c5c4493f5bc3091
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Verify native window, file transfers, and protected pairing
+        shell: bash
+        env:
+          ELECTRON_ARCH: ${{ matrix.arch }}
+          ELECTRON_SHA256: ${{ matrix.sha256 }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          zip="$RUNNER_TEMP/desktop-electron.zip"
+          runtime="$RUNNER_TEMP/desktop-electron"
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-darwin-${ELECTRON_ARCH}.zip" -o "$zip"
+          printf '%s  %s\n' "$ELECTRON_SHA256" "$zip" | shasum -a 256 -c -
+          ditto -x -k "$zip" "$runtime"
+          node test-support/desktop-native-check.mjs "$runtime/Electron.app/Contents/MacOS/Electron"
+
+  linux-x64:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Verify desktop transfers through Linux NAS handlers and on-disk grants
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/desktop-electron.zip"
+          runtime="$RUNNER_TEMP/desktop-electron"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-linux-x64.zip -o "$zip"
+          printf '%s  %s\n' '12d485d751fd7b301898d7186704f8826e639d9d246be12edc7f3bb0090e768d' "$zip" | sha256sum -c -
+          unzip -q "$zip" -d "$runtime"
+          # Ubuntu can restrict unprivileged user namespaces. Install only the
+          # pinned Chromium runtime under a root-owned runner directory and
+          # configure its official helper; do not disable the sandbox.
+          sandbox_runtime="$(sudo mktemp -d /opt/lightnas-ci-electron.XXXXXXXX)"
+          sudo chmod 0755 "$sandbox_runtime"
+          sudo cp -a --no-preserve=ownership "$runtime/." "$sandbox_runtime/"
+          sudo chmod 4755 "$sandbox_runtime/chrome-sandbox"
+          test "$(stat -c '%u:%g:%a' "$sandbox_runtime/chrome-sandbox")" = '0:0:4755'
+          node test-support/desktop-native-check.mjs "$sandbox_runtime/electron"
+          # Validate the product archive as well as the source checkout.
+          preview="$RUNNER_TEMP/lightnas-desktop-preview.tar.gz"
+          bash desktop/package/linux-x64.sh "$zip" "$preview"
+          mkdir "$RUNNER_TEMP/desktop-packaged"
+          tar -xf "$preview" -C "$RUNNER_TEMP/desktop-packaged"
+          packed="$RUNNER_TEMP/desktop-packaged/lightnas-desktop-preview-linux-x64/app"
+          cmp desktop/pairing-vault.mjs "$packed/desktop/pairing-vault.mjs"
+          mkdir -m 700 "$RUNNER_TEMP/packaged-config" "$RUNNER_TEMP/packaged-cache"
+          XDG_CONFIG_HOME="$RUNNER_TEMP/packaged-config" XDG_CACHE_HOME="$RUNNER_TEMP/packaged-cache" \
+            "$sandbox_runtime/electron" --disable-gpu --ozone-platform=headless "$packed/desktop/window/smoke.mjs"
