@@ -4,7 +4,7 @@ import { lstat,mkdir,open,readFile,realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDesktopAppController } from '../app-controller.mjs';
-import { createDesktopPairingVault } from '../pairing-vault.mjs';
+import { createDesktopPairingVault, discoverDesktopPairingConnection } from '../pairing-vault.mjs';
 import { registerDesktopBridge } from './bridge.mjs';
 
 async function readConnectionCertificate(path) {
@@ -50,20 +50,21 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
   const {LIGHTNAS_DESKTOP_ORIGIN:devOrigin,LIGHTNAS_DESKTOP_SHARE:devIdentity,
     LIGHTNAS_DESKTOP_DEVICE:deviceId,LIGHTNAS_DESKTOP_CA:caFile}=process.env;
   let controller, pairingWarning, origin=devOrigin, expectedIdentity=devIdentity;
-  async function prepare({origin,expectedIdentity,deviceId,ca,allowVault=false}) {
+  const protectedConnectionDir=join(storageRoot,'remembered-connection');
+  async function prepare({origin,expectedIdentity,deviceId,ca,allowVault=false,discoverable=false}) {
     const stateDirectory=join(storageRoot,'sync-state');
     const stagingDirectory=join(storageRoot,'sync-staging');
     await Promise.all([stateDirectory,stagingDirectory].map(path=>mkdir(path,{recursive:true,mode:0o700})));
     let pairingVault;
     if (allowVault && ['win32','darwin'].includes(process.platform)) {
       try {
-        const vaultDirectory=join(stateDirectory,'protected-pairing');
+        const vaultDirectory=discoverable?protectedConnectionDir:join(stateDirectory,'protected-pairing');
         await mkdir(vaultDirectory,{recursive:true,mode:0o700});
         if (!(await lstat(vaultDirectory)).isDirectory() || !(await lstat(stateDirectory)).isDirectory()) {
           throw new Error('Invalid protected pairing location.');
         }
         pairingVault=createDesktopPairingVault({directory:await realpath(vaultDirectory),origin,
-          identity:expectedIdentity,deviceId,ca,safeStorage});
+          identity:expectedIdentity,deviceId,ca,safeStorage,discoverable});
       } catch { pairingWarning='Protected pairing storage is unavailable. Pairing is for this session only.'; }
     }
     const next=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,pairingVault,
@@ -94,6 +95,17 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
     try {
       controller=await prepare({origin,expectedIdentity,deviceId,ca:caFile?await readFile(caFile):undefined,allowVault:true});
     } catch { console.error('LightNAS Desktop could not load the test connection configuration.'); }
+  }
+  if (!controller && ['win32','darwin'].includes(process.platform)) {
+    try {
+      const saved=await discoverDesktopPairingConnection({directory:protectedConnectionDir,safeStorage});
+      if (saved) {
+        controller=await prepare({...saved,allowVault:true,discoverable:true});
+        ({origin,expectedIdentity}=saved);
+      }
+    } catch (error) {
+      if (error.code!=='ENOENT') pairingWarning='The saved connection could not be opened.';
+    }
   }
   registerDesktopBridge(ipcMain,win,page,controller,confirmUploads??(async()=>{
     const {response}=await dialog.showMessageBox(win,{
@@ -136,17 +148,17 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
     const ask=confirmConnection??(async()=>{
       const {response}=await dialog.showMessageBox(win,{
         type:'question',title:'Connect to LightNAS?',
-        message:'Use this NAS and share for this session?',
+        message:'Use this NAS and share?',
         detail:`NAS: ${profile.origin}\nShare ID: ${profile.expectedIdentity}\n${certificate?'Compare this SHA-256 fingerprint with the one from your NAS administrator before continuing:\n'+certificate.fingerprint256:'The server must use a trusted HTTPS certificate.'}\nNo files sync until you pair and start sync.`,
         buttons:['Cancel','Use this connection'],defaultId:0,cancelId:0,noLink:true,
       });
       return response===1;
     });
     if (await ask(profile,certificate?.fingerprint256)!==true || win.isDestroyed()) return null;
-    const next=await prepare({...profile,deviceId:randomUUID(),ca:certificate?.toString()});
+    pairingWarning=undefined;
+    const next=await prepare({...profile,deviceId:randomUUID(),ca:certificate?.toString(),allowVault:true,discoverable:true});
     if (win.isDestroyed()) return null;
     ({origin,expectedIdentity}=profile);
-    pairingWarning=undefined;
     controller=next;
     return next;
   });
