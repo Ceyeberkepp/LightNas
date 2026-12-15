@@ -127,3 +127,147 @@ jobs:
           npm --prefix previous install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
       - name: Exercise existing state through application update and code rollback
         run: node candidate/test-support/appliance-upgrade-smoke.mjs previous candidate
+
+  managed-service-upgrade:
+    name: One-click systemd upgrade from ${{ matrix.preview }}
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    # Dedicated GitHub-hosted disposable VM. Never run on a self-hosted runner.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preview: standard-main
+            previous: 'cafc9cc365ccaac0c65ebc0374c4ab175a3f4e5b'
+            fast_forward: 'true'
+          - preview: early-lds
+            previous: '93dbdf35c10b282d2c404914762da8a7e6e4746f'
+            fast_forward: 'false'
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ matrix.previous }}
+          path: previous
+      - name: Run the stock installer, upgrade, and roll back on the disposable VM
+        env:
+          EXPECT_FAST_FORWARD: ${{ matrix.fast_forward }}
+          LC_ALL: C
+        run: |
+          set -Eeuo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(ps -p 1 -o comm=)" = systemd
+          test ! -e /opt/lightnas
+          test ! -e /etc/lightnas
+          test ! -e /var/lib/lightnas
+          test -z "$(ss -ltnH 'sport = :3080')"
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          previous=$(git -C previous rev-parse HEAD)
+          target=$(git -C candidate rev-parse HEAD)
+          git init --quiet --bare --initial-branch=main "$root/upstream.git"
+          git --git-dir="$root/upstream.git" fetch --quiet "$PWD/previous" HEAD:refs/heads/main
+          git --git-dir="$root/upstream.git" fetch --quiet "$PWD/candidate" HEAD:refs/heads/candidate
+
+          # Keep license checks offline; never use an external verification service or a real key.
+          sudo install -d -m 0755 /etc/lightnas
+          printf 'LIGHTNAS_LICENSE_SERVER_URL=\n' | sudo tee /etc/lightnas/license.env >/dev/null
+          sudo chmod 0600 /etc/lightnas/license.env
+          stock_install() {
+            sudo env LIGHTNAS_REPOSITORY_URL="file://$root/upstream.git" bash "$1"
+          }
+          source_git() { sudo git -C /opt/lightnas "$@"; }
+          health() {
+            for unit in lightnas lightnas-host-agent lightnas-storage-agent; do
+              sudo systemctl is-active --quiet "$unit.service"
+            done
+            api /api/status | jq -e --argjson setup "$1" '.setupRequired == $setup'
+          }
+          api() {
+            local url=$1
+            shift
+            curl --silent --show-error --fail-with-body --noproxy '*' --max-time 15 \
+              --cacert "$root/trusted.pem" -H 'X-LightNAS-Request: 1' "$@" "https://127.0.0.1:3080$url"
+          }
+
+          stock_install previous/install.sh
+          test "$(source_git rev-parse HEAD)" = "$previous"
+          sudo cat /etc/lightnas/tls/nas.crt > "$root/trusted.pem"
+          health true
+          password="LightNAS-QA-$(openssl rand -hex 20)!"
+          json=(-H 'Content-Type: application/json')
+          login() {
+            api /api/login "${json[@]}" --cookie-jar "$root/$1.cookies" --data "$(
+              jq -nc --arg username "$1" --arg password "$password" '{username:$username,password:$password}'
+            )" >/dev/null
+          }
+          api /api/setup "${json[@]}" --cookie-jar "$root/owner.cookies" --data "$(
+            jq -nc --arg password "$password" \
+              '{deviceName:"upgrade-fixture",username:"owner",timezone:"UTC",password:$password}'
+          )" >/dev/null
+          api /api/users "${json[@]}" --cookie "$root/owner.cookies" --data "$(
+            jq -nc --arg password "$password" \
+              '{username:"reader",password:$password,permissions:["files.view.own","files.own"]}'
+          )" >/dev/null
+          login reader
+          printf 'LightNAS appliance upgrade test file\nsecond line\n' > "$root/expected"
+          api '/api/files?path=Documents%2Fupgrade.txt' --cookie "$root/reader.cookies" \
+            -X PUT -H 'Content-Type: text/plain' --data-binary @"$root/expected" >/dev/null
+          instance=$(api /api/license --cookie "$root/owner.cookies" | jq -er '.instanceId | select(length > 0)')
+          verify_state() {
+            health false
+            login owner
+            login reader
+            api /api/users --cookie "$root/owner.cookies" >/dev/null
+            code=$(curl --silent --show-error --noproxy '*' --max-time 15 \
+              --cacert "$root/trusted.pem" -H 'X-LightNAS-Request: 1' \
+              --cookie "$root/reader.cookies" --output /dev/null --write-out '%{http_code}' \
+              https://127.0.0.1:3080/api/users)
+            test "$code" = 403
+            api /api/license --cookie "$root/owner.cookies" | jq -e --arg id "$instance" '.instanceId == $id'
+            api '/api/files/download?path=Documents%2Fupgrade.txt' --cookie "$root/reader.cookies" \
+              --output "$root/recovered"
+            cmp "$root/expected" "$root/recovered"
+          }
+          verify_state
+          echo 'PASS previous release installed with stock installer and verified through managed services.'
+
+          git --git-dir="$root/upstream.git" update-ref refs/heads/main "$target" "$previous"
+          source_git update-ref refs/lightnas-qa/previous "$previous" ''
+          if [[ "$EXPECT_FAST_FORWARD" == false ]]; then
+            if stock_install candidate/install.sh >"$root/divergence.log" 2>&1; then
+              echo 'Expected stock source update to refuse the divergent preview.' >&2
+              exit 1
+            fi
+            grep -Eiq 'not possible to fast-forward|refusing to merge unrelated histories' "$root/divergence.log"
+            test "$(source_git rev-parse HEAD)" = "$previous"
+            verify_state
+            sudo systemctl stop lightnas.service lightnas-host-agent.service lightnas-storage-agent.service
+            source_git diff --quiet HEAD --
+            source_git checkout --detach --no-overwrite-ignore "$target"
+          fi
+          stock_install candidate/install.sh
+          test "$(source_git rev-parse HEAD)" = "$target"
+          verify_state
+          echo 'PASS upgraded managed services, original TLS identity, accounts, permissions and file.'
+
+          sudo systemctl stop lightnas.service lightnas-host-agent.service lightnas-storage-agent.service
+          source_git diff --quiet HEAD --
+          git --git-dir="$root/upstream.git" update-ref refs/heads/main "$previous" "$target"
+          source_git checkout --detach --no-overwrite-ignore refs/lightnas-qa/previous
+          stock_install previous/install.sh
+          test "$(source_git rev-parse HEAD)" = "$previous"
+          verify_state
+          echo 'PASS rollback reinstalled old service definitions and reopened unchanged fixture data.'
+      - name: Capture service diagnostics on failure
+        if: failure()
+        run: |
+          sudo journalctl --no-pager -n 120 -u lightnas.service -u lightnas-host-agent.service -u lightnas-storage-agent.service
