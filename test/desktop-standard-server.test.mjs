@@ -45,10 +45,10 @@ test('standard HTTPS LightNAS server pairs a read-only desktop only by explicit 
       req.on('error',fail);req.end(data);
     });
   }
-  const pair='/api/desktop-sync/pair/approve', inventory='/api/desktop-sync/inventory';
+  const pair='/api/desktop-sync/pair/approve', inventory='/api/desktop-sync/inventory', catalog='/api/desktop-sync/approved-shares';
   assert.equal((await call(await listen({tls}),inventory)).status,404);
   let permitted=true;
-  const desktopPreview={stateDirectory,lookupScope:(actor,shareId,deviceId)=>permitted &&
+  const desktopPreview={stateDirectory,listScopes:owner=>{assert.equal(owner,'owner');return [{id:'photos',identity:'preview/photos',label:'Approved photos',root}];},lookupScope:(actor,shareId,deviceId)=>permitted &&
     actor==='owner' && shareId==='photos' && deviceId==='test-desktop'
     ? {root,identity:'preview/photos',canRead:true,canCreate:true}:null};
   const server=createServer({tls,desktopPreview});
@@ -62,6 +62,16 @@ test('standard HTTPS LightNAS server pairs a read-only desktop only by explicit 
   assert.equal(setup.status,201);
   const cookie=setup.headers['set-cookie'][0].split(';')[0];
   const approvalHeaders={Origin:origin,Cookie:cookie,'X-LightNAS-Request':'1'};
+  assert.equal((await call(port,catalog)).status,403);
+  assert.equal((await call(port,catalog,{headers:{...approvalHeaders,Origin:'https://other.invalid'}})).status,403);
+  assert.equal((await call(port,catalog,{headers:{...approvalHeaders,Authorization:'Bearer invalid'}})).status,403);
+  assert.equal((await call(port,'/api/users',{body:{username:'reader',password:'Temporary-fixture-628!'},headers:approvalHeaders})).status,201);
+  const login=await call(port,'/api/login',{body:{username:'reader',password:'Temporary-fixture-628!'},headers:{'X-LightNAS-Request':'1'}});
+  const reader=login.headers['set-cookie'][0].split(';')[0];
+  assert.equal((await call(port,catalog,{headers:{...approvalHeaders,Cookie:reader}})).status,403);
+  const catalogResponse=await call(port,catalog,{headers:{Cookie:cookie,'X-LightNAS-Request':'1'}});
+  assert.equal(catalogResponse.status,200);
+  assert.deepEqual(JSON.parse(catalogResponse.text),{shares:[{id:'photos',identity:'preview/photos',label:'Approved photos'}]});
   const proof=createDesktopPairingProof();
   const body={shareId:'photos',deviceId:'test-desktop',challenge:proof.challenge};
   assert.equal((await call(port,pair,{body,headers:{Origin:origin}})).status,403);
