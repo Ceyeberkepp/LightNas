@@ -23,6 +23,13 @@ port if it is not 443. The URL must be covered by the NAS certificate. Use the
 NAS's working HTTPS certificate and key settings; this preview does not support
 an HTTP listener or modify its TLS settings.
 
+Create one small, ordinary disposable file called `sample.txt` in the sample
+share. With the same environment as the test service, run
+`node scripts/check-desktop-sample-preview.mjs` as the LightNAS service user.
+The read-only check prints the direct address, share ID, and public certificate
+fingerprint if the local prerequisites match. It does not start or enable the
+service, read its private key, or verify Windows transfer.
+
 Sign in as the NAS owner and navigate to **Settings → Desktop sync preview**.
 The displayed share identity goes into LightNAS Desktop. Generate a read-only
 pairing request, select it, and copy it. Paste it into NAS Settings and choose
