@@ -101,6 +101,15 @@ export async function createDesktopGrantStore({stateDirectory,now=Date.now}={}) 
   }
 
   return {
+    async listActiveDevices(accountId) {
+      if (!identifier(accountId)) throw new Error('Account is required.');
+      const time=now(),devices=new Map();
+      for (const row of await load()) {
+        if (row.accountId!==accountId || row.revoked || row.expiresAt<=time || row.purpose!=='desktop-sync-read') continue;
+        devices.set(row.deviceId,Math.max(devices.get(row.deviceId)??0,row.expiresAt));
+      }
+      return [...devices].map(([deviceId,expiresAt])=>({deviceId,expiresAt})).sort((a,b)=>a.deviceId.localeCompare(b.deviceId));
+    },
     async lookupRecord(id) {
       if (!matches(id,idShape)) return null;
       return (await load()).find(record=>record.id===id)??null;

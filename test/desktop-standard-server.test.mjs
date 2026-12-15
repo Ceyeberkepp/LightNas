@@ -49,7 +49,7 @@ test('standard HTTPS LightNAS server pairs a read-only desktop only by explicit 
   assert.equal((await call(await listen({tls}),inventory)).status,404);
   let permitted=true;
   const desktopPreview={stateDirectory,listScopes:owner=>{assert.equal(owner,'owner');return [{id:'photos',identity:'preview/photos',label:'Approved photos',root}];},lookupScope:(actor,shareId,deviceId)=>permitted &&
-    actor==='owner' && shareId==='photos' && deviceId==='test-desktop'
+    actor==='owner' && shareId==='photos' && ['test-desktop','second-desktop'].includes(deviceId)
     ? {root,identity:'preview/photos',canRead:true,canCreate:true}:null};
   const server=createServer({tls,desktopPreview});
   servers.push(server);
@@ -88,6 +88,28 @@ test('standard HTTPS LightNAS server pairs a read-only desktop only by explicit 
   assert.match(listed.text,/photo\.jpg/);
   const download='/api/desktop-sync/download?path=photo.jpg';
   assert.equal((await call(port,download,{headers})).text,'sample');
+  const devices='/api/desktop-sync/devices';
+  const secondProof=createDesktopPairingProof();
+  const second=await call(port,pair,{body:{...body,deviceId:'second-desktop',challenge:secondProof.challenge},headers:approvalHeaders});
+  const secondClient=await redeemDesktopPairing({origin,ca:tls.cert,expectedIdentity:'preview/photos',
+    expectedDeviceId:'second-desktop',allowUploads:false,approvalId:JSON.parse(second.text).id,verifier:secondProof.verifier});
+  const pendingProof=createDesktopPairingProof();
+  const pending=await call(port,pair,{body:{...body,challenge:pendingProof.challenge},headers:approvalHeaders});
+  const devicesResult=await call(port,devices,{headers:approvalHeaders});
+  assert.equal(devicesResult.status,200);
+  assert.deepEqual(JSON.parse(devicesResult.text).devices.map(entry=>entry.deviceId),['second-desktop','test-desktop']);
+  assert.doesNotMatch(devicesResult.text,/secret|Hash|root|token/i);
+  const revoke={deviceId:'test-desktop',confirm:true};
+  assert.equal((await call(port,devices,{body:revoke,headers:{...approvalHeaders,Cookie:reader}})).status,403);
+  assert.equal((await call(port,devices,{body:revoke,headers:{...approvalHeaders,Authorization:'Bearer bogus'}})).status,403);
+  assert.equal((await call(port,devices,{body:revoke,headers:{...approvalHeaders,Origin:'https://other.invalid'}})).status,403);
+  assert.equal((await call(port,devices,{body:{deviceId:revoke.deviceId},headers:approvalHeaders})).status,400);
+  const removed=await call(port,devices,{body:revoke,headers:approvalHeaders});
+  assert.deepEqual(JSON.parse(removed.text),{revoked:1});
+  assert.equal((await call(port,download,{headers})).status,403);
+  assert.equal((await call(port,download,{headers:{Authorization:'Bearer '+secondClient.token}})).text,'sample');
+  await assert.rejects(redeemDesktopPairing({origin,ca:tls.cert,expectedIdentity:'preview/photos',
+    expectedDeviceId:'test-desktop',allowUploads:false,approvalId:JSON.parse(pending.text).id,verifier:pendingProof.verifier}));
   permitted=false;
   assert.equal((await call(port,inventory,{headers})).status,403);
   assert.equal((await call(port,download,{headers})).status,403);

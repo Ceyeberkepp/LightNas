@@ -1,11 +1,12 @@
 import {createDesktopGrantStore} from './desktop-grant-store.mjs';
 import {createDesktopPairing} from './desktop-pairing.mjs';
-import {createDesktopPairingRoute, desktopPairApprovePath, desktopPairRedeemPath} from './desktop-pairing-route.mjs';
+import {createDesktopPairingRoute, desktopPairApprovePath, desktopPairRedeemPath,readDesktopPairingBody} from './desktop-pairing-route.mjs';
 import {createDesktopInventoryRoute, desktopInventoryPath} from './desktop-inventory-route.mjs';
 import {createDesktopDownloadRoute, desktopDownloadPath} from './desktop-download-route.mjs';
 
 export const desktopShareListPath='/api/desktop-sync/approved-shares';
-export const desktopPreviewPaths=new Set([desktopShareListPath,desktopPairApprovePath,desktopPairRedeemPath,desktopInventoryPath,desktopDownloadPath]);
+export const desktopDevicesPath='/api/desktop-sync/devices';
+export const desktopPreviewPaths=new Set([desktopShareListPath,desktopDevicesPath,desktopPairApprovePath,desktopPairRedeemPath,desktopInventoryPath,desktopDownloadPath]);
 
 // Explicit main-process configuration only. The appliance operator still needs
 // a share policy and a management surface before this can be enabled normally.
@@ -28,6 +29,30 @@ export async function createDesktopServerPreview({approvalOrigin,stateDirectory,
     return true;
   };
   return async (req,res)=>{
+    if (req.url?.split('?')[0]===desktopDevicesPath) {
+      if (typeof listScopes!=='function') return send(res,404,{error:'No desktop preview is configured.'});
+      if (req.url!==desktopDevicesPath) return send(res,400,{error:'Invalid device request.'});
+      if (!['GET','POST'].includes(req.method)) return send(res,405,{error:'Method not allowed.'});
+      const owner=req.socket.encrypted===true
+        ? (req.method==='GET'?authorizeList(req,approvalOrigin):req.headers.origin===approvalOrigin?authorizeApproval(req):null) : null;
+      if (!owner) return send(res,403,{error:'An owner session is required.'});
+      if (req.method==='GET') {
+        try { return send(res,200,{devices:await grants.listActiveDevices(owner)}); }
+        catch { return send(res,503,{error:'Could not list paired devices.'}); }
+      }
+      try {
+        const input=await readDesktopPairingBody(req);
+        if (Object.keys(input).length!==2 || input.confirm!==true || !id(input.deviceId)) {
+          return send(res,400,{error:'Confirm revoking a specific device.'});
+        }
+        const revoked=await pairing.revokeDevice(owner,input.deviceId,grants.revokeDeviceGrants);
+        return send(res,200,{revoked});
+      } catch (error) {
+        if (error.status===409) return send(res,409,{error:'The device is busy. Try removing it again.'});
+        if ([400,413].includes(error.status)) return send(res,error.status,{error:'Invalid device request.'});
+        return send(res,503,{error:'Device revocation could not be confirmed.'});
+      }
+    }
     if (req.url?.split('?')[0]===desktopShareListPath) {
       if (typeof listScopes!=='function') return send(res,404,{error:'No desktop share catalog is configured.'});
       if (req.url!==desktopShareListPath || req.method!=='GET') return send(res,400,{error:'Invalid catalog request.'});

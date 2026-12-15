@@ -2,7 +2,7 @@ const maxBody=2048;
 const messages={
   400:'Invalid desktop pairing request.',401:'The desktop proof is invalid or expired.',
   403:'Desktop pairing is not authorized.',405:'Method not allowed.',
-  413:'Desktop pairing request is too large.',429:'Too many pairing requests.',503:'Desktop pairing is unavailable.',
+  409:'Another operation is already changing this device.',413:'Desktop pairing request is too large.',429:'Too many pairing requests.',503:'Desktop pairing is unavailable.',
 };
 export const desktopPairApprovePath='/api/desktop-sync/pair/approve';
 export const desktopPairRedeemPath='/api/desktop-sync/pair/redeem';
@@ -16,7 +16,7 @@ function send(res,status,body) {
   res.end(JSON.stringify(body));
 }
 
-async function jsonBody(req) {
+export async function readDesktopPairingBody(req) {
   const contentLength=req.headers['content-length'];
   if (req.headers['content-type']!=='application/json' || req.headers['content-encoding'] ||
       req.headers['transfer-encoding'] || typeof contentLength!=='string' ||
@@ -69,7 +69,7 @@ export function createDesktopPairingRoute({pairing,approvalOrigin,authorizeAppro
       } else if (req.headers.origin!==undefined || req.headers.cookie!==undefined) {
         return error(403);
       }
-      const payload=await jsonBody(req);
+      const payload=await readDesktopPairingBody(req);
       const keys=Object.keys(payload);
       if (res.destroyed) return true;
       if (approve) {
