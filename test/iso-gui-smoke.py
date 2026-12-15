@@ -22,6 +22,10 @@ try:
     wizard = module.Wizard(root)
     root.update()
     assert wizard.logo_image is not None, "Branded asset is missing or could not be loaded"
+    assert (root.winfo_width(), root.winfo_height()) == (
+        root.winfo_screenwidth(), root.winfo_screenheight()
+    ), "The installer did not fill the detected screen"
+    assert (root.winfo_x(), root.winfo_y()) == (0, 0)
     assert wizard.step == 0
     assert wizard.theme == "light", "Light Mode must be the installation default"
     assert wizard.next_btn.cget("state") == "normal"
