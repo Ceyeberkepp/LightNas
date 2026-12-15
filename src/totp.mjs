@@ -57,15 +57,33 @@ export function totpCode(secret, timestamp = Date.now()) {
   return String(binary % 1000000).padStart(6, '0');
 }
 
-export function verifyTotp(secret, code, timestamp = Date.now(), window = 1) {
+export function matchedTotpCounter(secret, code, timestamp = Date.now(), window = 1) {
   const normalized = String(code || '').trim();
-  if (!/^\d{6}$/.test(normalized)) return false;
+  if (!/^\d{6}$/.test(normalized) || !Number.isSafeInteger(timestamp) || timestamp < 0 ||
+      !Number.isSafeInteger(window) || window < 0 || window > 3) return null;
   const supplied = Buffer.from(normalized, 'utf8');
+  const counter = Math.floor(timestamp / 30000);
+  let latest = null;
   for (let offset = -window; offset <= window; offset++) {
-    const expected = Buffer.from(totpCode(secret, timestamp + offset * 30000), 'utf8');
-    if (expected.length === supplied.length && timingSafeEqual(expected, supplied)) return true;
+    if (counter + offset < 0) continue;
+    const expected = Buffer.from(totpCode(secret, (counter + offset) * 30000), 'utf8');
+    if (timingSafeEqual(expected, supplied)) latest = counter + offset;
   }
-  return false;
+  return latest;
+}
+
+export function verifyTotp(secret, code, timestamp = Date.now(), window = 1) {
+  return matchedTotpCounter(secret, code, timestamp, window) !== null;
+}
+
+export function consumeAccountTotp(account, code, timestamp = Date.now()) {
+  if (!account?.totpSecret || typeof code !== 'string') return false;
+  const counter = matchedTotpCounter(account.totpSecret, code, timestamp);
+  if (counter === null || (Number.isSafeInteger(account.totpLastUsedCounter) && counter <= account.totpLastUsedCounter)) return false;
+  // Reserve synchronously before another request can use the same step.
+  // Callers persist the reservation before establishing or changing authentication.
+  account.totpLastUsedCounter = counter;
+  return true;
 }
 
 export function totpUri({ secret, username, issuer = 'LightNAS' }) {

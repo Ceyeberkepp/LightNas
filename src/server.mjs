@@ -69,7 +69,7 @@ import {
   listStoragePools, createStoragePool, updateStoragePool, deleteStoragePool,
   listStorageContent, uploadStorageContent, importStorageContent, deleteStorageContent
 } from './storage-pools.mjs';
-import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
+import { generateTotpSecret, totpUri, matchedTotpCounter, consumeAccountTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
 import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
@@ -1148,7 +1148,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
       const method = String(input.mfaMethod || '');
       let verified = false;
       if (method === 'totp' && methods.includes('totp')) {
-        verified = Boolean(account.totpSecret && verifyTotp(account.totpSecret, input.totp));
+        verified = consumeAccountTotp(account, input.totp);
+        if (verified) await store.save();
       } else if (method === 'sms' && methods.includes('sms')) {
         verified = verifyPendingSms(pendingSmsLogins, username, input.smsCode);
       } else if (method === 'passkey' && methods.includes('passkey')) {
@@ -1611,7 +1612,9 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
   if (req.method === 'POST' && url.pathname === '/api/security/totp/verify') {
     if (context.apiToken) return send(res, 403, { error: 'TOTP settings require an interactive local account session.' });
     const input = await bodyJson(req);
-    if (!account.totpPendingSecret || !verifyTotp(account.totpPendingSecret, input.code)) return send(res, 400, { error: 'Authenticator code did not verify.' });
+    const counter = account.totpPendingSecret && typeof input.code === 'string' ? matchedTotpCounter(account.totpPendingSecret, input.code) : null;
+    if (counter === null) return send(res, 400, { error: 'Authenticator code did not verify.' });
+    account.totpLastUsedCounter = counter;
     account.totpSecret = account.totpPendingSecret;
     delete account.totpPendingSecret;
     account.totpEnabled = true;
@@ -1623,7 +1626,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     if (context.apiToken) return send(res, 403, { error: 'TOTP settings require an interactive local account session.' });
     const input = await bodyJson(req);
     if (!(await verifyPassword(input.currentPassword, account.passwordHash))) return send(res, 403, { error: 'Current account password is incorrect.' });
-    if (account.totpEnabled && (!account.totpSecret || !verifyTotp(account.totpSecret, input.code))) return send(res, 403, { error: 'Current authenticator code is required.' });
+    if (account.totpEnabled && !consumeAccountTotp(account, input.code)) return send(res, 403, { error: 'A fresh authenticator code is required.' });
+    delete account.totpLastUsedCounter;
     delete account.totpSecret;
     delete account.totpPendingSecret;
     account.totpEnabled = false;
