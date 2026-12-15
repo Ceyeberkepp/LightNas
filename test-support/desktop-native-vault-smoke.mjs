@@ -1,10 +1,11 @@
 // Disposable native CI only. Never touch a user's desktop profile or NAS.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile, realpath } from 'node:fs/promises';
+import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { app, safeStorage } from 'electron';
-import { createDesktopPairingVault } from '../desktop/pairing-vault.mjs';
 
 const {LIGHTNAS_TEST_VAULT_ROOT:root,LIGHTNAS_TEST_VAULT_ID:id,LIGHTNAS_TEST_VAULT_PHASE:phase}=process.env;
 async function check() {
@@ -17,11 +18,19 @@ async function check() {
   app.setPath('userData',root);
   await app.whenReady();
 
-  const directory=await realpath(root);
+  const packaged=process.env.LIGHTNAS_TEST_PACKAGED_DESKTOP_APP;
+  assert.ok(!packaged || isAbsolute(packaged));
+  const entry=file=>packaged?pathToFileURL(join(packaged,'desktop',file)):new URL('../desktop/'+file,import.meta.url);
+  const {openDesktopWindow}=await import(entry('window/open-window.mjs').href);
+  const {createDesktopPairingVault}=await import(entry('pairing-vault.mjs').href);
+  const storageRoot=await realpath(root);
+  const protectedDirectory=join(storageRoot,'remembered-connection');
+  await mkdir(protectedDirectory,{recursive:true,mode:0o700});
+  const directory=await realpath(protectedDirectory);
   const origin='https://fixture.invalid', identity='native-vault-test', deviceId='qa-'+id;
   const secret=createHash('sha256').update(id).digest('base64url');
   const token='lnsync1.'+id+'.'+secret;
-  const vault=createDesktopPairingVault({directory,origin,identity,deviceId,safeStorage});
+  const vault=createDesktopPairingVault({directory,origin,identity,deviceId,safeStorage,discoverable:true});
   if (phase==='save') {
     assert.equal(await vault.load(),null);
     await vault.save({origin,identity,deviceId,token});
@@ -29,6 +38,25 @@ async function check() {
   } else {
     const pairing=await vault.load();
     assert.ok(pairing?.token===token && pairing.deviceId===deviceId && pairing.origin===origin);
+    // A separate process must reopen the ordinary app workspace with no
+    // injected NAS address, share, certificate or prebuilt controller.
+    assert.ok(!Object.keys(process.env).some(key=>key.startsWith('LIGHTNAS_DESKTOP_')));
+    const win=await openDesktopWindow({storageRoot});
+    const end=Date.now()+5000;
+    let displayed;
+    do {
+      displayed=await win.webContents.executeJavaScript(
+        "document.getElementById('status').textContent");
+      if (displayed==='Paired. Choose a folder.') break;
+      await delay(40);
+    } while (Date.now()<end);
+    assert.equal(displayed,'Paired. Choose a folder.');
+    const status=await win.webContents.executeJavaScript('window.lightnasDesktop.status()');
+    assert.equal(status.value?.remembered,true);
+    assert.equal(status.value?.paired,true);
+    assert.equal(status.value?.sync?.status,'stopped');
+    assert.equal(status.value?.folderSelected,false);
+    assert.ok(!JSON.stringify(status).includes(token));
     await vault.forget();
     assert.equal(await vault.load(),null);
   }
