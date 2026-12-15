@@ -1,12 +1,20 @@
 const catalogPath='/api/desktop-sync/approved-shares';
 const approvalPath='/api/desktop-sync/pair/approve';
 const devicesPath='/api/desktop-sync/devices';
+// Only the existing read-only challenge is copied, never a pairing receipt or key.
+export function parseDesktopPairingRequest(value) {
+  if (typeof value!=='string' || value.length>256) return null;
+  const request=/^Device: ([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})\r?\nChallenge: ([a-f0-9]{64})\r?\nMode: Downloads only$/.exec(value.trim());
+  return request?{deviceId:request[1],challenge:request[2]}:null;
+}
 export const desktopPairingMarkup = () => `<section class="panel" data-desktop-pairing hidden>
   <div class="settings-card-head"><div><h2>Desktop sync preview</h2><p class="muted">Approve one device for read-only access to a configured share.</p></div></div>
   <p data-desktop-pairing-note></p>
   <form class="settings-form" hidden>
     <label for="desktop-pair-share">Share</label><select id="desktop-pair-share" name="shareId" required></select>
     <p class="muted">Share ID to enter in LightNAS Desktop: <output data-desktop-identity></output></p>
+    <label>Pairing request from Desktop<textarea data-paste-pairing rows="3" maxlength="256" autocomplete="off" spellcheck="false"></textarea></label>
+    <button type="button" class="secondary" data-fill-pairing>Fill device details</button>
     <label>Device ID<input name="deviceId" required maxlength="128" autocomplete="off" spellcheck="false"></label>
     <label>Pairing challenge<input name="challenge" required minlength="64" maxlength="64" pattern="[a-f0-9]{64}" autocomplete="off" spellcheck="false"></label>
     <label><input name="confirmRead" type="checkbox" required> Allow this device to read files from the selected share.</label>
@@ -47,6 +55,24 @@ export async function bindDesktopPairing(panel,request) {
     form.elements.confirmRead.checked=false;
     result.textContent='';
     displayIdentity();
+  });
+  const pasted=form.querySelector('[data-paste-pairing]');
+  const confirmRead=form.elements.confirmRead;
+  for (const input of [pasted,form.elements.deviceId,form.elements.challenge]) {
+    input.addEventListener('input',()=>{ confirmRead.checked=false;result.textContent=''; });
+  }
+  form.querySelector('[data-fill-pairing]').addEventListener('click',()=>{
+    const data=parseDesktopPairingRequest(pasted.value);
+    confirmRead.checked=false;
+    if (!data) {
+      form.elements.deviceId.value=form.elements.challenge.value='';
+      result.textContent='Paste the full read-only request from LightNAS Desktop, or enter the device details manually.';
+      return;
+    }
+    form.elements.deviceId.value=data.deviceId;
+    form.elements.challenge.value=data.challenge;
+    pasted.value='';
+    result.textContent='Device details filled. Review the share and confirm read-only access.';
   });
   displayIdentity();
   form.hidden=false;
