@@ -10,11 +10,26 @@ export function agentEndpoint(config = process.env.LIGHTNAS_LICENSE_SERVER_URL) 
 }
 export async function sendAgentReport({snapshot, credential, proofHeaders = {}, endpoint = agentEndpoint(), fetchImpl = fetch}) {
   if (!endpoint || !credential) return {sent:false, reason:'not-configured'};
+  // Never forward a paid credential to an arbitrary or non-TLS endpoint.
+  const target = new URL(endpoint);
+  if (target.protocol !== 'https:' || target.username || target.password ||
+      target.search || target.hash || target.pathname !== '/api/v1/agent/report')
+    throw Error('Invalid agent report endpoint');
   const body = JSON.stringify(snapshot);
+  if (typeof body !== 'string' || !snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))
+    throw Error('Agent report must be an object');
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(proofHeaders)) {
+    if (!['x-lightnas-device-nonce','x-lightnas-device-time','x-lightnas-device-signature'].includes(name.toLowerCase()))
+      throw Error('Invalid device proof header');
+    headers.set(name, value);
+  }
+  headers.set('Authorization', 'Bearer '+credential);
+  headers.set('Content-Type', 'application/json');
   if (Buffer.byteLength(body) > 65536) throw Error('Agent report exceeds size limit');
   const response = await fetchImpl(endpoint, {
     method:'POST', redirect:'error', signal:AbortSignal.timeout(15000),
-    headers:{...proofHeaders, Authorization:'Bearer '+credential, 'Content-Type':'application/json'},
+    headers,
     body
   });
   await response.body?.cancel().catch(()=>{});
