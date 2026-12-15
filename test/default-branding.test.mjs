@@ -141,6 +141,9 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     }
   };
   await expectLocked();
+  assert.equal((await saveSettings({deviceName:'renamed-nas'})).status,200);
+  assert.equal((await (await apiFetch(`${base}/api/settings`, {headers})).json()).deviceName,'renamed-nas');
+  assert.equal((await branding()).brandName,'LightNAS');
   await setReceipt('community',{support:true,branding:true});
   await expectLocked();
   assert.equal((await (await apiFetch(`${base}/api/support/status`,{headers})).json()).available,true);
