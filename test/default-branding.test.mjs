@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -51,6 +51,48 @@ async function configuredServer(context, suffix) {
 test('branding is Enterprise-only and returns without data loss after a signed renewal', async context => {
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   process.env.LIGHTNAS_LICENSE_PUBLIC_KEY_PEM=publicKey.export({type:'spki',format:'pem'});
+  let fixtureMode = 'enterprise', verificationRequests = 0;
+  const tls = await import('node:tls');
+  const canTestTLS = typeof tls.setDefaultCACertificates === 'function';
+  if (canTestTLS) {
+    const [https, {execFileSync}] = await Promise.all([import('node:https'), import('node:child_process')]);
+    const dir = await mkdtemp(join(tmpdir(), 'lightnas-branding-license-tls-'));
+    context.after(() => rm(dir, {recursive:true, force:true}));
+    const key = join(dir, 'key.pem'), cert = join(dir, 'cert.pem');
+    execFileSync('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+      '-subj','/CN=LightNAS license fixture','-addext','subjectAltName=IP:127.0.0.1',
+      '-keyout',key,'-out',cert], {stdio:'ignore',timeout:8000});
+    const certificate = await readFile(cert, 'utf8');
+    const originalTrust = tls.getCACertificates('default');
+    tls.setDefaultCACertificates([...originalTrust, certificate]);
+    const oldEndpoint = process.env.LIGHTNAS_LICENSE_SERVER_URL;
+    context.after(() => {
+      tls.setDefaultCACertificates(originalTrust);
+      if (oldEndpoint === undefined) delete process.env.LIGHTNAS_LICENSE_SERVER_URL;
+      else process.env.LIGHTNAS_LICENSE_SERVER_URL = oldEndpoint;
+    });
+    const fixture = https.createServer({key:await readFile(key),cert:certificate}, async (req,res) => {
+      try {
+        if (req.url !== '/verify' || req.method !== 'POST') return res.writeHead(404).end();
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const {instanceId, licenseKey} = JSON.parse(Buffer.concat(chunks));
+        if (!instanceId || licenseKey !== 'branding-fixture-only') return res.writeHead(400).end();
+        verificationRequests++;
+        if (fixtureMode === 'offline') return res.writeHead(503).end();
+        const enterprise = fixtureMode === 'enterprise';
+        const payload = Buffer.from(JSON.stringify({instanceId,edition:enterprise?'enterprise':'community',
+          features:enterprise?{branding:true,support:true}:{support:true},
+          expiresAt:new Date(Date.now()+90_000).toISOString()}));
+        res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({
+          payload:payload.toString('base64url'), signature:sign(null,payload,privateKey).toString('base64url')
+        }));
+      } catch { res.writeHead(500).end(); }
+    });
+    await new Promise((resolve,reject)=>fixture.once('error',reject).listen(0,'127.0.0.1',resolve));
+    context.after(() => new Promise(resolve => fixture.close(resolve)));
+    process.env.LIGHTNAS_LICENSE_SERVER_URL = 'https://127.0.0.1:' + fixture.address().port + '/verify';
+  }
   const { base } = await configuredServer(context, 'branding');
   const branding = async () => (await apiFetch(`${base}/api/branding`)).json();
   let brand = await branding();
@@ -117,6 +159,28 @@ test('branding is Enterprise-only and returns without data loss after a signed r
   assert.equal((await branding()).brandName,'Test custom');
   assert.equal((await branding()).accentColor,'#123456');
   assert.deepEqual(Buffer.from(await (await apiFetch(`${base}/api/branding/favicon`)).arrayBuffer()),custom);
+  await context.test('signed HTTPS downgrade relocks branding while retaining paid Community Support', {skip:!canTestTLS}, async () => {
+    const verify = () => apiFetch(`${base}/api/license/verify`, {method:'POST', headers,
+      body:JSON.stringify({licenseKey:'branding-fixture-only'})});
+    assert.equal((await verify()).status,200);
+    fixtureMode = 'offline';
+    assert.equal((await verify()).status,409);
+    assert.equal((await branding()).brandName,'Test custom');
+    fixtureMode = 'community';
+    const downgraded = await verify();
+    assert.equal(downgraded.status,200);
+    const status = await downgraded.json();
+    assert.equal(status.edition,'community');
+    assert.equal(status.supportAvailable,true);
+    assert.deepEqual(status.features,{support:true});
+    await expectLocked();
+    fixtureMode = 'enterprise';
+    assert.equal((await verify()).status,200);
+    assert.equal((await branding()).brandName,'Test custom');
+    const logo = await apiFetch(`${base}/api/branding/logo`);
+    assert.deepEqual(Buffer.from(await logo.arrayBuffer()),custom);
+    assert.equal(verificationRequests,4);
+  });
   assert.equal((await saveSettings({brandName:'LightNAS',accentColor:'#00b83f'})).status,200);
   assert.equal((await apiFetch(`${base}/api/branding/logo`, {method:'DELETE', headers})).status, 200);
   brand = await branding();
