@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
 
 test('the real NAS API runs an approved Takeout import independently of the request',async t=>{
   const root=await mkdtemp(join(tmpdir(),'lightnas-takeout-job-'));
@@ -36,7 +37,8 @@ test('the real NAS API runs an approved Takeout import independently of the requ
   const bad=await post(path+'/start',{confirm:true,destination:'/unapproved'},owner);
   assert.equal(bad.status,400); assert.doesNotMatch(await bad.text(),/unapproved/);
   assert.equal((await post(path+'/start',{confirm:true},owner,{Origin:'https://elsewhere.invalid'})).status,403);
-  assert.equal((await post(path+'/cancel',{confirm:true},owner)).status,409);
+  assert.equal((await post(path+'/cancel',{confirm:true},owner)).status,400);
+  assert.equal((await post(path+'/cancel',{confirm:true,id:randomUUID()},owner)).status,409);
   const before=await get(owner);
   assert.equal(before.headers.get('cache-control'),'no-store');
   assert.equal((await before.json()).state,'idle');
@@ -54,4 +56,27 @@ test('the real NAS API runs an approved Takeout import independently of the requ
   assert.deepEqual(job.counts,{copied:1,unchanged:0,conflicts:0,skipped:1});
   assert.equal(await readFile(join(destination,'IMG.jpg'),'utf8'),'fixture photo');
   assert.doesNotMatch(JSON.stringify(job),/Google Photos|takeout-job-|IMG.jpg/);
+
+  // A previous page or client must not cancel a later running import.
+  for(let i=0;i<256;i++) await writeFile(join(source,i+'.jpg'),'new photo '+i);
+  const restart=await post(path+'/start',{confirm:true},owner);
+  assert.equal(restart.status,202);
+  const second=await restart.json();
+  assert.notEqual(second.id,started.id);
+  assert.equal((await post(path+'/start',{confirm:true},owner)).status,409);
+  assert.equal((await post(path+'/cancel',{confirm:true,id:started.id},owner)).status,409);
+  assert.equal((await post(path+'/cancel',{confirm:true,id:second.id},reader)).status,403);
+  const cancelled=await post(path+'/cancel',{confirm:true,id:second.id},owner);
+  assert.equal(cancelled.status,202);
+  assert.equal((await cancelled.json()).state,'cancelling');
+  for(let i=0;i<100;i++){
+    job=await (await get(owner)).json();
+    if(job.state==='cancelled') break;
+    await setTimeout(10);
+  }
+  assert.equal(job.id,second.id);
+  assert.equal(job.state,'cancelled');
+  assert.ok(job.counts.copied<256);
+  assert.equal(await readFile(join(destination,'IMG.jpg'),'utf8'),'fixture photo');
+
 });

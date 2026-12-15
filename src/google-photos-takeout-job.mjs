@@ -3,8 +3,9 @@ import { isAbsolute, resolve } from 'node:path';
 import { importGooglePhotosTakeout } from './google-photos-takeout.mjs';
 
 const initialCounts=()=>({copied:0,unchanged:0,conflicts:0,skipped:0});
-const confirmed=input=>input && typeof input==='object' && !Array.isArray(input) &&
-  input.confirm===true && Object.keys(input).length===1;
+const confirmed=(input,keyCount)=>input && typeof input==='object' && !Array.isArray(input) &&
+  input.confirm===true && Object.keys(input).length===keyCount;
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function createTakeoutJob({env=process.env}={}) {
   const roots={
@@ -19,7 +20,7 @@ export function createTakeoutJob({env=process.env}={}) {
   return {
     snapshot,
     start(input) {
-      if(!confirmed(input)) return {status:400,body:{error:'Confirm the import from the export configured on this appliance.'}};
+      if(!confirmed(input,1)) return {status:400,body:{error:'Confirm the import from the export configured on this appliance.'}};
       if(controller) return {status:409,body:{error:'A Google Photos import is already running.'}};
       const abort=new AbortController();
       controller=abort;
@@ -39,9 +40,11 @@ export function createTakeoutJob({env=process.env}={}) {
       return {status:202,body:snapshot()};
     },
     cancel(input) {
-      if(!confirmed(input)) return {status:400,body:{error:'Confirm the import cancellation.'}};
-      if(!controller || !['running','cancelling'].includes(current?.state)) {
-        return {status:409,body:{error:'No Google Photos import is running.'}};
+      if(!confirmed(input,2) || typeof input.id!=='string' || !uuid.test(input.id)) {
+        return {status:400,body:{error:'Confirm cancellation for the selected import job.'}};
+      }
+      if(!controller || current?.id!==input.id || !['running','cancelling'].includes(current.state)) {
+        return {status:409,body:{error:'That import is no longer the running job.'}};
       }
       current.state='cancelling';
       controller.abort();
