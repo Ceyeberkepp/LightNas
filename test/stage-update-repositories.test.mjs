@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -129,6 +129,20 @@ test('actual HTTPS NAS client verifies stable feeds, refuses unknown trust and n
   const {input,publicPath,dir}=await fixture(t);
   const manifests=await stageUpdateRepositories(input);
   const envelope=await Promise.all(manifests.map(file=>readFile(file)));
+  const signedFixtureKey=await readFile(input.key);
+  function incorrectArtifact(change){
+    const {payload}=JSON.parse(envelope[0]);
+    Object.assign(payload.artifact,change);
+    return Buffer.from(JSON.stringify({payload,signature:sign(null,Buffer.from(JSON.stringify(payload)),
+      signedFixtureKey).toString('base64')}));
+  }
+  const originalPath=JSON.parse(envelope[0]).payload.artifact.path;
+  const malformed=new Map([
+    ['other-tier',incorrectArtifact({path:originalPath.replace(/^community\//,'enterprise/')})],
+    ['external-path',incorrectArtifact({path:'https://elsewhere.invalid/'+originalPath})],
+    ['invalid-bytes',incorrectArtifact({bytes:0})],
+    ['invalid-hash',incorrectArtifact({sha256:'not-a-digest'})],
+  ]);
   const key=join(dir,'https.key'),cert=join(dir,'https.crt');
   execFileSync('openssl',['req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1',
     '-subj','/CN=LightNAS repository QA','-addext','subjectAltName=IP:127.0.0.1',
@@ -146,7 +160,7 @@ test('actual HTTPS NAS client verifies stable feeds, refuses unknown trust and n
     const tier=url.searchParams.get('tier');
     if(!['community','enterprise'].includes(tier)){res.writeHead(400);return res.end();}
     res.writeHead(200,{'content-type':'application/json'});
-    res.end(envelope[mode==='swapped'||tier==='enterprise'?1:0]);
+    res.end(malformed.get(mode)??envelope[mode==='swapped'||tier==='enterprise'?1:0]);
   });
   await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>server.close(resolve)));
@@ -174,8 +188,15 @@ test('actual HTTPS NAS client verifies stable feeds, refuses unknown trust and n
   }
   mode='swapped';
   assert.match((await check('community')).message,/does not match device or edition/);
+  for (const invalid of malformed.keys()) {
+    mode=invalid;
+    const result=await check('community');
+    assert.equal(result.checkStatus,'error',invalid);
+    assert.equal(result.updateAvailable,false,invalid);
+    assert.match(result.message,/signed package/i);
+  }
   mode='redirect';
   assert.equal((await check('community')).checkStatus,'error');
-  assert.deepEqual(requests,['community','enterprise','community','community'].map(tier=>
+  assert.deepEqual(requests,['community','enterprise',...Array(6).fill('community')].map(tier=>
     ['/api/v1/updates/manifest',{tier,channel:'stable',arch:'x64',platform:'linux'},null]));
 });
