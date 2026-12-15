@@ -48,7 +48,10 @@ const result=app.whenReady().then(async()=>{
   await read(`${byId('nasCertificate')}.checked=true`);
   await click('configure');
   await click('begin');
-  const [deviceId,challenge]=(await until(()=>read(`${byId('request')}.textContent`))).split('\n').map(row=>row.split(': ')[1]);
+  const pairingRequest=await until(()=>read(`${byId('request')}.textContent`));
+  await click('selectRequest');
+  assert.equal(await read("window.getSelection().toString()"),pairingRequest);
+  const [deviceId,challenge]=pairingRequest.split('\n').map(row=>row.split(': ')[1]);
   const approval=await host.call('/api/desktop-sync/pair/approve',{headers,
     body:{shareId:share.id,deviceId,challenge,allowUploads:false}});
   assert.equal(approval.status,201,approval.text);

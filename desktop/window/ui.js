@@ -22,6 +22,8 @@ function render(state) {
   byId('configure').disabled=configured || blocked || !bridge;
   if (byId('status').textContent!==label) byId('status').textContent=label;
   byId('uploads').disabled=byId('begin').disabled=!configured || state.paired || blocked;
+  byId('selectRequest').hidden=!challenge || state.paired;
+  byId('selectRequest').disabled=!challenge || state.paired || blocked;
   byId('approval').disabled=byId('approve').disabled=!configured || !challenge || state.paired || blocked;
   const protection=Object.hasOwn(state,'remembered');
   const note=state.pairingWarning??(state.remembered?'Pairing saved on this computer.':null);
@@ -67,8 +69,18 @@ byId('uploads').addEventListener('change',()=>{
   challenge=false;
   byId('request').textContent='';
   byId('request').hidden=true;
+  byId('copyRequestHint').hidden=true;
   byId('approval').value='';
   void refresh();
+});
+byId('selectRequest').addEventListener('click',()=>{
+  if (!challenge || byId('request').hidden) return;
+  const range=document.createRange();
+  range.selectNodeContents(byId('request'));
+  const selection=window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  byId('copyRequestHint').hidden=false;
 });
 on('configure',async()=>{
   const value=await result(bridge.configure(byId('nasAddress').value,byId('nasShare').value,byId('nasCertificate').checked));
@@ -88,6 +100,7 @@ on('approve',async()=>{
   byId('approval').value='';
   byId('request').textContent='';
   byId('request').hidden=true;
+  byId('copyRequestHint').hidden=true;
 });
 on('forget',async()=>{
   const value=await result(bridge.forget());
@@ -95,6 +108,7 @@ on('forget',async()=>{
   challenge=false;
   byId('request').textContent='';
   byId('request').hidden=true;
+  byId('copyRequestHint').hidden=true;
   byId('approval').value='';
   byId('uploads').checked=false;
 });

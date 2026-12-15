@@ -24,8 +24,10 @@ NAS's working HTTPS certificate and key settings; this preview does not support
 an HTTP listener or modify its TLS settings.
 
 Sign in as the NAS owner and navigate to **Settings → Desktop sync preview**.
-The displayed share identity goes into LightNAS Desktop. Enter the device ID
-and pairing challenge from Desktop, confirm read-only access, and paste the
+The displayed share identity goes into LightNAS Desktop. Generate a read-only
+pairing request, select it, and copy it. Paste it into NAS Settings and choose
+**Fill device details**, or enter the device ID and challenge manually. Confirm
+read-only access and paste the
 returned approval ID back into Desktop. Choose a fresh local folder and start
 sync. The first acceptance check is downloading one test file and verifying its
 contents. Sending files to the NAS is disabled for this preview.
