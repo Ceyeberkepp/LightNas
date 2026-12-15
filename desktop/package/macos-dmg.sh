@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Private evaluation build. Ad-hoc signing is not distribution signing.
+set -euo pipefail
+umask 077
+
+if [[ $# != 3 || ! -f "$2" || -e "$3" || -L "$3" || "$3" != *.dmg ]]; then
+  echo "Usage: $0 {x64|arm64} PINNED-RUNTIME.zip NEW-OUTPUT.dmg" >&2
+  exit 2
+fi
+case "$1" in
+  x64)   expected=1c1610dd4f2176690ad8b89a4db62f1beef155c05db372bd5c5c4493f5bc3091; machine=x86_64 ;;
+  arm64) expected=6ccded869a1211225ae94258a0988429fe02aedbdafd979e09fb91c9445a01b3; machine=arm64 ;;
+  *) echo 'Unsupported Mac architecture.' >&2; exit 2 ;;
+esac
+[[ "$(uname -s)" == Darwin ]] || { echo 'A Mac is required to build a disk image.' >&2; exit 2; }
+source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+output_dir=$(cd -- "$(dirname -- "$3")" && pwd -P)
+output="$output_dir/$(basename -- "$3")"
+work=$(mktemp -d "$output_dir/.lightnas-mac.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+cp "$2" "$work/runtime.zip"
+printf '%s  %s\n' "$expected" "$work/runtime.zip" | shasum -a 256 -c -
+ditto -x -k "$work/runtime.zip" "$work/runtime"
+mkdir "$work/volume"
+product="$work/volume/LightNAS Desktop.app"
+ditto "$work/runtime/Electron.app" "$product"
+[[ "$(lipo -archs "$product/Contents/MacOS/Electron")" == "$machine" ]]
+[[ -s "$work/runtime/LICENSE" && -s "$work/runtime/LICENSES.chromium.html" ]]
+payload="$product/Contents/Resources/app"
+mkdir "$payload"
+bash "$source_root/desktop/package/stage-app.sh" "$source_root" "$payload"
+cat >"$payload/package.json" <<'JSON'
+{"name":"lightnas-desktop","productName":"LightNAS Desktop","main":"desktop/window/main.mjs","private":true,"version":"0.0.0"}
+JSON
+install -m 0644 "$source_root/LICENSE" "$work/volume/LICENSE.LightNAS"
+install -m 0644 "$work/runtime/LICENSE" "$work/volume/LICENSE.Electron"
+install -m 0644 "$work/runtime/LICENSES.chromium.html" "$work/volume/LICENSES.chromium.html"
+printf '%s\n' 'Private evaluation build. Not Developer ID signed or notarized.' \
+  'Do not change Gatekeeper or use production data to run this build.' >"$work/volume/README.txt"
+ln -s /Applications "$work/volume/Applications"
+
+plist="$product/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier live.lightnas.desktop.preview' "$plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleName LightNAS Desktop' "$plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName LightNAS Desktop' "$plist" ||
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleDisplayName string LightNAS Desktop' "$plist"
+# The pinned runtime's nested code stays unchanged. Sign the enclosing
+# bundle after it changes, retaining only the runtime's needed entitlements.
+codesign --force --sign - --preserve-metadata=entitlements "$product"
+codesign --verify --deep --strict "$product"
+hdiutil create -quiet -srcfolder "$work/volume" -volname 'LightNAS Desktop' -format UDZO "$work/complete.dmg"
+hdiutil verify -quiet "$work/complete.dmg"
+chmod 0600 "$work/complete.dmg"
+python3 - "$work/complete.dmg" "$output" <<'PY'
+import os, sys
+os.link(sys.argv[1], sys.argv[2])
+PY
+printf 'Built private macOS evaluation image: %s\n' "$output"

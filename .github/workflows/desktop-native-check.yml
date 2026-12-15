@@ -160,6 +160,49 @@ jobs:
           ditto -x -k "$zip" "$runtime"
           node test-support/desktop-native-check.mjs "$runtime/Electron.app/Contents/MacOS/Electron"
 
+      - name: Install from the macOS disk image and verify the copied bundle
+        shell: bash
+        env:
+          ELECTRON_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/desktop-electron.zip"
+          runtime="$RUNNER_TEMP/desktop-electron/Electron.app/Contents/MacOS/Electron"
+          dmg="$RUNNER_TEMP/LightNAS Desktop.dmg"
+          volume=$(mktemp -d "$RUNNER_TEMP/lightnas-volume.XXXXXX")
+          apps="$RUNNER_TEMP/Installed Applications"
+          mkdir "$apps"
+          mounted=false
+          pid=''
+          cleanup() {
+            if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+            if [[ "$mounted" == true ]]; then hdiutil detach "$volume" -quiet; fi
+          }
+          trap cleanup EXIT
+          bash desktop/package/macos-dmg.sh "$ELECTRON_ARCH" "$zip" "$dmg"
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume" -quiet
+          mounted=true
+          test "$(readlink "$volume/Applications")" = /Applications
+          installed="$apps/LightNAS Desktop.app"
+          ditto "$volume/LightNAS Desktop.app" "$installed"
+          hdiutil detach "$volume" -quiet
+          mounted=false
+          codesign --verify --deep --strict "$installed"
+          export LIGHTNAS_TEST_PACKAGED_DESKTOP_APP="$installed/Contents/Resources/app"
+          cmp desktop/pairing-vault.mjs "$LIGHTNAS_TEST_PACKAGED_DESKTOP_APP/desktop/pairing-vault.mjs"
+          "$installed/Contents/MacOS/Electron" --disable-gpu >"$RUNNER_TEMP/installed-lightnas.log" 2>&1 &
+          pid=$!
+          sleep 4
+          if ! kill -0 "$pid" || grep -q 'LightNAS Desktop could not open its window' "$RUNNER_TEMP/installed-lightnas.log"; then
+            cat "$RUNNER_TEMP/installed-lightnas.log"
+            exit 1
+          fi
+          kill "$pid"
+          wait "$pid" || true
+          pid=''
+          "$runtime" --disable-gpu "$LIGHTNAS_TEST_PACKAGED_DESKTOP_APP/desktop/window/smoke.mjs"
+          "$runtime" --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run --test-upload-opt-in
+
   linux-x64:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04

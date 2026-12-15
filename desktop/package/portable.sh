@@ -62,17 +62,7 @@ case "$target" in
 esac
 install -m 0644 "$source_root/LICENSE" "$bundle/LICENSE.LightNAS"
 install -m 0644 "$source_root/desktop/package/PREVIEW.txt" "$bundle/README.txt"
-install -m 0644 "$source_root/public/assets/lightnas-logo.png" "$bundle/app/public/assets/"
-for file in app-controller nas-create nas-download nas-inventory pairing-client pairing-proof pairing-vault \
-  sync-create sync-download-create sync-plan sync-pull-pass sync-review-copy sync-scan sync-state sync-worker; do
-  install -m 0644 "$source_root/desktop/$file.mjs" "$bundle/app/desktop/"
-done
-for file in bridge.mjs index.html main.mjs open-window.mjs preload.cjs smoke.mjs style.css ui.js; do
-  install -m 0644 "$source_root/desktop/window/$file" "$bundle/app/desktop/window/"
-done
-for file in desktop-nas-inventory desktop-inventory-route desktop-read-grant; do
-  install -m 0644 "$source_root/src/$file.mjs" "$bundle/app/src/"
-done
+bash "$source_root/desktop/package/stage-app.sh" "$source_root" "$bundle/app"
 
 # Publish only a completed archive, exclusively; leave any existing output untouched.
 archive="$work/bundle"
