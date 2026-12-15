@@ -1,3 +1,4 @@
+import {bindDesktopPairing,desktopPairingMarkup} from './desktop-pairing-ui.js';
 import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
@@ -2561,6 +2562,7 @@ function settingsView() {
       ${canGeneral ? '<button type="button" class="secondary" data-settings-tab="branding" aria-selected="false">Appliance identity & branding</button>' : ''}
     </nav>
     <section class="settings-dashboard" data-settings-tab-content>
+      ${appliance.role === 'administrator' ? `<div class="desktop-pairing-slot">${desktopPairingMarkup()}</div>` : ''}
       ${!canGeneral && !canPassword && !canSoftware && !canMfa ? '<div class="module-note"><b>No settings sections assigned.</b> Ask an administrator to grant the specific Settings & security sections you need.</div>' : ''}
       ${canGeneral ? `<form id="settings-form" class="panel settings-general-card settings-collapsible ${settingsSectionCollapsed('general') ? 'collapsed' : ''}" data-settings-section="general" data-branding-tab-panel hidden>
         <div class="settings-card-head"><div><span class="eyebrow">GENERAL</span><h2>Appliance identity & branding</h2><p class="muted">Use either a text logo or a picture logo, then match the interface color to your brand.</p></div>${settingsCollapseButton('general','Appliance identity & branding')}</div>
@@ -3313,6 +3315,7 @@ function openMigrationWizardWindow() {
   dialog.showModal();
 }
 function bindViewActions() {
+  void bindDesktopPairing($('[data-desktop-pairing]', $('#content')),request);
   const supportForm=$('[data-support-ticket]', $('#content'));
   const compose=$('[data-support-compose]', $('#content'));
   const composer=$('#support-composer', $('#content'));

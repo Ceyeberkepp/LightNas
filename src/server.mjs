@@ -3213,6 +3213,13 @@ export function createServer(options = {}) {
       if (req.headers['x-lightnas-request']!=='1' || req.headers.authorization || !sameOrigin(req)) return null;
       const context=localContext(req);
       return context?.isAdmin ? context.username : null;
+    },(req,origin)=>{
+      if (req.headers['x-lightnas-request']!=='1' || req.headers.authorization ||
+          req.headers.host!==new URL(origin).host ||
+          (req.headers.origin && req.headers.origin!==origin) ||
+          String(req.headers['sec-fetch-site']||'').toLowerCase()==='cross-site') return null;
+      const context=localContext(req);
+      return context?.isAdmin ? context.username : null;
     }).catch(()=>null);
     return desktopPreview;
   };

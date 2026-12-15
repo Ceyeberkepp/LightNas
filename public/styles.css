@@ -2535,3 +2535,5 @@ dialog:not(.embedded-terminal-dialog) {
     backdrop-filter: none;
   }
 }
+
+.desktop-pairing-slot:has(> [data-desktop-pairing][hidden]) { display: none; }
