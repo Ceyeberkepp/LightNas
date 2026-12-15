@@ -2266,6 +2266,7 @@ function updateMobileUploadTask(patch={}){
  if(!node){
   node=document.createElement('aside');
   node.id='mobile-file-upload-task';
+  node.tabIndex=-1;
   node.className='mobile-file-upload-task hidden';
   node.setAttribute('role','status');
   node.setAttribute('aria-live','polite');
@@ -2276,6 +2277,17 @@ function updateMobileUploadTask(patch={}){
  node.querySelector('[data-mobile-upload-title]').textContent=mobileUploadTask.title;
  node.querySelector('[data-mobile-upload-text]').textContent=mobileUploadTask.text;
  node.querySelector('[data-mobile-upload-meter]').value=mobileUploadTask.percent;
+}
+// The system picker owns its dismissal. Once it commits a selection,
+// hand focus back to LightNAS instead of leaving it on the file input.
+function handleMobileUploadSelection(event) {
+  const input = event.currentTarget;
+  const files = [...input.files];
+  input.value = '';
+  if (!files.length) return;
+  input.blur();
+  uploadFilesWithProgress(files, false).catch(showUploadFailure);
+  document.getElementById('mobile-file-upload-task')?.focus({ preventScroll: true });
 }
 function showUploadFailure(error) {
   const message = error?.message || 'Upload failed.';
@@ -4464,13 +4476,7 @@ function bindViewActions() {
     localStorage.setItem('lightnas-mobile-files-period', state.mobileFilesPeriod);
     render('files');
   }));
-  $('#mobile-gallery-upload', content)?.addEventListener('change', async event => {
-    const files = [...event.target.files];
-    event.target.value = '';
-    if (!files.length) return;
-    toast(`Preparing ${files.length} item${files.length === 1 ? '' : 's'} for upload…`);
-    uploadFilesWithProgress(files, false).catch(showUploadFailure);
-  });
+  $('#mobile-gallery-upload', content)?.addEventListener('change', handleMobileUploadSelection);
   $('[data-file-view-select]', content)?.addEventListener('change', event => {
     state.fileView = event.target.value;
     localStorage.setItem('lightnas-file-view', state.fileView);
@@ -4490,12 +4496,7 @@ function bindViewActions() {
     event.target.value = '';
     uploadFilesWithProgress(files, false).catch(showUploadFailure);
   });
-  $('#mobile-native-upload', content)?.addEventListener('change', event => {
-    const files = [...event.target.files];
-    event.target.value = '';
-    if(!files.length)return;
-    uploadFilesWithProgress(files, false).catch(showUploadFailure);
-  });
+  $('#mobile-native-upload', content)?.addEventListener('change', handleMobileUploadSelection);
   $('#mobile-folder-upload', content)?.addEventListener('change', async event => {
     const files = [...event.target.files];
     event.target.value = '';

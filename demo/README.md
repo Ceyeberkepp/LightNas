@@ -1,6 +1,6 @@
 # LightNAS public demo — actual NAS frontend, simulated data
 
-**Public demo:** [https://demoln.cyverax.com/](https://demoln.cyverax.com/)
+**Public demo:** [https://demoln.cyveraxnova.com/](https://demoln.cyveraxnova.com/)
 
 Visitors can open this address to explore the LightNAS NAS interface without installing LightNAS. The demo requires an explicit sign-in using one of the two **public demo accounts** below. The interface uses sample data and disables all host-changing operations.
 

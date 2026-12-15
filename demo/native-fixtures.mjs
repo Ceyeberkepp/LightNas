@@ -62,6 +62,14 @@ const dataFor=(pathname,params,role='administrator')=>{
     case '/api/storage/pools':return {pools:[samplePool],visibleSummary:{verified:true,totalBytes:12*TiB,usedBytes:4.7*TiB,availableBytes:7.3*TiB},summary:{totalBytes:12*TiB,usedBytes:4.7*TiB,availableBytes:7.3*TiB},availableSources:[],detectedDisks:sampleDisks};
     case '/api/storage/agent/creation-options':return {sources:[],availableSources:[],devices:[],pools:[]};
     case '/api/backups/jobs':return {jobs:backupJobs};
+    case '/api/storage/agent/kubernetes':return {
+      installed:true,running:true,architecture:'x64',installedVersion:'Sample K3s',
+      notice:'Simulated cluster inventory. No live cluster is connected and workload changes are disabled.',
+      nodes:[{name:'demo-node',architecture:'amd64',version:'Sample K3s',ready:true}],
+      deployments:[{namespace:'demo',name:'sample-dashboard',ready:2,replicas:2}],
+      pods:[1,2].map(i=>({namespace:'demo',name:'sample-dashboard-'+i,node:'demo-node',phase:'Running',restarts:0})),
+      services:[{namespace:'demo',name:'sample-dashboard',type:'ClusterIP',clusterIP:'192.0.2.40',ports:[{port:8080,protocol:'TCP'}]}]
+    };
     case '/api/lds/cluster':return {phase:'initialized',cluster:'Demo two-replica namespace',required:2,peers:[
       {id:'demo-east',domain:'Sample rack A',reachable:true,latencyMs:4},
       {id:'demo-west',domain:'Sample rack B',reachable:true,latencyMs:7}
