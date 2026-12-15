@@ -59,6 +59,68 @@ jobs:
           & (Join-Path $package 'runtime\electron.exe') --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Install, exercise, and uninstall Windows Desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            # Disposable GitHub runner only. Keep Chocolatey's package checksum checks enabled.
+            choco install nsis --version=3.13.0 --yes --no-progress --source 'https://community.chocolatey.org/api/v2/'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install NSIS on the Windows runner.' }
+          }
+          if (-not (Test-Path -LiteralPath $compiler)) { throw 'NSIS compiler not found after provisioning.' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'desktop-packaged\lightnas-desktop-preview-win-x64'
+          $setup = Join-Path $env:RUNNER_TEMP 'LightNAS-Desktop-Setup.exe'
+          $manifest = Join-Path $env:RUNNER_TEMP 'desktop-uninstall.nsh'
+          python desktop/package/windows-setup-manifest.py $bundle | Set-Content -Encoding ascii -LiteralPath $manifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $compiler /V2 "/DOUTPUT=$setup" "/DBUNDLE=$bundle" "/DUNINSTALL_MANIFEST=$manifest" desktop/package/windows-setup.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Join-Path $env:LOCALAPPDATA 'LightNAS Desktop'
+          if (Test-Path -LiteralPath $installed) { throw 'Unexpected previous install.' }
+          $process = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw 'Desktop installation failed.' }
+          $source = Join-Path $installed 'app'
+          $runtime = Join-Path $installed 'runtime\electron.exe'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'LightNAS Desktop.lnk'
+          if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut missing.' }
+          $env:LIGHTNAS_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          $env:LIGHTNAS_TEST_PACKAGED_DESKTOP_APP = $source
+          foreach ($relative in @('app\desktop\window\main.mjs', 'app\desktop\window\open-window.mjs', 'app\desktop\window\index.html', 'runtime\electron.exe')) {
+            $installedHash = (Get-FileHash -LiteralPath (Join-Path $installed $relative) -Algorithm SHA256).Hash
+            $bundleHash = (Get-FileHash -LiteralPath (Join-Path $bundle $relative) -Algorithm SHA256).Hash
+            if ($installedHash -ne $bundleHash) { throw "Installed payload differs: $relative" }
+          }
+          # Electron is a GUI executable; direct invocation need not wait in PowerShell.
+          $smoke = Join-Path $source 'desktop\window\smoke.mjs'
+          $windowTest = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}"' -f $smoke) -PassThru -Wait
+          if ($windowTest.ExitCode -ne 0) { throw 'Installed window failed to start.' }
+          $sync = Join-Path (Get-Location) 'test-support\desktop-window-sync-smoke.mjs'
+          $syncTest = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}" --portable-fixture --test-first-run' -f $sync) -PassThru -Wait
+          if ($syncTest.ExitCode -ne 0) { throw 'Installed sync test failed.' }
+          $syncWrite = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}" --portable-fixture --test-first-run --test-upload-opt-in' -f $sync) -PassThru -Wait
+          if ($syncWrite.ExitCode -ne 0) { throw 'Installed two-way new-file sync test failed.' }
+          $env:LIGHTNAS_TEST_VAULT_ID = [guid]::NewGuid().ToString()
+          $env:LIGHTNAS_TEST_VAULT_ROOT = Join-Path $env:RUNNER_TEMP ('lightnas-native-vault-' + $env:LIGHTNAS_TEST_VAULT_ID)
+          New-Item -ItemType Directory -Path $env:LIGHTNAS_TEST_VAULT_ROOT | Out-Null
+          $vaultEntry = Join-Path (Get-Location) 'test-support\desktop-native-vault-smoke.mjs'
+          try {
+            foreach ($phase in 'save', 'reopen') {
+              $env:LIGHTNAS_TEST_VAULT_PHASE = $phase
+              $vaultTest = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}"' -f $vaultEntry) -PassThru -Wait
+              if ($vaultTest.ExitCode -ne 0) { throw "Installed saved pairing check ($phase) failed." }
+            }
+          } finally {
+            Remove-Item -LiteralPath $env:LIGHTNAS_TEST_VAULT_ROOT -Recurse -Force
+          }
+          $retained = Join-Path $installed 'app\not-installed.txt'
+          Set-Content -LiteralPath $retained -Value 'keep this'
+          $uninstall = Join-Path $installed 'Uninstall.exe'
+          Start-Process -FilePath $uninstall -ArgumentList '/S' -Wait
+          if ((Test-Path -LiteralPath $runtime) -or (Test-Path -LiteralPath $shortcut)) { throw 'Uninstall left installed files or shortcuts.' }
+          if ((Get-Content -LiteralPath $retained) -ne 'keep this') { throw 'Uninstall touched an unmanaged file.' }
+
 
   macos:
     name: macos-${{ matrix.arch }}

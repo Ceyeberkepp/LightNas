@@ -124,3 +124,29 @@ test('remember requires consent; reopening stays stopped and forgetting only rem
     'local forget is not NAS revocation');
   assert.equal((await app(reopenedVault).restorePairing()).paired, false);
 });
+
+test('first-run connection can be found after closing without exposing pairing keys', async t => {
+  const nas=await setup(t,{portable:process.platform!=='linux'});
+  const directory=join(nas.dir,'remembered-connection');
+  await mkdir(directory,{mode:0o700});
+  const proof=createDesktopPairingProof(), deviceId='interactive-remember';
+  const approval=await pairCall(nas,desktopPairApprovePath,
+    {shareId:'share',deviceId,challenge:proof.challenge,allowUploads:false},
+    {Origin:'https://fixture.nas',Cookie:'session=fixture','X-CSRF-Token':'fixture-session-proof'});
+  assert.equal(approval.status,201);
+  const options={directory:await realpath(directory),origin:nas.client.origin,identity:nas.client.identity,
+    ca:nas.client.ca,deviceId,platform:'win32',safeStorage:mockKeyStore(),discoverable:true};
+  const vault=createDesktopPairingVault(options);
+  const client=await redeemDesktopPairing({origin:options.origin,ca:options.ca,expectedIdentity:options.identity,
+    expectedDeviceId:deviceId,approvalId:approval.body.id,verifier:proof.verifier,allowUploads:false});
+  const {discoverDesktopPairingConnection}=await import('../desktop/pairing-vault.mjs');
+  assert.equal(await discoverDesktopPairingConnection(options),null);
+  await vault.save(client);
+  const found=await discoverDesktopPairingConnection(options);
+  assert.deepEqual(found,{origin:options.origin,expectedIdentity:options.identity,deviceId,ca:String(options.ca)});
+  assert.equal((await fetchDesktopNasInventory(await createDesktopPairingVault({...options,ca:found.ca}).load())).files.has('approved.txt'),true);
+  await assert.rejects(discoverDesktopPairingConnection({...options,safeStorage:mockKeyStore()}),/invalid/i);
+  await assert.rejects(discoverDesktopPairingConnection({...options,platform:'linux'}),{code:'DESKTOP_VAULT_UNAVAILABLE'});
+  await vault.forget();
+  assert.equal(await discoverDesktopPairingConnection(options),null);
+});
