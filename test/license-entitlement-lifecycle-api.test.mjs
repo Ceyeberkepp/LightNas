@@ -71,6 +71,16 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
   assert.equal(status.edition,edition);
   assert.equal(status.enterpriseUseAllowed,enterprise);
   assert.deepEqual(status.features,features);
+  assert.equal(status.premium.support,support);
+  assert.equal(status.premium.features.branding,enterprise&&features.branding===true);
+  assert.equal(status.premium.features.distributed_lds,enterprise&&features.distributed_lds===true);
+  const compliance=await api('/api/admin/compliance?profile=baseline');
+  assert.equal(compliance.status,enterprise&&features.compliance_assessments===true?200:403);
+  if(compliance.status===403)assert.equal((await compliance.json()).code,'FEATURE_LOCKED');
+  const lds=await api('/api/lds/cluster',{});
+  assert.equal(lds.status,enterprise&&features.distributed_lds===true?400:403);
+  if(lds.status===403)assert.equal((await lds.json()).code,'FEATURE_LOCKED');
+
   const supportStatus=await api('/api/support/status');
   assert.equal(supportStatus.status,200);
   assert.equal((await supportStatus.json()).available,support);
@@ -80,8 +90,11 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
   }
  };
 
- await activate(receipt('community',{support:true,branding:true,enterprise_storage:true}));
+ await activate(receipt('community',{support:true,branding:true,distributed_lds:true,compliance_assessments:true}));
  await assertOptions('community',true,false,{support:true});
+ const all={support:true,branding:true,distributed_lds:true,compliance_assessments:true};
+ await activate(receipt('enterprise',all));
+ await assertOptions('enterprise',true,true,all);
  await activate(receipt('enterprise',{support:true,branding:true}));
  await assertOptions('enterprise',true,true,{support:true,branding:true});
 

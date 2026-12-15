@@ -1077,6 +1077,14 @@ async function loadLdsCluster(target, mountTarget) {
       return;
     }
     target.innerHTML = renderLdsClusterOverview(cluster);
+    if (cluster.locked) {
+      target.querySelector('#lds-initialize')?.remove();
+      const notice = document.createElement('p');
+      notice.className = 'module-note';
+      notice.textContent = 'LDS setup is locked. Activate an Enterprise license with Distributed Storage.';
+      target.append(notice);
+      return;
+    }
     const form = target.querySelector('#lds-initialize');
     if (form) form.onsubmit = async event => {
       event.preventDefault();
@@ -2577,6 +2585,16 @@ function licenseSummary(license) {
   };
 }
 
+function premiumLicenseMarkup(license) {
+  const premium = license?.premium;
+  if (!premium || !premium.features) return 'License entitlements are not available.';
+  const entries = [['Support', premium.support], ...Object.entries(premium.features).map(([key,value]) => [
+    key.replaceAll('_',' ').replace(/^./, first => first.toUpperCase()), value
+  ])];
+  return '<ul>' + entries.map(([label,available]) => '<li>' + escapeHtml(label) +
+    ' <strong>' + (available === true ? 'Included' : 'Not included') + '</strong></li>').join('') + '</ul>';
+}
+
 function refreshVisibleLicenseSummary() {
   if (!softwareSettingsVisible()) return;
   const summary = licenseSummary(state.license);
@@ -2584,6 +2602,8 @@ function refreshVisibleLicenseSummary() {
     const field = $(`[data-license-status="${key}"]`);
     if (field) field.textContent = value;
   }
+  const entitlements = $('[data-license-entitlements]');
+  if (entitlements) entitlements.innerHTML = premiumLicenseMarkup(state.license);
 }
 
 function softwareSummary(software) {
@@ -2836,6 +2856,7 @@ function settingsView() {
           <div><span>License verification</span><b data-license-status="verification">${escapeHtml(displayedLicense.verification)}</b></div>
           <div><span>Instance ID</span><b class="mono" data-license-status="instance">${escapeHtml(displayedLicense.instance)}</b></div>
         </div>
+        <details><summary>License entitlements</summary><div data-license-entitlements>${premiumLicenseMarkup(state.license)}</div></details>
         <div class="head-actions software-actions">
           <button class="secondary" type="button" data-software-check>Check for updates</button>
           ${canSoftwareManage ? `<button class="primary" type="button" data-software-update ${state.software?.updateAvailable && state.software?.updateEnabled ? '' : 'disabled'}>Install update</button>` : ''}

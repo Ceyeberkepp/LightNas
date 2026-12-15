@@ -71,6 +71,7 @@ import {
 } from './storage-pools.mjs';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
+import { premiumEntitlements } from './premium-entitlements.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
 import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
@@ -114,6 +115,14 @@ const signedUpdateCache = createUpdateCheckCache({
   check: checkSignedUpdates,
   configured: () => Boolean(process.env.LIGHTNAS_UPDATE_MANIFEST_URL?.trim() && process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE?.trim()),
 });
+async function appliancePremiumEntitlements() {
+  return premiumEntitlements(await licenseStatus({ instanceId: store.state.config?.instanceId, version: SOFTWARE_VERSION }));
+}
+async function requirePremium(res, feature) {
+  if ((await appliancePremiumEntitlements()).features[feature] === true) return true;
+  send(res, 403, { error: 'This feature requires a verified Enterprise license with the corresponding entitlement.', code: 'FEATURE_LOCKED', feature });
+  return false;
+}
 async function updateCheckContext(version = SOFTWARE_VERSION) {
   const entitlement = await licenseStatus({ instanceId: store.state.config.instanceId, version });
   return { currentVersion: version, edition: entitlement.edition, channel: 'stable' };
@@ -1254,6 +1263,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
 
   if (req.method === 'GET' && url.pathname === '/api/admin/compliance') {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    if (!(await requirePremium(res, 'compliance_assessments'))) return;
     const report = complianceReadiness(url.searchParams.get('profile') || '', {
       ownerMfa: enabledMfaMethods(account).length > 0,
       directTls: req.socket.encrypted === true,
@@ -2500,12 +2510,14 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
 
   if (req.method === 'GET' && url.pathname === '/api/features') {
     if (!requireAnyPermission(res, permissions, ['overview.view', 'system.view', 'admin.view'])) return;
-    return send(res, 200, await featureGateState());
+    res.setHeader('Cache-Control','no-store');
+    return send(res, 200, { ...(await featureGateState()), premium: await appliancePremiumEntitlements() });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/license') {
     if (!isAdmin && !permissions.includes('system.view') && !hasPermission(permissions, 'settings.software.view') && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software settings permission is required.' });
-    return send(res, 200, await licenseStatus({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION }));
+    const status = await licenseStatus({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION });
+    return send(res, 200, { ...status, premium: premiumEntitlements(status) });
   }
   if (req.method === 'POST' && url.pathname === '/api/license/verify') {
     if (!isAdmin && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software management permission is required.' });
@@ -2514,7 +2526,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     store.addActivity('license', `LightNAS ${result.edition} license was verified.`, 'success');
     await store.save();
     void refreshSignedUpdates().catch(() => {});
-    return send(res, 200, result);
+    return send(res, 200, { ...result, premium: premiumEntitlements(result) });
   }
 
   if (url.pathname.startsWith('/api/support/')) {
@@ -2691,7 +2703,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
   }
   if (url.pathname === '/api/lds/cluster' && ['GET', 'POST'].includes(req.method)) {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
-    if (req.method === 'GET') return send(res,200,await ldsManagement.status());
+    if (req.method === 'GET') return send(res,200,{ ...await ldsManagement.status(), locked: !(await appliancePremiumEntitlements()).features.distributed_lds });
+    if (!(await requirePremium(res, 'distributed_lds'))) return;
     const input = await bodyJson(req);
     if (input.confirm !== true || typeof input.binding !== 'string' || !/^[0-9a-f]{64}$/.test(input.binding))
       return send(res,400,{error:'Run the LDS setup checks and confirm initialization.'});
@@ -2702,14 +2715,16 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
     if (req.method === 'GET') {
       const [mount, cluster] = await Promise.all([localLdsLiveMount(), ldsManagement.status()]);
-      const canMount = mount.available && mount.state === 'unmounted' &&
+      const ldsEntitled = (await appliancePremiumEntitlements()).features.distributed_lds;
+      const canMount = ldsEntitled && mount.available && mount.state === 'unmounted' &&
         cluster.phase === 'initialized' && cluster.reachable >= cluster.required;
-      return send(res,200,{...mount,canMount,binding:canMount ? cluster.binding : undefined});
+      return send(res,200,{...mount,canMount,locked:!ldsEntitled,binding:canMount ? cluster.binding : undefined});
     }
     const input = await bodyJson(req);
     if (!['mount','unmount'].includes(input.operation) || input.confirm !== true)
       return send(res,400,{error:'Confirm the LDS mount operation.'});
     if (input.operation === 'mount') {
+      if (!(await requirePremium(res, 'distributed_lds'))) return;
       const cluster = await ldsManagement.status();
       if (cluster.phase !== 'initialized' || cluster.reachable < cluster.required || input.binding !== cluster.binding)
         return send(res,409,{error:'Refresh LDS: the initialized cluster and write quorum must be available.'});
