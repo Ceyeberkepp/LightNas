@@ -198,10 +198,38 @@ jobs:
               --cacert "$root/trusted.pem" -H 'X-LightNAS-Request: 1' "$@" "https://127.0.0.1:3080$url"
           }
 
+          # The standard install starts runtime provisioning asynchronously. Its
+          # environment update can restart LightNAS, so don't mutate QA data
+          # until that one-shot job has completed and the listener is ready.
+          await_initial_bootstrap() {
+            local state
+            for ((attempt=0; attempt<140; attempt++)); do
+              state=$(sudo systemctl show -p ActiveState --value lightnas-runtime-bootstrap.service)
+              case "$state" in
+                active|activating|deactivating|reloading) sleep 3 ;;
+                inactive) return 0 ;;
+                *) echo "Unexpected runtime bootstrap state: $state" >&2; return 1 ;;
+              esac
+            done
+            echo 'Timed out waiting for initial runtime bootstrap.' >&2
+            return 1
+          }
+          await_listener() {
+            for ((attempt=0; attempt<25; attempt++)); do
+              if api /api/status >/dev/null 2>&1; then return 0; fi
+              sleep 2
+            done
+            echo 'Timed out waiting for trusted HTTPS after runtime bootstrap.' >&2
+            return 1
+          }
+
           stock_install previous/install.sh
           test "$(source_git rev-parse HEAD)" = "$previous"
           sudo cat /etc/lightnas/tls/nas.crt > "$root/trusted.pem"
+          await_initial_bootstrap
+          await_listener
           health true
+          echo 'Fixture setup on the stable previous service.'
           password="LightNAS-QA-$(openssl rand -hex 20)!"
           json=(-H 'Content-Type: application/json')
           login() {
@@ -217,6 +245,7 @@ jobs:
             jq -nc --arg password "$password" \
               '{username:"reader",password:$password,permissions:["files.view.own","files.own"]}'
           )" >/dev/null
+          echo 'Fixture accounts added; checking upload and access controls.'
           login reader
           printf 'LightNAS appliance upgrade test file\nsecond line\n' > "$root/expected"
           api '/api/files?path=Documents%2Fupgrade.txt' --cookie "$root/reader.cookies" \
@@ -270,4 +299,4 @@ jobs:
       - name: Capture service diagnostics on failure
         if: failure()
         run: |
-          sudo journalctl --no-pager -n 120 -u lightnas.service -u lightnas-host-agent.service -u lightnas-storage-agent.service
+          sudo journalctl --no-pager -n 160 -u lightnas.service -u lightnas-host-agent.service -u lightnas-storage-agent.service -u lightnas-runtime-bootstrap.service
