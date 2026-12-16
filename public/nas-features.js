@@ -192,6 +192,11 @@ async function enhance(){
  const content=q('#content');if(!content||window.LightNASOverview?.appliance?.role!=='administrator'||window.LIGHTNAS_PRODUCT_MODE==='hypervisor')return;
  const pools=location.hash==='#pools',backups=location.hash==='#backups',settings=!!q('.totp-admin',content);if(!pools&&!backups&&!settings)return;
  const host=pools?(q('.dataset-workspace',content)||q('.pool-summary-grid',content)):backups?q('.backup-console',content):q('.totp-admin',content);
+ if(backups && host && externalBackupVisible() && !q('[data-external-backup-card]',content)){
+  host.insertAdjacentHTML('beforebegin',`<section class="panel" data-external-backup-card><div class="panel-head">
+   <div><h2>External backups</h2><p class="muted">Check the contents of a sealed backup. This does not restore an application.</p></div>
+   ${button('Verify external backup','external-backup-verify')}</div></section>`);
+ }
  if(!host||host.dataset.nfLoaded)return;host.dataset.nfLoaded='loading';
  try{const data=await load();if(!content.isConnected||!content.contains(host))return;
   if(pools){let section=q('.dataset-workspace',content);if(!section){section=document.createElement('section');section.className='storage-workspace dataset-workspace';content.append(section);}section.innerHTML=data.zfs.available?datasetMarkup(data.zfs):`<div class="section-heading"><div><span class="eyebrow">DATASETS</span><h2>ZFS datasets</h2></div></div><p class="muted">${e(data.zfs.reason||'A functioning ZFS runtime and accessible datasets are required for dataset controls.')}</p>`;section.dataset.nfLoaded='1';}
@@ -313,10 +318,40 @@ async function checkNativeS3(){
  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
  openDialog(dialog);
 }
+const externalBackupVisible=()=>window.LightNASOverview?.appliance?.role==='administrator' &&
+ window.LightNASOverview.appliance.externalBackupRecovery===true;
+async function verifyExternalBackup(){
+ if(location.hash!=='#backups'||!externalBackupVisible())return;
+ const selection=await fieldsForm('Verify external backup',[{
+   name:'bundleId',label:'Sealed backup bundle ID',required:true,maxLength:36,
+   pattern:'[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}',
+ }],{},{
+   description:'Check a backup already sealed by this appliance. No file is downloaded or restored.',
+   submitLabel:'Verify backup',
+ });
+ if(!selection || location.hash!=='#backups'||!externalBackupVisible())return;
+ const response=await fetch('/api/backups/external/verify',{method:'POST',
+   headers:{'Content-Type':'application/json','X-LightNAS-Request':'1'},
+   body:JSON.stringify({bundleId:String(selection.bundleId||'').trim().toLowerCase()}),
+ });
+ const result=await response.json().catch(()=>({}));
+ if(!response.ok)throw Error(result.error||'Could not verify the sealed external backup.');
+ if(result.state!=='sealed-copy-reverified' || result.restoreTested!==false ||
+    !Number.isSafeInteger(result.artifactCount)||!Number.isSafeInteger(result.totalBytes)){
+   throw Error('No verified backup result was returned.');
+ }
+ if(location.hash==='#backups'&&externalBackupVisible()){
+   await nativeS3ReviewDialog('External backup verified',[
+     ['Bundle',result.bundleId],['Artifacts checked',String(result.artifactCount)],
+     ['Bytes checked',String(result.totalBytes)],['Application restore','Not tested'],
+   ]);
+ }
+}
 async function action(kind,name){
  if(kind==='check-native-s3')return checkNativeS3();
  if(kind==='run-native-s3')return runNativeS3Backup();
  if(kind==='native-s3-recovery')return openNativeS3Recovery();
+ if(kind==='external-backup-verify')return verifyExternalBackup();
  if(kind==='pool-create')return createPool();
  if(kind==='share-add')return addShare();
  const data=await load();const parents=data.zfs.datasets.filter(d=>d.type==='filesystem').map(d=>[d.name,d.name]);let input;

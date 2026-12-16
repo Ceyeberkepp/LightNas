@@ -129,3 +129,12 @@ directory only if it has its final `export.json`. It records the verified
 artifact subdirectory and the producer's proof for separate verification.
 An interrupted, unindexed directory is not a completed export. The application
 restore remains a distinct operation and is not run by this command.
+
+## Verify a sealed backup in Backups
+
+On a Linux NAS, give the LightNAS service its own approved private operator
+configuration via `LIGHTNAS_EXTERNAL_BACKUP_RECOVERY_CONFIG`. Only a signed-in
+appliance administrator can use **Backups → External backups → Verify external
+backup**. Enter the sealed bundle ID. LightNAS returns status and verified
+byte/file counts, not raw stored paths, credentials, file contents or a restore.
+The host setting is off by default and does not enable uploads or exports in the UI.
