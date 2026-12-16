@@ -1068,17 +1068,18 @@ async function loadLdsCluster(target, mountTarget) {
       'invalid-config': 'The LDS namespace configuration or certificate files could not be loaded. Check the directory, file ownership and permissions.',
       'binding-error': 'The LDS configuration no longer matches the saved namespace. No changes were made. Restore the matching configuration or plan a migration.'
     };
+    const lockNote=cluster.enterpriseLocked ? 'LDS setup and new mounts require a verified Enterprise license. ' : '';
     if (messages[cluster.phase]) {
-      target.textContent = messages[cluster.phase];
+      target.textContent = lockNote + messages[cluster.phase];
       return;
     }
     const ready = cluster.phase === 'initialized';
     const peers = Array.isArray(cluster.peers) ? cluster.peers : [];
-    target.innerHTML = `<p><strong>${escapeHtml(cluster.cluster)}</strong> · ${ready ? 'Namespace initialized' : 'Namespace not initialized'}</p>
+    target.innerHTML = `${lockNote ? '<p class="module-note">'+escapeHtml(lockNote)+'</p>' : ''}<p><strong>${escapeHtml(cluster.cluster)}</strong> · ${ready ? 'Namespace initialized' : 'Namespace not initialized'}</p>
       <p>${Number(cluster.reachable)} of ${peers.length} replicas reachable. Writes require at least ${Number(cluster.required)} replicas. This check verifies connectivity and certificate identity, not data integrity.</p>
       <div class="storage-list">${peers.map(peer => `<article class="storage-row"><div><h3>${escapeHtml(peer.id)}</h3><p>Failure domain: ${escapeHtml(peer.domain)}</p></div><span>${peer.reachable ? 'Authenticated · ' + Number(peer.latencyMs) + ' ms' : 'Unreachable or authentication failed'}</span></article>`).join('')}</div>
       ${ready ? '<p class="muted">The namespace has a single metadata owner. Automatic metadata failover is not available.</p>' :
-        cluster.canInitialize ? '<form id="lds-initialize"><p>Creates a new LDS metadata namespace in the configured directory. No disks are formatted or enrolled.</p><label><input name="confirmed" type="checkbox" required> Initialize this LDS namespace</label> <button class="primary" type="submit">Initialize namespace</button></form>' :
+        cluster.enterpriseLocked ? '' : cluster.canInitialize ? '<form id="lds-initialize"><p>Creates a new LDS metadata namespace in the configured directory. No disks are formatted or enrolled.</p><label><input name="confirmed" type="checkbox" required> Initialize this LDS namespace</label> <button class="primary" type="submit">Initialize namespace</button></form>' :
         '<p>Bring all configured replicas online, then refresh to continue setup.</p>'}`;
     const form = target.querySelector('#lds-initialize');
     if (form) form.onsubmit = async event => {
@@ -1119,6 +1120,7 @@ async function loadLdsLiveMount(target) {
     const details = mounted ? 'Mounted at ' + mount.mountPoint
       : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
       : !mount.available ? (mount.reason || 'The native client, mount service, or Linux FUSE device is unavailable.')
+      : mount.enterpriseLocked ? 'New LDS mounts require a verified Enterprise license.'
       : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
       : 'Ready to mount the initialized namespace for testing.';
     target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
@@ -2604,7 +2606,7 @@ function settingsView() {
     <section class="settings-dashboard" data-settings-tab-content>
       ${!canGeneral && !canPassword && !canSoftware && !canMfa ? '<div class="module-note"><b>No settings sections assigned.</b> Ask an administrator to grant the specific Settings & security sections you need.</div>' : ''}
       ${canGeneral ? `<form id="settings-form" class="panel settings-general-card settings-collapsible ${settingsSectionCollapsed('general') ? 'collapsed' : ''}" data-settings-section="general" data-branding-tab-panel hidden>
-        <div class="settings-card-head"><div><span class="eyebrow">GENERAL</span><h2>Appliance identity & branding</h2><p class="muted">Use either a text logo or a picture logo, then match the interface color to your brand.</p></div>${settingsCollapseButton('general','Appliance identity & branding')}</div>
+        <div class="settings-card-head"><div><span class="eyebrow">GENERAL</span><h2>Appliance identity & branding</h2><p class="muted">${appliance.brandingUnlocked ? 'Use either a text logo or a picture logo, then match the interface color to your brand.' : 'Manage your appliance name and display time zone.'}</p></div>${settingsCollapseButton('general','Appliance identity & branding')}</div>
         <div class="settings-section-body" ${settingsSectionCollapsed('general') ? 'hidden' : ''}>
         <div class="settings-general-grid branding-settings-grid">
           <label>Device name<input name="deviceName" value="${escapeHtml(appliance.deviceName)}" required minlength="2" maxlength="32" autocomplete="off"><small>System name shown in administration views.</small></label>
@@ -2623,9 +2625,14 @@ function settingsView() {
           <label>Performance tabs color<div class="accent-color-control"><input name="performanceTabsColor" type="color" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}"><input name="performanceTabsHex" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Background behind CPU, Load, Memory, Storage, and Network tabs.</small></label>
           <label>Active performance tab<div class="accent-color-control"><input name="performanceTabsActiveColor" type="color" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}"><input name="performanceTabsActiveHex" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Selected performance tab background.</small></label>
           <label>Performance tab text<div class="accent-color-control"><input name="performanceTabsTextColor" type="color" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}"><input name="performanceTabsTextHex" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Text on unselected performance tabs.</small></label>
-          ` : '<p class="muted">Custom logos, favicons and brand colors require an active Enterprise license with branding.</p>'}
+          ` : ''}
           <label>Display time zone<select name="timezone">${zones.map(([value, label]) => `<option value="${value}" ${appliance.timezone === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
         </div>
+        ${!appliance.brandingUnlocked ? `<section class="branding-lock-card" aria-labelledby="branding-lock-title">
+          <svg class="branding-lock-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+          <div><h3 id="branding-lock-title">Custom branding</h3><p class="muted">Logos, favicon, and brand colors</p></div>
+          <span class="branding-lock-badge">Locked</span>
+        </section>` : ''}
         ${appliance.brandingUnlocked ? `<div class="general-branding-row branding-card">
           <div class="branding-preview compact-branding-preview" data-branding-preview>
             <div class="brand-logo-preview ${appliance.logo ? 'has-logo' : ''}" style="${appliance.logo ? `background-image:url('/api/branding/logo?v=${Date.now()}')` : ''}">${appliance.logo ? '' : '<span class="brand-mark small"><span></span><span></span><span></span></span>'}</div>
