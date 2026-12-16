@@ -185,7 +185,7 @@ jobs:
           mounted=false
           cleanup() {
             if [[ "$mounted" == true ]]; then
-              bounded 25 hdiutil detach "$volume" || true
+              bounded 15 python3 test-support/desktop-dmg-detach.py "$dmg" "$volume" || true
             fi
           }
           trap cleanup EXIT
@@ -199,7 +199,7 @@ jobs:
           echo 'Copying the app out of the mounted image'
           bounded 60 ditto "$volume/LightNAS Desktop.app" "$installed"
           echo 'Detaching the disk image'
-          bounded 45 hdiutil detach "$volume"
+          bounded 75 python3 test-support/desktop-dmg-detach.py "$dmg" "$volume"
           mounted=false
           echo 'Verifying the signature of the installed copy'
           bounded 60 codesign --verify --deep --strict "$installed"
