@@ -226,7 +226,10 @@ def select_data_mirror(display):
     # Sizes disambiguate the real disk list rows from the underlying
     # boot-drive selector. A failure here never reaches the erase dialog.
     click_phrase(display, 'first blank RAID disk', '8.0 GiB')
-    click_phrase(display, 'second blank RAID disk', '12.0 GiB')
+    # After the first row is highlighted, sparse OCR at 2x can read
+    # the unselected second row as 'T50 Gib'. The captured frame is
+    # readable at 3x without relaxing the required size match.
+    click_phrase(display, 'second blank RAID disk', '12.0 GiB', scale=3)
     display.wait('RAID1 recommendation', 'Recommended RAID 1 Mirror', scale=2)
     click_phrase(display, 'save RAID proposal', 'Save plan')
     display.wait('saved RAID1 proposal with two disks', 'RAID 1 Mirror 2 data drive(s)', scale=2)
