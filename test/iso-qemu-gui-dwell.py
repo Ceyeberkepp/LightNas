@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boot a checksum-pinned ISO through its default GUI, not a serial shell.
 
-QEMU has exactly one newly created QCOW2 target and a read-only ISO.
+QEMU has a read-only ISO and newly created QCOW2 targets only.
 Only visually recognized pages can advance. No writes are retried on failure.
 """
 import csv
@@ -50,6 +50,28 @@ def locate(lines, phrase):
                 if not target.startswith(text):
                     break
     return None
+
+
+def boot_row_in_raid_preview(lines):
+    # The native installer displays decimal GB. Only the 40 GiB QCOW2
+    # boot fixture is 42.9 GB; the data disks are 8 and 12 GiB. Linux
+    # enumeration order can be different with multiple PCI block devices.
+    words_on_screen = [entry for line in lines for entry in line]
+    hits = []
+    for word, x, y, x2, y2 in words_on_screen:
+        match = re.fullmatch(r'devi?(vd[a-z]+)', ''.join(words(word)))
+        if not match:
+            continue
+        # Tesseract's sparse-text mode often puts columns of the same
+        # drive row into separate OCR blocks. Require geometrically
+        # aligned size, unit and Disk columns in the same row.
+        neighbors = sorted(
+            (entry for entry in words_on_screen if entry[1] >= x2 and min(y2, entry[4]) > max(y, entry[2])),
+            key=lambda entry: entry[1],
+        )
+        if [words(entry[0]) for entry in neighbors[:3]] == [['42', '9'], ['gb'], ['disk']]:
+            hits.append((match.group(1), (x, y, x2, y2)))
+    return hits[0] if len(hits) == 1 else None
 
 
 class Display:
@@ -144,6 +166,18 @@ class Display:
             time.sleep(1.5)
         raise RuntimeError(f'Did not see {label}; inspect last-screen, OCR diagnostics and QEMU logs')
 
+    def wait_raid_boot_row(self, limit=40):
+        until = time.monotonic() + limit
+        while time.monotonic() < until:
+            lines = self.observe(min(12, max(0.1, until - time.monotonic())), scale=2)
+            if found := boot_row_in_raid_preview(lines):
+                device, (x, y, x2, y2) = found
+                print(f'Seen: 40 GiB disposable boot image at /dev/{device}', flush=True)
+                self.click((x + x2) // 2, (y + y2) // 2)
+                return device
+            time.sleep(1.5)
+        raise RuntimeError('Could not identify one disposable 40 GiB boot row; no disk selected')
+
     def wait_for_erase_confirmation(self, limit=40):
         # Tk's windowless dialog draws tiny buttons over the summary. Only
         # approve a frame that contains both the exact target warning and Yes.
@@ -181,7 +215,27 @@ class Display:
         self.sock.close()
 
 
-def gui_install(qemu, iso, work, evidence):
+def click_phrase(display, label, phrase, scale=2):
+    x, y, x2, y2 = display.wait(label, phrase, scale=scale)
+    display.click((x + x2) // 2, (y + y2) // 2)
+
+
+def select_data_mirror(display):
+    click_phrase(display, 'RAID planning button', 'Plan data RAID')
+    display.wait('RAID picker', 'Choose blank data drives')
+    # Sizes disambiguate the real disk list rows from the underlying
+    # boot-drive selector. A failure here never reaches the erase dialog.
+    click_phrase(display, 'first blank RAID disk', '8.0 GiB')
+    # After the first row is highlighted, sparse OCR at 2x can read
+    # the unselected second row as 'T50 Gib'. The captured frame is
+    # readable at 3x without relaxing the required size match.
+    click_phrase(display, 'second blank RAID disk', '12.0 GiB', scale=3)
+    display.wait('RAID1 recommendation', 'Recommended RAID 1 Mirror', scale=2)
+    click_phrase(display, 'save RAID proposal', 'Save plan')
+    display.wait('saved RAID1 proposal with two disks', 'RAID 1 Mirror 2 data drive(s)', scale=2)
+
+
+def gui_install(qemu, iso, work, evidence, raid_preview=False):
     with (evidence / 'live-qemu.log').open('wb') as log:
         args = qemu + ['-cdrom', str(iso), '-boot', 'once=d',
                        '-qmp', f'unix:{work / "screen.sock"},server=on,wait=off',
@@ -195,15 +249,20 @@ def gui_install(qemu, iso, work, evidence):
                          'Set up your LightNAS appliance in a few guided steps', limit=420)
             display.next()
             display.wait('disk page', 'Available installation drives')
-            display.dwell('disk page before confirmation', 'Available installation drives')
-            x, y, x2, y2 = display.wait('disposable /dev/vda', '/dev/vda', scale=2)
-            display.click((x + x2) // 2, (y + y2) // 2)
+            if raid_preview:
+                boot_device = display.wait_raid_boot_row()
+                select_data_mirror(display)
+            else:
+                boot_device = 'vda'
+                display.dwell('disk page before confirmation', 'Available installation drives')
+                click_phrase(display, 'disposable /dev/vda', '/dev/vda')
             display.next()
             display.wait('regional page', 'Regional Settings')
             display.next()
             display.wait('credential page', 'Administrator Account')
             display.field('Password 6 minimum', 'lightnasqaguest')
-            display.dwell('credential page before confirmation', 'Administrator Account')
+            if not raid_preview:
+                display.dwell('credential page before confirmation', 'Administrator Account')
             # Keyboard Tab from Password advances to Confirm password.
             display.key('tab')
             for character in 'lightnasqaguest':
@@ -212,7 +271,11 @@ def gui_install(qemu, iso, work, evidence):
             display.wait('network page', 'Network Configuration')
             display.next()
             display.wait('summary', 'Installation Summary')
-            display.wait('summary still targets /dev/vda', '/dev/vda', scale=2)
+            display.wait(f'summary still targets /dev/{boot_device}', f'/dev/{boot_device}',
+                         f'/devi/{boot_device}', scale=2)
+            if raid_preview:
+                display.wait('RAID1 plan in summary', 'RAID 1 Mirror 2 data drive(s)', scale=2)
+                return  # This qualification never advances to disk confirmation.
             display.next()
             x, y, x2, y2 = display.wait_for_erase_confirmation()
             display.click((x + x2) // 2, (y + y2) // 2)
@@ -264,17 +327,22 @@ def disk_only(qemu, evidence):
                 vm.wait()
 
 
+def digest_of(path):
+    with path.open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
 def main():
-    if len(sys.argv) != 4:
-        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY')
+    raid_preview = len(sys.argv) == 5 and sys.argv[4] == '--raid-preview'
+    if len(sys.argv) != 4 and not raid_preview:
+        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY [--raid-preview]')
     iso = Path(sys.argv[1]).resolve(strict=True)
     digest = sys.argv[2].lower()
     evidence = Path(sys.argv[3]).resolve()
     if iso.suffix != '.iso' or not re.fullmatch('[0-9a-f]{64}', digest):
         raise ValueError('Expected a candidate ISO file and exact SHA-256')
-    with iso.open('rb') as handle:
-        if hashlib.file_digest(handle, 'sha256').hexdigest() != digest:
-            raise ValueError('ISO checksum differs from the pinned candidate')
+    if digest_of(iso) != digest:
+        raise ValueError('ISO checksum differs from the pinned candidate')
     print(f'Testing ISO SHA-256: {digest}', flush=True)
     evidence.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='lightnas-gui-') as folder:
@@ -285,8 +353,22 @@ def main():
                 '-display', 'none', '-monitor', 'none', '-no-reboot',
                 '-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0',
                 '-drive', f'file={disk},if=virtio,format=qcow2']
-        gui_install(qemu, iso, work, evidence)
-        disk_only(qemu, evidence)
+        if raid_preview:
+            images = [disk]
+            for slot, size in enumerate(('8G', '12G'), start=1):
+                extra = work / f'BLANK-RAID-{slot}.qcow2'
+                subprocess.run(['qemu-img', 'create', '-f', 'qcow2', str(extra), size], check=True)
+                images.append(extra)
+                qemu += ['-drive', f'file={extra},if=none,format=qcow2,id=data{slot}',
+                         '-device', f'virtio-blk-pci,drive=data{slot},serial=LIGHTNASRAID{slot}']
+            original = [digest_of(path) for path in images]
+            gui_install(qemu, iso, work, evidence, raid_preview=True)
+            if original != [digest_of(path) for path in images]:
+                raise RuntimeError('One or more disposable disks changed during RAID preview')
+            print('PASS: real multi-drive RAID preview left all three disks byte-for-byte unchanged', flush=True)
+        else:
+            gui_install(qemu, iso, work, evidence)
+            disk_only(qemu, evidence)
 
 
 if __name__ == '__main__':
