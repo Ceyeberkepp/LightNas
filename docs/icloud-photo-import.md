@@ -15,3 +15,7 @@ a disk-space gate, interruption/restart handling, explicit reauthentication,
 per-asset completion evidence, and progress/error counts that don't expose
 Apple account details. Run a small trial and verify its output before permitting
 a full import. Do not label provider exit status as a complete library backup.
+
+The adapter rechecks the configured provider and folders before each run. If
+that setup changes, review it and authorize a new trial before importing. This
+check is not a substitute for the worker’s filesystem confinement.

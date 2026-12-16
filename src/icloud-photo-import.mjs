@@ -7,10 +7,17 @@ const within = (root, candidate) => {
   return offset !== '' && offset !== '..' && !offset.startsWith('..' + sep) && !isAbsolute(offset);
 };
 
-async function directory(path) {
-  if (typeof path !== 'string' || !isAbsolute(path) || await realpath(path) !== resolve(path) ||
-      !(await lstat(path)).isDirectory()) throw new Error('Import directories must be existing absolute paths without symlinks.');
-  return resolve(path);
+async function localIdentity(path, kind) {
+  if (typeof path !== 'string' || !isAbsolute(path) || await realpath(path) !== resolve(path)) {
+    throw new Error('Import paths must be existing absolute paths without symlinks.');
+  }
+  const stat = await lstat(path, { bigint: true });
+  if (kind === 'provider' ? !stat.isFile() || !(stat.mode & 0o111n) || !!(stat.mode & 0o022n)
+    : !stat.isDirectory() || (kind === 'session' && !!(stat.mode & 0o077n))) {
+    throw new Error('Use a protected executable, an approved directory and a private Apple session.');
+  }
+  return kind === 'provider' ? `${stat.dev}:${stat.ino}:${stat.ctimeNs}`
+    : `${stat.dev}:${stat.ino}`;
 }
 
 // Install-time settings only. Approve the pinned provider and provision its Apple
@@ -21,18 +28,12 @@ export async function createICloudPhotoImporter({
 } = {}) {
   if (typeof account !== 'string' || !/^[^\s@-][^\s@]*@[^\s@]+$/.test(account) || account.length > 254 ||
       typeof advancedDataProtection !== 'boolean') throw new Error('Invalid local iCloud import settings.');
-  if (typeof executable !== 'string' || !isAbsolute(executable) || await realpath(executable) !== resolve(executable)) {
-    throw new Error('An approved executable at an absolute path is required.');
-  }
-  const binary = await lstat(executable);
-  if (!binary.isFile() || !(binary.mode & 0o111) || (binary.mode & 0o022)) {
-    throw new Error('The approved executable must be a regular executable protected from group/other writes.');
-  }
-  const root = await directory(poolRoot);
-  const target = await directory(destination);
-  const session = await directory(privateSession);
-  if (!within(root, target) || within(root, session) || root === session ||
-      within(session, root) || ((await lstat(session)).mode & 0o077)) {
+  const approvedPaths = [[executable, 'provider'], [poolRoot, 'pool'],
+    [destination, 'destination'], [privateSession, 'session']];
+  const inspectPaths = () => Promise.all(approvedPaths.map(([path, kind]) => localIdentity(path, kind)));
+  const originalIdentities = await inspectPaths();
+  const root = resolve(poolRoot), target = resolve(destination), session = resolve(privateSession);
+  if (!within(root, target) || within(root, session) || root === session || within(session, root)) {
     throw new Error('Choose a folder below the approved pool and keep the Apple session private and outside that pool.');
   }
 
@@ -44,10 +45,18 @@ export async function createICloudPhotoImporter({
       if (running) throw new Error('An iCloud Photos import is already running.');
       if (mode === 'full' && !trialPassed) throw new Error('Run the small import trial before the full import.');
       if (mode === 'full' && confirmedTrial !== true) throw new Error('Verify the trial media before approving the full import.');
+      if (mode === 'trial') trialPassed = false;
       if (signal?.aborted) return { status: 'stopped' };
       running = true;
-      if (mode === 'trial') trialPassed = false;
       try {
+        // A saved trial does not vouch for a folder or provider replaced
+        // between runs. Filesystem confinement is still the launcher's job.
+        const current = await inspectPaths().catch(() => null);
+        if (!current || current.some((identity, i) => identity !== originalIdentities[i])) {
+          trialPassed = false;
+          return { status: 'needs-review' };
+        }
+        if (signal?.aborted) return { status: 'stopped' };
         // Fixed download-only arguments. Never add prune, delete, or caller-supplied options.
         const args = ['--username', account, '--directory', target,
           '--cookie-directory', session, '--size', 'original',

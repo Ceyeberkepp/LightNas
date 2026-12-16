@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createICloudPhotoImporter } from '../src/icloud-photo-import.mjs';
@@ -55,4 +55,33 @@ test('cancelled run never permits a full import', async t => {
   const importer = await createICloudPhotoImporter(config);
   assert.deepEqual(await importer.run('trial', { signal:AbortSignal.abort() }), {status:'stopped'});
   await assert.rejects(importer.run('full'), /trial/);
+});
+
+
+test('a cancelled replacement trial invalidates the previous result', async t => {
+  const importer = await createICloudPhotoImporter(await setup(t));
+  assert.deepEqual(await importer.run('trial'), {status:'provider-finished'});
+  assert.deepEqual(await importer.run('trial', {signal:AbortSignal.abort()}), {status:'stopped'});
+  await assert.rejects(importer.run('full', {confirmedTrial:true}), /trial/);
+});
+
+test('a replaced destination refuses full import before starting the provider', async t => {
+  const config = await setup(t);
+  const importer = await createICloudPhotoImporter(config);
+  await importer.run('trial');
+  const received = join(config.privateSession, 'args');
+  const trialArgs = await readFile(received, 'utf8');
+  await rename(config.destination, config.destination + '-original');
+  await mkdir(config.destination);
+  assert.deepEqual(await importer.run('full', {confirmedTrial:true}), {status:'needs-review'});
+  assert.equal(await readFile(received, 'utf8'), trialArgs);
+  await assert.rejects(importer.run('full', {confirmedTrial:true}), /trial/);
+});
+
+test('private Apple session permissions are rechecked before the provider starts', async t => {
+  const config = await setup(t);
+  const importer = await createICloudPhotoImporter(config);
+  await chmod(config.privateSession, 0o755);
+  assert.deepEqual(await importer.run('trial'), {status:'needs-review'});
+  await assert.rejects(readFile(join(config.privateSession, 'args')), {code:'ENOENT'});
 });
