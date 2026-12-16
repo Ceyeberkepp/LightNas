@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {generateKeyPairSync, sign} from 'node:crypto';
+import {createHash, generateKeyPairSync, sign} from 'node:crypto';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -8,7 +8,7 @@ import {join} from 'node:path';
 test('signed Support and Enterprise entitlements remain distinct through expiry and replacement', async t=>{
  const directory=await mkdtemp(join(tmpdir(),'lightnas-entitlement-api-'));
  const receiptPath=join(directory,'receipt.json');
- const licenseEndpoint='https://lightnas-licensing.example.invalid/verify';
+ const licenseEndpoint='https://lightnas-licensing.example.invalid/api/v1/license/verify';
  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
  const env={
   NAS_DATA_FILE:join(directory,'state.json'),LIGHTNAS_LICENSE_RECEIPT:receiptPath,
@@ -31,7 +31,7 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
  server=createServer();
  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
  const base='http://127.0.0.1:'+server.address().port;
- let cookie, nextReceipt, verificationStatus=200;
+ let cookie, nextReceipt, verificationStatus=200, revocation=false;
  const api=(path,body)=>transport(base+path,{method:body===undefined?'GET':'POST',headers:{
   'X-LightNAS-Request':'1',...(cookie?{Cookie:cookie}:{}),...(body===undefined?{}:{'Content-Type':'application/json'}),
  },...(body===undefined?{}:{body:JSON.stringify(body)})});
@@ -44,13 +44,23 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
  assert.equal(initial.edition,'community');
  assert.equal(initial.enterpriseUseAllowed,false);
  assert.ok(instanceId);
- const receipt=(edition, features, offset=60_000)=>{
-  const bytes=Buffer.from(JSON.stringify({instanceId,edition,features,expiresAt:new Date(Date.now()+offset).toISOString()}));
+ const receipt=(edition, features, offset=60_000, extra={})=>{
+  const bytes=Buffer.from(JSON.stringify({instanceId,edition,features,expiresAt:new Date(Date.now()+offset).toISOString(),...extra}));
   return {payload:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')};
  };
  globalThis.fetch=async (url,options)=>{
   // Local API requests use the captured transport. The verification response
   // is generated in-process; nothing can contact an external license server.
+  if(url===licenseEndpoint.replace('/verify','/status')){
+   assert.equal(revocation,true);
+   const current=JSON.parse(await readFile(receiptPath));
+   const bearer=current.payload+'.'+current.signature;
+   assert.equal(options.headers.Authorization,'Bearer '+bearer);
+   const {nonce}=JSON.parse(options.body);
+   return Response.json({status:'revoked',proof:receipt('community',{},60_000,{
+    licenseId:'revoked-fixture',reason:'revoked',nonce,replaces:createHash('sha256').update(bearer).digest('hex')
+   })});
+  }
   assert.equal(url,licenseEndpoint);
   assert.equal(options.redirect,'error');
   assert.equal(JSON.parse(options.body).instanceId,instanceId);
@@ -141,4 +151,16 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
  assert.equal((await api('/api/support/tickets')).status,403);
  await activate(receipt('enterprise',{support:true,branding:true},180_000));
  await assertOptions('enterprise',true,true,{support:true,branding:true});
+
+ // Exercise the same polling function used by the appliance startup timer,
+ // then check the real API routes without restarting the signed-in session.
+ const enabled={...all,advanced_kubernetes:true};
+ await activate(receipt('enterprise',enabled,120_000,{licenseId:'revoked-fixture'}));
+ await assertOptions('enterprise',true,true,enabled);
+ const {pollLicenseRevocation}=await import('../src/license.mjs');
+ revocation=true;
+ assert.equal(await pollLicenseRevocation({instanceId,version:'fixture'}),true);
+ await assertOptions('community',false,false,{});
+ await activate(receipt('community',{support:true},120_000,{licenseId:'independent-support'}));
+ await assertOptions('community',true,false,{support:true});
 });

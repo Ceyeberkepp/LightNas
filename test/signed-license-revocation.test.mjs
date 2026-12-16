@@ -12,7 +12,9 @@ test('an authenticated revocation relocks Enterprise and cannot overwrite a repl
  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
  process.env.LIGHTNAS_LICENSE_RECEIPT=file;
  process.env.LIGHTNAS_LICENSE_PUBLIC_KEY_PEM=publicKey.export({type:'spki',format:'pem'});
- const {applyVerifiedRevocation,licenseStatus}=await import('../src/license.mjs');
+ const licenseUrl='https://licensing.example.invalid/api/v1/license/verify';
+ process.env.LIGHTNAS_LICENSE_SERVER_URL=licenseUrl;
+ const {applyVerifiedRevocation,licenseStatus,pollLicenseRevocation,verifyLicense}=await import('../src/license.mjs');
  const instanceId='fixture-appliance',licenseId='fixture-enterprise';
  const statusArgs={instanceId,version:'fixture'};
  const nonce=randomBytes(32).toString('hex');
@@ -45,4 +47,39 @@ test('an authenticated revocation relocks Enterprise and cannot overwrite a repl
  await writeFile(file,JSON.stringify(newer));
  assert.equal(await applyVerifiedRevocation({proof,instanceId,nonce}),false);
  assert.deepEqual(JSON.parse(await readFile(file,'utf8')),newer);
+
+ const transport=globalThis.fetch;
+ t.after(()=>{globalThis.fetch=transport;});
+ await writeFile(file,JSON.stringify(enterprise));
+ let phase='offline',calls=0;
+ globalThis.fetch=async(url,options)=>{
+  calls++;
+  assert.equal(options.redirect,'error');
+  if(url===licenseUrl){
+   assert.equal(phase,'late-activation');
+   return Response.json(enterprise);
+  }
+  assert.equal(url,'https://licensing.example.invalid/api/v1/license/status');
+  assert.equal(options.headers.Authorization,'Bearer '+enterprise.payload+'.'+enterprise.signature);
+  const requested=JSON.parse(options.body);
+  assert.deepEqual(Object.keys(requested),['nonce']);
+  assert.match(requested.nonce,/^[a-f0-9]{64}$/);
+  if(phase==='offline')return Response.json({error:'Fixture unavailable'},{status:503});
+  if(phase==='active')return Response.json({status:'active'});
+  return Response.json({status:'revoked',proof:envelope({...change,nonce:requested.nonce})});
+ };
+ assert.equal(await pollLicenseRevocation(statusArgs),false);
+ phase='active';
+ assert.equal(await pollLicenseRevocation(statusArgs),false);
+ assert.equal((await licenseStatus(statusArgs)).edition,'enterprise');
+ phase='revoked';
+ const pending=pollLicenseRevocation(statusArgs);
+ assert.equal(pollLicenseRevocation(statusArgs),pending);
+ assert.equal(await pending,true);
+ assert.equal((await licenseStatus(statusArgs)).edition,'community');
+ assert.equal(await pollLicenseRevocation(statusArgs),false);
+ assert.equal(calls,3);
+ phase='late-activation';
+ await assert.rejects(verifyLicense({...statusArgs,licenseKey:'fixture-only-do-not-store'}),/revoked/);
+ assert.equal((await licenseStatus(statusArgs)).edition,'community');
 });

@@ -72,7 +72,7 @@ import {
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
 import { premiumEntitlements } from './premium-entitlements.mjs';
-import { licenseStatus, verifyLicense } from './license.mjs';
+import { licenseStatus, pollLicenseRevocation, verifyLicense } from './license.mjs';
 import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
 import { createUpdateCheckCache, UPDATE_CHECK_INTERVAL_MS } from './update-check-cache.mjs';
@@ -2522,7 +2522,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
   if (req.method === 'GET' && url.pathname === '/api/license') {
     if (!isAdmin && !permissions.includes('system.view') && !hasPermission(permissions, 'settings.software.view') && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software settings permission is required.' });
     const status = await licenseStatus({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION });
-    return send(res, 200, { ...status, premium: premiumEntitlements(status) });
+    return send(res, 200, { ...status, premium: premiumEntitlements(status) }, {'Cache-Control':'no-store'});
   }
   if (req.method === 'POST' && url.pathname === '/api/license/verify') {
     if (!isAdmin && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software management permission is required.' });
@@ -3397,5 +3397,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const poll = () => void refreshSignedUpdates().catch(() => {});
     setTimeout(poll, 1000).unref();
     setInterval(poll, UPDATE_CHECK_INTERVAL_MS).unref();
+    const checkLicense = async () => {
+      if (!store.state.config?.instanceId) return;
+      const revoked = await pollLicenseRevocation({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION });
+      if (revoked) await refreshSignedUpdates();
+    };
+    const pollLicense = () => void checkLicense().catch(() => {});
+    setTimeout(pollLicense, 1000).unref();
+    setInterval(pollLicense, 60_000).unref();
   });
 }
