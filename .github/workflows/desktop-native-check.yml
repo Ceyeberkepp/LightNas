@@ -172,36 +172,63 @@ jobs:
           volume=$(mktemp -d "$RUNNER_TEMP/lightnas-volume.XXXXXX")
           apps="$RUNNER_TEMP/Installed Applications"
           mkdir "$apps"
+          bounded() {
+            python3 - "$@" <<'PY'
+          import subprocess, sys
+          seconds, command = int(sys.argv[1]), sys.argv[2:]
+          try:
+              sys.exit(subprocess.run(command, timeout=seconds, stdin=subprocess.DEVNULL).returncode)
+          except subprocess.TimeoutExpired:
+              sys.exit(f"Timed out after {seconds}s: {command[0]} {command[1] if len(command) > 1 else ''}")
+          PY
+          }
           mounted=false
-          pid=''
           cleanup() {
-            if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
-            if [[ "$mounted" == true ]]; then hdiutil detach "$volume" -quiet; fi
+            if [[ "$mounted" == true ]]; then
+              bounded 25 hdiutil detach "$volume" || true
+            fi
           }
           trap cleanup EXIT
-          bash desktop/package/macos-dmg.sh "$ELECTRON_ARCH" "$zip" "$dmg"
-          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume" -quiet
+          echo 'Building and verifying the disk image'
+          bounded 240 bash desktop/package/macos-dmg.sh "$ELECTRON_ARCH" "$zip" "$dmg"
+          echo 'Mounting the read-only disk image'
+          bounded 90 hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume"
           mounted=true
           test "$(readlink "$volume/Applications")" = /Applications
           installed="$apps/LightNAS Desktop.app"
-          ditto "$volume/LightNAS Desktop.app" "$installed"
-          hdiutil detach "$volume" -quiet
+          echo 'Copying the app out of the mounted image'
+          bounded 60 ditto "$volume/LightNAS Desktop.app" "$installed"
+          echo 'Detaching the disk image'
+          bounded 45 hdiutil detach "$volume"
           mounted=false
-          codesign --verify --deep --strict "$installed"
+          echo 'Verifying the signature of the installed copy'
+          bounded 60 codesign --verify --deep --strict "$installed"
           export LIGHTNAS_TEST_PACKAGED_DESKTOP_APP="$installed/Contents/Resources/app"
           cmp desktop/pairing-vault.mjs "$LIGHTNAS_TEST_PACKAGED_DESKTOP_APP/desktop/pairing-vault.mjs"
-          "$installed/Contents/MacOS/Electron" --disable-gpu >"$RUNNER_TEMP/installed-lightnas.log" 2>&1 &
-          pid=$!
-          sleep 4
-          if ! kill -0 "$pid" || grep -q 'LightNAS Desktop could not open its window' "$RUNNER_TEMP/installed-lightnas.log"; then
-            cat "$RUNNER_TEMP/installed-lightnas.log"
-            exit 1
-          fi
-          kill "$pid"
-          wait "$pid" || true
-          pid=''
-          "$runtime" --disable-gpu "$LIGHTNAS_TEST_PACKAGED_DESKTOP_APP/desktop/window/smoke.mjs"
-          "$runtime" --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run --test-upload-opt-in
+          echo 'Launching the copied application'
+          python3 - "$installed/Contents/MacOS/Electron" "$RUNNER_TEMP/installed-lightnas.log" <<'PY'
+          import pathlib, subprocess, sys
+          binary, log = sys.argv[1], pathlib.Path(sys.argv[2])
+          with log.open("wb") as output:
+              app = subprocess.Popen([binary, "--disable-gpu"], stdin=subprocess.DEVNULL,
+                                     stdout=output, stderr=subprocess.STDOUT)
+              try:
+                  app.wait(timeout=4)
+              except subprocess.TimeoutExpired:
+                  app.terminate()
+                  try:
+                      app.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      app.kill()
+                      app.wait()
+                  if b"LightNAS Desktop could not open its window" not in log.read_bytes():
+                      sys.exit(0)
+          print(log.read_text(errors="replace"), file=sys.stderr)
+          sys.exit("The installed app did not stay open")
+          PY
+          echo 'Running the installed window and transfer checks'
+          bounded 60 "$runtime" --disable-gpu "$LIGHTNAS_TEST_PACKAGED_DESKTOP_APP/desktop/window/smoke.mjs"
+          bounded 60 "$runtime" --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run --test-upload-opt-in
 
   linux-x64:
     if: github.event.pull_request.head.repo.full_name == github.repository
