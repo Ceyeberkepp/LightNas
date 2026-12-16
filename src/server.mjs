@@ -69,7 +69,7 @@ import {
   listStoragePools, createStoragePool, updateStoragePool, deleteStoragePool,
   listStorageContent, uploadStorageContent, importStorageContent, deleteStorageContent
 } from './storage-pools.mjs';
-import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
+import { generateTotpSecret, totpUri, matchedTotpCounter, consumeAccountTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
 import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
@@ -708,12 +708,16 @@ function enqueueMediaWarm(relative) {
   }
 }
 
+// Keep fast browser-local media reuse, but never reuse the same URL across
+// cookie sessions or API-token contexts. Shared caches must not store it.
+const authenticatedAssetVary = 'Cookie, Authorization';
+
 function streamRangedMedia(req, res, file, mime, cacheControl = 'private, max-age=86400') {
   const range = String(req.headers.range || '');
   const headers = {
     'Content-Type': mime,
     'Accept-Ranges': 'bytes',
-    'Cache-Control': cacheControl,
+    'Cache-Control': cacheControl, 'Vary': authenticatedAssetVary,
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': csp
   };
@@ -1149,7 +1153,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
       const method = String(input.mfaMethod || '');
       let verified = false;
       if (method === 'totp' && methods.includes('totp')) {
-        verified = Boolean(account.totpSecret && verifyTotp(account.totpSecret, input.totp));
+        verified = consumeAccountTotp(account, input.totp);
+        if (verified) await store.save();
       } else if (method === 'sms' && methods.includes('sms')) {
         verified = verifyPendingSms(pendingSmsLogins, username, input.smsCode);
       } else if (method === 'passkey' && methods.includes('passkey')) {
@@ -1507,7 +1512,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     const type = account.avatarExt === 'png' ? 'image/png' : account.avatarExt === 'webp' ? 'image/webp' : 'image/jpeg';
     try {
       const data = await readFile(path);
-      res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp });
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp });
       return res.end(data);
     } catch (error) {
       if (error.code === 'ENOENT') return send(res, 404, { error: 'Profile picture is unavailable.' });
@@ -1612,7 +1617,9 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
   if (req.method === 'POST' && url.pathname === '/api/security/totp/verify') {
     if (context.apiToken) return send(res, 403, { error: 'TOTP settings require an interactive local account session.' });
     const input = await bodyJson(req);
-    if (!account.totpPendingSecret || !verifyTotp(account.totpPendingSecret, input.code)) return send(res, 400, { error: 'Authenticator code did not verify.' });
+    const counter = account.totpPendingSecret && typeof input.code === 'string' ? matchedTotpCounter(account.totpPendingSecret, input.code) : null;
+    if (counter === null) return send(res, 400, { error: 'Authenticator code did not verify.' });
+    account.totpLastUsedCounter = counter;
     account.totpSecret = account.totpPendingSecret;
     delete account.totpPendingSecret;
     account.totpEnabled = true;
@@ -1624,7 +1631,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     if (context.apiToken) return send(res, 403, { error: 'TOTP settings require an interactive local account session.' });
     const input = await bodyJson(req);
     if (!(await verifyPassword(input.currentPassword, account.passwordHash))) return send(res, 403, { error: 'Current account password is incorrect.' });
-    if (account.totpEnabled && (!account.totpSecret || !verifyTotp(account.totpSecret, input.code))) return send(res, 403, { error: 'Current authenticator code is required.' });
+    if (account.totpEnabled && !consumeAccountTotp(account, input.code)) return send(res, 403, { error: 'A fresh authenticator code is required.' });
+    delete account.totpLastUsedCounter;
     delete account.totpSecret;
     delete account.totpPendingSecret;
     account.totpEnabled = false;
@@ -2314,7 +2322,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     const app=catalog.find(item=>item.id===id)||(await communityCatalog()).apps.find(item=>item.id===id);
     if(!app)return send(res,404,{error:'Catalog application not found'});
     const icon=await appIconCache.get(app);if(!icon)return send(res,404,{error:'Application thumbnail unavailable'});
-    res.writeHead(200,{'Content-Type':icon.contentType,'Content-Length':icon.buffer.length,'Cache-Control':'private, max-age=86400','X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'"});return res.end(icon.buffer);
+    res.writeHead(200,{'Content-Type':icon.contentType,'Content-Length':icon.buffer.length,'Cache-Control':'private, max-age=86400','Vary':authenticatedAssetVary,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'"});return res.end(icon.buffer);
   }
   if (req.method === 'GET' && url.pathname === '/api/catalog/builtin') {
     if (!requirePermission(res, permissions, 'apps.manage')) return;
@@ -3033,7 +3041,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     const path = scopedFilePath(context, url.searchParams.get('path') || '', ['files.read']);
     if (path === null) return send(res, 403, { error: 'File access is required.' });
     const thumbnail = await thumbnailFor(path, { preview: url.searchParams.get('preview') === '1' });
-    res.writeHead(200, { 'Content-Type': thumbnail.contentType, 'Content-Length': thumbnail.size, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp });
+    res.writeHead(200, { 'Content-Type': thumbnail.contentType, 'Content-Length': thumbnail.size, 'Cache-Control': 'private, max-age=86400', 'Vary': authenticatedAssetVary, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp });
     return createReadStream(thumbnail.path).pipe(res);
   }
 
@@ -3095,6 +3103,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
       'Content-Type': mime,
       'Content-Disposition': `${previewable ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(filename)}`,
       'Cache-Control': mime.startsWith('video/') || mime.startsWith('audio/') ? 'private, max-age=300' : 'no-store',
+      'Vary': authenticatedAssetVary,
       'Accept-Ranges': 'bytes',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': csp
