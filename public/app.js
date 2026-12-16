@@ -1,3 +1,4 @@
+import {workloadInventory} from './workload-inventory.js';
 import {supportText} from './support-language.js';
 import {defaultRegional,regionalDate,regionalStrings} from './regional-preferences.js';
 import { bindTakeoutImport, takeoutImportMarkup } from './takeout-import-ui.js';
@@ -1533,6 +1534,7 @@ async function loadRuntimes(forceRefresh = false) {
   const work = (async () => {
     try {
       state.runtimes = await request(`/api/runtimes${forceRefresh ? '?refresh=1' : ''}`);
+      informWorkloadSearch();
       window.LightNASRuntimeInventory = state.runtimes;
       state.runtimeError = null;
     } catch (error) {
@@ -1567,6 +1569,7 @@ async function loadContainers() {
   try {
     const containers = await request('/api/containers/inventory?summary=1');
     state.runtimes = { ...(state.runtimes || {}), containers };
+    informWorkloadSearch();
     window.LightNASContainerInventory = containers;
     window.LightNASRuntimeInventory = state.runtimes;
     state.containerError = null;
@@ -1610,6 +1613,77 @@ function kubernetesView(){
   return `${pageHead('Kubernetes','Manage the built-in K3s cluster and its workloads.','<button class="secondary refresh-icon-button" type="button" data-k8s-refresh aria-label="Refresh" title="Refresh">↻</button>')}<section class="panel" id="kubernetes-panel"><p class="muted">Loading Kubernetes…</p></section>`;
 }
 
+let vmAddressState={session:null,addresses:Object.create(null),checkedAt:0,pending:null};
+function currentWorkloads(){
+  if(!state.overview?.appliance||$('#console')?.classList.contains('hidden'))return [];
+  return workloadInventory({runtimes:state.runtimes||{},allowed:view=>canView(view),
+    vmAddresses:vmAddressState.session===state.overview.appliance.username?vmAddressState.addresses:{},
+    catalog:[...(state.builtinCatalog||[]),...(state.communityCatalog?.apps||[])]});
+}
+function informWorkloadSearch(){window.dispatchEvent(new Event('lightnas:workload-search-updated'));}
+async function refreshWorkloadAddresses(){
+  if(!canView('vms')||$('#console')?.classList.contains('hidden'))return;
+  const session=state.overview.appliance.username;
+  if(vmAddressState.session!==session)vmAddressState={session,addresses:Object.create(null),checkedAt:0,pending:null};
+  const target=vmAddressState;
+  if(target.pending)return target.pending;
+  if(Date.now()-target.checkedAt<30000)return;
+  target.pending=request('/api/vms/observed-addresses')
+    .then(data=>{target.addresses=data.addresses||Object.create(null);})
+    .catch(()=>{target.addresses=Object.create(null);})
+    .finally(()=>{target.pending=null;target.checkedAt=Date.now();informWorkloadSearch();});
+  return target.pending;
+}
+window.addEventListener('lightnas:load-workload-addresses',()=>{
+  if(!state.runtimes)void loadRuntimes();
+  void refreshWorkloadAddresses();
+});
+window.LightNASWorkloadSearch=()=>currentWorkloads().filter(row=>row.kind==='vm'||row.kind==='container')
+  .map(row=>({label:row.name,group:row.group+(row.ips.length?' · '+row.ips[0]:''),
+    addresses:row.ips,action:()=>openWorkloadDetails(row.kind,row.id)}));
+
+function workloadNameButton(kind,id,name){
+  return `<button class="workload-name-button" type="button" data-workload-detail="${escapeHtml(kind)}" data-workload-id="${escapeHtml(id||'')}" aria-haspopup="dialog">${escapeHtml(name)}</button>`;
+}
+function openWorkloadDetails(kind,id){
+  const resolve=()=>currentWorkloads().find(item=>item.kind===kind&&item.id===id);
+  if(!resolve())return;
+  const dialog=document.createElement('dialog');
+  dialog.className='lightnas-dialog workload-detail-dialog';
+  dialog.setAttribute('aria-labelledby','workload-detail-title');
+  dialog.innerHTML='<div class="dialog-body"><div data-workload-detail-body></div><form method="dialog"><button class="secondary" type="submit">Close</button></form></div>';
+  const detail=dialog.querySelector('[data-workload-detail-body]');
+  const render=()=>{
+    const row=resolve();
+    if(!row){dialog.close();return;}
+    const i=row.item;
+    const value=(v)=>v===undefined||v===null||v===''?'Not reported':v;
+    const pairs=kind==='catalog'
+      ? [['Source',row.provider],['Category',i.category],['Image',i.image],['Default port',i.port]]
+      : [['Status',i.status||i.state],['Provider',row.provider],['ID',row.id],
+         ['IP addresses',row.ips.join(', ')||'Not reported'],
+         ['CPU',i.cpus ? i.cpus+' vCPU' : undefined],
+         ['Memory',i.memory ? bytes(i.memory) : undefined],
+         ...kind==='vm' ? [['Virtual disk',i.primaryDiskSizeGiB ? i.primaryDiskSizeGiB+' GiB' : undefined],
+           ['Boot order',i.bootOrder],['Start on boot',typeof i.startOnBoot==='boolean'?(i.startOnBoot?'Yes':'No'):undefined],
+           ['Network interfaces',Array.isArray(i.interfaces)?i.interfaces.length:undefined]]
+          : kind==='app' ? [['Instance',i.instanceName||'default'],['Image',i.image],['Published port',i.webPort]] : []];
+    detail.innerHTML=`<span class="eyebrow">${escapeHtml(row.group)}</span><h2 id="workload-detail-title">${escapeHtml(row.name)}</h2>
+      ${kind==='catalog'&&i.description?'<p class="muted">'+escapeHtml(i.description)+'</p>':''}
+      <dl class="workload-detail-grid">${pairs.map(([label,v])=>'<div><dt>'+escapeHtml(label)+'</dt><dd>'+escapeHtml(value(v))+'</dd></div>').join('')}</dl>`;
+  };
+  document.querySelector('.workload-detail-dialog')?.close();
+  document.body.append(dialog);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  render();
+  dialog.showModal();
+  if(kind==='vm')void refreshWorkloadAddresses().then(()=>{if(dialog.open)render();});
+}
+document.addEventListener('click',event=>{
+  const button=event.target.closest?.('[data-workload-detail][data-workload-id]');
+  if(button)openWorkloadDetails(button.dataset.workloadDetail,button.dataset.workloadId);
+});
+
 function containersView() {
   const runtime = state.runtimes?.containers;
   const containers = runtime?.containers || [];
@@ -1627,7 +1701,7 @@ function containersView() {
             : publication?.mode === 'direct' && publication?.targetHost && publication?.targetPort
               ? `${publication.scheme === 'https' ? 'https' : 'http'}://${publication.targetHost}${(publication.scheme === 'https' && Number(publication.targetPort) === 443) || (publication.scheme !== 'https' && Number(publication.targetPort) === 80) ? '' : `:${publication.targetPort}`}/`
               : '';
-          return `<article class="compute-row"><span class="compute-status"><i class="${/running|active/i.test(String(item.status || '')) ? 'online' : 'offline'}"></i>${escapeHtml(item.status || 'unknown')}</span><div><h3>${escapeHtml(item.name || item.id)}</h3><small>LXC · ID ${escapeHtml(item.id || item.name)}</small></div><span>${item.cpus || '—'} vCPU</span><span>${bytes(item.memory || 0)}</span><span>${escapeHtml(item.ipv4 || 'No IP')}${publishedUrl ? `<small><a href="${escapeHtml(publishedUrl)}" target="_blank" rel="noopener">Open: ${escapeHtml(publishedUrl.replace(/\/$/, ''))}</a></small>` : ''}</span><div class="runtime-actions compute-actions">
+          return `<article class="compute-row"><span class="compute-status"><i class="${/running|active/i.test(String(item.status || '')) ? 'online' : 'offline'}"></i>${escapeHtml(item.status || 'unknown')}</span><div><h3>${workloadNameButton('container',item.id||item.name,item.name||item.id)}</h3><small>LXC · ID ${escapeHtml(item.id || item.name)}</small></div><span>${item.cpus || '—'} vCPU</span><span>${bytes(item.memory || 0)}</span><span>${escapeHtml(item.ipv4 || 'No IP')}${publishedUrl ? `<small><a href="${escapeHtml(publishedUrl)}" target="_blank" rel="noopener">Open: ${escapeHtml(publishedUrl.replace(/\/$/, ''))}</a></small>` : ''}</span><div class="runtime-actions compute-actions">
   ${publishedUrl ? `<button class="primary" type="button" data-app-open="${escapeHtml(publishedUrl)}">Open app</button>` : ''}
   <button class="primary ${/running|active/i.test(String(item.status || '')) ? '' : 'hidden'}" type="button" data-container-console="${escapeHtml(item.id || item.name)}" data-container-name="${escapeHtml(item.name || item.id)}">Terminal</button>
   <button class="primary ${/running|active/i.test(String(item.status || '')) ? 'hidden' : ''}" type="button" data-container-action="start" data-container-id="${escapeHtml(item.id || item.name)}">Start</button>
@@ -1656,7 +1730,7 @@ function containersView() {
           const memoryText = item.memory ? bytes(item.memory) : 'No memory cap';
           const liveCpu = item.liveStats ? `${Number(item.cpuPercent || 0).toFixed(1)}% CPU now` : 'CPU usage unavailable';
           const liveMemory = item.liveStats ? `${item.memoryUsage || '—'} RAM now${item.memoryPercent ? ` · ${Number(item.memoryPercent).toFixed(1)}%` : ''}` : 'RAM usage unavailable';
-          return `<article class="compute-row app-container-row"><span class="compute-status"><i class="${running ? 'online' : 'offline'}"></i>${escapeHtml(item.status || item.state || 'unknown')}</span><div><h3>${escapeHtml(app?.name || appId || item.name)}</h3><small>${escapeHtml(item.name)} · ${item.legacy ? 'Legacy app · removal only' : 'App Store managed'} · Docker / OCI</small></div><div class="app-access-cell">${appUrl ? `<a href="${escapeHtml(appUrl)}" target="_blank" rel="noopener">Open: ${escapeHtml(hostAddress)}:${escapeHtml(appPort)}</a>` : (appPort ? `<span>Configured port: ${escapeHtml(appPort)} · offline</span>` : '<span>No web port</span>')}<small>Container IP: ${escapeHtml(item.ip || 'not assigned')} ${item.ports ? `· ${escapeHtml(item.ports)}` : ''}</small></div><div class="app-resource-cell"><b>${escapeHtml(liveCpu)} · ${escapeHtml(liveMemory)}</b><small>Limit: ${escapeHtml(cpuText)} · ${escapeHtml(memoryText)} · restart ${escapeHtml(item.restartPolicy || 'no')}</small></div><span class="compute-truncate" title="${escapeHtml(item.image || '')}">${escapeHtml(item.image || '—')}</span><div class="runtime-actions compute-actions">
+          return `<article class="compute-row app-container-row"><span class="compute-status"><i class="${running ? 'online' : 'offline'}"></i>${escapeHtml(item.status || item.state || 'unknown')}</span><div><h3>${workloadNameButton('app',item.name,app?.name||appId||item.name)}</h3><small>${escapeHtml(item.name)} · ${item.legacy ? 'Legacy app · removal only' : 'App Store managed'} · Docker / OCI</small></div><div class="app-access-cell">${appUrl ? `<a href="${escapeHtml(appUrl)}" target="_blank" rel="noopener">Open: ${escapeHtml(hostAddress)}:${escapeHtml(appPort)}</a>` : (appPort ? `<span>Configured port: ${escapeHtml(appPort)} · offline</span>` : '<span>No web port</span>')}<small>Container IP: ${escapeHtml(item.ip || 'not assigned')} ${item.ports ? `· ${escapeHtml(item.ports)}` : ''}</small></div><div class="app-resource-cell"><b>${escapeHtml(liveCpu)} · ${escapeHtml(liveMemory)}</b><small>Limit: ${escapeHtml(cpuText)} · ${escapeHtml(memoryText)} · restart ${escapeHtml(item.restartPolicy || 'no')}</small></div><span class="compute-truncate" title="${escapeHtml(item.image || '')}">${escapeHtml(item.image || '—')}</span><div class="runtime-actions compute-actions">
             ${!item.legacy && running ? `<button class="primary" type="button" data-app-open="${escapeHtml(appUrl)}" ${appUrl ? '' : 'disabled'}>Open</button><button class="secondary" type="button" data-app-terminal="${escapeHtml(item.name)}" data-app-name="${escapeHtml(app?.name || appId || item.name)}">Terminal</button>` : ''}
             <button class="primary ${running || item.legacy ? 'hidden' : ''}" type="button" data-app-action="start" data-app-id="${escapeHtml(appId)}" data-app-instance="${escapeHtml(instanceName)}" data-app-container-id="${escapeHtml(item.containerId || '')}">Start</button>
             <button class="secondary ${running && !item.legacy ? '' : 'hidden'}" type="button" data-app-action="stop" data-app-id="${escapeHtml(appId)}" data-app-instance="${escapeHtml(instanceName)}" data-app-container-id="${escapeHtml(item.containerId || '')}">Stop</button>
@@ -1681,7 +1755,7 @@ function vmsView() {
   const machines = runtime?.machineDetails || [];
   const ready = runtime?.available && runtime?.enabled && runtime.pools?.length && runtime.networks?.length;
   const rows = machines.length
-    ? `<div class="compute-table"><div class="compute-table-head"><span>Status</span><span>Name</span><span>CPU</span><span>Memory</span><span>Provider</span><span></span></div>${machines.map(item => `<article class="compute-row"><span class="compute-status"><i class="${/running|active/i.test(String(item.status || '')) ? 'online' : 'offline'}"></i>${escapeHtml(item.status || 'unknown')}</span><div><h3>${escapeHtml(item.name)}</h3><small>${item.disk ? `${bytes(item.disk)} disk` : 'Virtual machine'}</small></div><span>${item.cpus || '—'} vCPU</span><span>${bytes(item.memory || 0)}</span><span>${escapeHtml(runtime?.provider || 'libvirt')}</span><div class="runtime-actions compute-actions">
+    ? `<div class="compute-table"><div class="compute-table-head"><span>Status</span><span>Name</span><span>CPU</span><span>Memory</span><span>Provider</span><span></span></div>${machines.map(item => `<article class="compute-row"><span class="compute-status"><i class="${/running|active/i.test(String(item.status || '')) ? 'online' : 'offline'}"></i>${escapeHtml(item.status || 'unknown')}</span><div><h3>${workloadNameButton('vm',item.id||item.name,item.name)}</h3><small>${item.disk ? `${bytes(item.disk)} disk` : 'Virtual machine'}</small></div><span>${item.cpus || '—'} vCPU</span><span>${bytes(item.memory || 0)}</span><span>${escapeHtml(runtime?.provider || 'libvirt')}</span><div class="runtime-actions compute-actions">
   <button class="primary ${/running|active/i.test(String(item.status || '')) ? '' : 'hidden'}" type="button" data-vm-console="${escapeHtml(item.id || item.name)}" data-vm-name="${escapeHtml(item.name)}">noVNC Console</button>
   <button class="primary ${/running|active/i.test(String(item.status || '')) ? 'hidden' : ''}" type="button" data-vm-action="start" data-vm-id="${escapeHtml(item.id || item.name)}">Start</button>
   <button class="secondary ${/running|active/i.test(String(item.status || '')) ? '' : 'hidden'}" type="button" data-vm-action="shutdown" data-vm-id="${escapeHtml(item.id || item.name)}">Shutdown</button>
@@ -3172,15 +3246,16 @@ function moduleView(view) {
         const searchText = `${app.name} ${app.category} ${app.description} ${app.image}`.toLowerCase();
         const namedInstances = instances.map(instance => {
           const instanceName = instance.instanceName || (instance.name === `lightnas-app-${app.id}` ? 'default' : instance.name.replace(`lightnas-app-${app.id}-`, ''));
-          return instanceName === 'default' ? '' : `<section class="app-instance-row"><div class="app-instance-summary"><b>${escapeHtml(instanceName)}</b></div></section>`;
+          return instanceName === 'default' ? '' : `<section class="app-instance-row"><div class="app-instance-summary"><b>${workloadNameButton('app',instance.name,instanceName)}</b></div></section>`;
         }).filter(Boolean);
+        const defaultInstance=instances.find(item=>item.instanceName==='default'||item.name==='lightnas-app-'+app.id);
         const instanceList = namedInstances.length ? `<div class="app-instance-list">${namedInstances.join('')}</div>` : '';
         const installControl = app.community
           ? ((app.installable || app.trueNasCatalog)
               ? `<button class="primary" data-community-install="${app.id}">Install</button>`
               : `<button class="secondary" type="button" disabled title="${escapeHtml(app.installReason || 'This community app is not deployable on this host.')}">Unavailable</button>`)
           : `<button class="primary" data-install="${app.id}" data-instance-count="${instances.length}">Install</button>`;
-        return `<article class="panel app-card" data-app-card data-category="${escapeHtml(app.category)}" data-search="${escapeHtml(searchText)}">${appThumbnail(app)}<span class="eyebrow">${escapeHtml(app.category)}</span><h2>${escapeHtml(app.name)}</h2><p class="muted">${escapeHtml(app.description)}</p>${app.community ? '' : `<p class="muted app-source">${escapeHtml(app.source || 'Open source')}${app.image ? ` · ${escapeHtml(app.image)}` : ''}${app.port ? ` · Default port ${app.port}` : ''}</p>`}${instances.length ? `<p class="muted"><b>${instances.length}</b> installed instance${instances.length === 1 ? '' : 's'}</p>` : ''}${instanceList}<div class="head-actions app-install-actions">${installControl}</div></article>`;
+        return `<article class="panel app-card" data-app-card data-category="${escapeHtml(app.category)}" data-search="${escapeHtml(searchText)}">${appThumbnail(app)}<span class="eyebrow">${escapeHtml(app.category)}</span><h2>${workloadNameButton(defaultInstance?'app':'catalog',defaultInstance?.name||app.id,app.name)}</h2><p class="muted">${escapeHtml(app.description)}</p>${app.community ? '' : `<p class="muted app-source">${escapeHtml(app.source || 'Open source')}${app.image ? ` · ${escapeHtml(app.image)}` : ''}${app.port ? ` · Default port ${app.port}` : ''}</p>`}${instances.length ? `<p class="muted"><b>${instances.length}</b> installed instance${instances.length === 1 ? '' : 's'}</p>` : ''}${instanceList}<div class="head-actions app-install-actions">${installControl}</div></article>`;
       }).join('') || (state.builtinCatalog === null ? '<div class="empty"><p>Loading built-in catalog…</p></div>' : '<div class="empty"><p>No apps match this filter.</p></div>')}</div>
       ${more ? `<div class="app-catalog-more"><button class="secondary" type="button" data-app-more>Show ${Math.min(72, more)} more</button><span class="muted">Showing ${visibleApps.length} of ${filteredApps.length} matching apps</span></div>` : filteredApps.length ? `<p class="muted app-catalog-count">Showing ${filteredApps.length} matching app${filteredApps.length === 1 ? '' : 's'}.</p>` : ''}
       <section class="module-hero"><h2>Managed app hosting</h2><p>LightNAS downloads each app, creates its persistent storage, publishes its web service on the LightNAS LAN address, starts it after reboot, and verifies that the service is reachable. No external hypervisor configuration or manual port forwarding is required for managed catalog apps. ${docker?.available && docker?.enabled ? 'The integrated App Store engine is ready.' : 'The catalog stays available while the App Store engine finishes starting.'}</p></section>`;
@@ -4735,6 +4810,8 @@ $('#logout').addEventListener('click', async () => {
   const key = mobileFilesCacheKey();
   if (key) sessionStorage.removeItem(key);
   await request('/api/logout', { method: 'POST' });
+  vmAddressState={session:null,addresses:Object.create(null),checkedAt:0,pending:null};
+  document.querySelector('.workload-detail-dialog')?.close();
   resetSupportStatus();
   state.files = null;
   setLoginMethods([]);

@@ -12,10 +12,13 @@ export function rankNavigationItems(items, query, limit = 8) {
     const haystack = label + ' ' + group;
     let score = needle ? 0 : Math.max(1, 25 - index);
     if (needle) {
-      if (label === needle) score = 100;
+      const addresses=(item.addresses||[]).map(normalizeNavigationText);
+      if (addresses.includes(needle)) score = 120;
+      else if (label === needle) score = 100;
       else if (label.startsWith(needle)) score = 85;
       else if (label.split(/[\s/&-]+/).some(word => word.startsWith(needle))) score = 72;
       else if (label.includes(needle)) score = 60;
+      else if (addresses.some(address=>address.startsWith(needle))) score = 55;
       else if (haystack.includes(needle)) score = 35;
     }
     return { item, index, score };
@@ -163,13 +166,14 @@ function initWorkspaceSearch() {
   }
 
   function refresh() {
-    results = rankNavigationItems(navigationItems(), input.value);
+    const workloads = input.value.trim() ? window.LightNASWorkloadSearch?.() || [] : [];
+    results = rankNavigationItems([...navigationItems(),...workloads],input.value);
     list.replaceChildren();
     active = -1;
     if (!results.length) {
       const empty = document.createElement('p');
       empty.className = 'workspace-search-empty';
-      empty.textContent = 'No matching pages. Try Storage, Files, Apps, or Admin.';
+      empty.textContent = 'No matches. Try a page, workload name, or IP address.';
       list.append(empty);
     }
     results.forEach((item, index) => {
@@ -191,7 +195,8 @@ function initWorkspaceSearch() {
     input.setAttribute('aria-expanded', 'true');
   }
 
-  input.addEventListener('focus', refresh);
+  input.addEventListener('focus',()=>{refresh();window.dispatchEvent(new Event('lightnas:load-workload-addresses'));});
+  window.addEventListener('lightnas:workload-search-updated',()=>{if(document.activeElement===input&&!list.hidden)refresh();});
   input.addEventListener('input', refresh);
   input.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
