@@ -1,5 +1,16 @@
 #!/usr/bin/env bash
 # LightNAS native interactive installer console, never auto-erases disks.
+# Called after X exits. A zero exit status alone does not establish that
+# the operator cancelled or finished; xinit can return zero on client exit.
+classify_graphical_exit() {
+  case "${1:-}" in
+    cancelled|completed) printf '%s\n' done ;;
+    rescue) printf '%s\n' keyboard ;;
+    started|failed) printf '%s\n' inspect ;;
+    *) printf '%s\n' keyboard ;;
+  esac
+}
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
 set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [[ -e /etc/lightnas-installed ]] && exit 0
@@ -42,11 +53,34 @@ elif [[ -x /usr/bin/xinit && -f /opt/lightnas/scripts/lightnas-guided-installer.
   # VirtualBox may report a mouse-integration failure when its pointing-device
   # setting is incompatible with the guest. Alt+N/Alt+B and Tab remain usable.
   ls -l /dev/input/event* > /run/lightnas-input-devices.log 2>&1 || true
-  # Redirect all Xorg output to a persistent diagnostic log on the live OS.
-  if xinit /usr/bin/python3 /opt/lightnas/scripts/lightnas-guided-installer.py -- :0 vt1 -keeptty -nolisten tcp -logfile /var/log/lightnas-installer-xorg.log >/run/lightnas-installer-x.log 2>&1; then
-    exit 0
+  # The session marker is private, stores no user inputs, and lives only
+  # in the live OS. Never infer whether disk work began from X's exit code.
+  if state_dir=$(mktemp -d /run/lightnas-gui-session.XXXXXXXX); then
+    export LIGHTNAS_GUI_SESSION_STATE="$state_dir/outcome"
+    code=0
+    xinit /usr/bin/python3 /opt/lightnas/scripts/lightnas-guided-installer.py -- :0 vt1 -keeptty -nolisten tcp -logfile /var/log/lightnas-installer-xorg.log >/run/lightnas-installer-x.log 2>&1 || code=$?
+    state=
+    if [[ -f "$LIGHTNAS_GUI_SESSION_STATE" ]]; then
+      read -r state < "$LIGHTNAS_GUI_SESSION_STATE" || true
+    fi
+    case "$state" in cancelled|completed|rescue|started|failed) ;; *) state=unrecorded ;; esac
+    printf 'Graphical session exited (xinit=%s, state=%s).\n' "$code" "$state" >>/run/lightnas-installer-x.log
+    unset LIGHTNAS_GUI_SESSION_STATE
+    case "$(classify_graphical_exit "$state")" in
+      done) exit 0 ;;
+      inspect)
+        printf '\nLightNAS: disk installation had started. No automatic retry was made.\n'
+        printf 'Review /var/log/lightnas-native-install.log and /run/lightnas-installer-x.log.\n'
+        if command -v whiptail >/dev/null && [[ -s /var/log/lightnas-native-install.log ]]; then
+          whiptail --title 'Installation interrupted; review log before retrying' --textbox /var/log/lightnas-native-install.log 23 85 || true
+        fi
+        exit 1
+        ;;
+      keyboard) ;;
+    esac
   fi
-  printf '\nLightNAS: graphical session could not start; using keyboard installer.\n'
+  printf '\nLightNAS: graphical installer closed before disk work; using keyboard installer.\n'
+  printf 'Graphics diagnostics: /run/lightnas-installer-x.log and /var/log/lightnas-installer-xorg.log.\n'
 fi
 if ! command -v whiptail >/dev/null; then
   echo "Graphical environment unavailable; whiptail is missing."
