@@ -1,0 +1,20 @@
+:root{color-scheme:dark;background:#111a19;color:#edf7f4;font:16px/1.5 system-ui,sans-serif}
+main{max-width:630px;margin:auto;padding:24px}
+header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header img{width:148px;height:48px;object-fit:contain;object-position:left center}
+header span{padding:2px 9px;border:1px solid #4c766b;border-radius:999px;font-size:.75rem}
+h1{margin-bottom:4px}
+h2{font-size:1rem;margin-top:0}
+section,#status{border:1px solid #35554d;border-radius:12px;background:#192724;padding:14px;margin:12px 0}
+button,input{font:inherit;border:1px solid #73958c;border-radius:7px;padding:7px 10px;background:#142320;color:inherit}
+button:not(:disabled){cursor:pointer}
+#start:not(:disabled){background:#78e5b9;color:#112820}
+:disabled{opacity:.52}
+label{display:block;margin-top:10px}
+input{min-width:0;width:260px;max-width:100%}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#notice{color:#ffd4a1}
+
+#uploads,#nasCertificate{width:auto;margin:0 6px 12px 0}
+
+#protectedPairing[hidden]{display:none}

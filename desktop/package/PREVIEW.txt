@@ -1,0 +1,16 @@
+LightNAS Desktop • private evaluation preview
+
+Extract the whole directory and launch as your desktop user:
+  Windows: LightNAS-Desktop.cmd
+  Mac: LightNAS-Desktop.command
+  Linux: LightNAS-Desktop
+Do not run as administrator or root. The preview does not install services or
+change OS security settings. It uses a bundled upstream Electron runtime but
+still needs a compatible desktop OS. The Linux launcher accepts --smoke-test
+for a disconnected startup check.
+
+These are not signed installers. Do not override device security policies.
+The preview opens in disconnected mode unless explicitly configured for a
+disposable test NAS. It does not connect to or update an existing appliance
+automatically. Do not use production data or credentials. No OS sign-in
+startup or Finder/File Explorer integration. See the bundled license notices.

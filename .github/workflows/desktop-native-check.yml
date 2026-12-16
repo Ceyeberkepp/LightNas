@@ -1,0 +1,274 @@
+name: Desktop native preview checks
+
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'src/desktop-*.mjs'
+      - 'test/desktop-*.test.mjs'
+      - 'test-support/desktop-*.mjs'
+      - 'public/assets/lightnas-logo.png'
+      - '.github/workflows/desktop-native-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Launch window and verify pairing and transfers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'desktop-electron.zip'
+          $runtime = Join-Path $env:RUNNER_TEMP 'desktop-electron'
+          Invoke-WebRequest -Uri 'https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-win32-x64.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -ne '911cf1d9f6f0af55971f53a3e316b5c22706eaba6c54095f976446932c3cfd82') {
+            throw 'Electron archive SHA-256 mismatch.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $runtime
+          $env:LIGHTNAS_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          if (-not (Test-Path -LiteralPath $env:LIGHTNAS_TEST_OPENSSL)) { throw 'Git for Windows OpenSSL not found.' }
+          node test-support/desktop-native-check.mjs (Join-Path $runtime 'electron.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the extracted Windows ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
+          if (-not (Test-Path -LiteralPath $bash)) { throw 'Git Bash not found.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'desktop-electron.zip'
+          $preview = Join-Path $env:RUNNER_TEMP 'lightnas-desktop-preview-win-x64.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'desktop-packaged'
+          & $bash desktop/package/portable.sh win-x64 ($zip.Replace('\','/')) ($preview.Replace('\','/'))
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath $preview -DestinationPath $folder
+          $package = Join-Path $folder 'lightnas-desktop-preview-win-x64'
+          $env:LIGHTNAS_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          $env:LIGHTNAS_TEST_PACKAGED_DESKTOP_APP = Join-Path $package 'app'
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'packaged-appdata'
+          New-Item -ItemType Directory -Path $env:APPDATA | Out-Null
+          & (Join-Path $package 'LightNAS-Desktop.cmd') --smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $package 'runtime\electron.exe') --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install, exercise, and uninstall Windows Desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            # Disposable GitHub runner only. Keep Chocolatey's package checksum checks enabled.
+            choco install nsis --version=3.13.0 --yes --no-progress --source 'https://community.chocolatey.org/api/v2/'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install NSIS on the Windows runner.' }
+          }
+          if (-not (Test-Path -LiteralPath $compiler)) { throw 'NSIS compiler not found after provisioning.' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'desktop-packaged\lightnas-desktop-preview-win-x64'
+          $setup = Join-Path $env:RUNNER_TEMP 'LightNAS-Desktop-Setup.exe'
+          $manifest = Join-Path $env:RUNNER_TEMP 'desktop-uninstall.nsh'
+          python desktop/package/windows-setup-manifest.py $bundle | Set-Content -Encoding ascii -LiteralPath $manifest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $compiler /V2 "/DOUTPUT=$setup" "/DBUNDLE=$bundle" "/DUNINSTALL_MANIFEST=$manifest" desktop/package/windows-setup.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Join-Path $env:LOCALAPPDATA 'LightNAS Desktop'
+          if (Test-Path -LiteralPath $installed) { throw 'Unexpected previous install.' }
+          $process = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw 'Desktop installation failed.' }
+          $source = Join-Path $installed 'app'
+          $runtime = Join-Path $installed 'runtime\electron.exe'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'LightNAS Desktop.lnk'
+          if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut missing.' }
+          $env:LIGHTNAS_TEST_OPENSSL = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
+          $env:LIGHTNAS_TEST_PACKAGED_DESKTOP_APP = $source
+          foreach ($relative in @('app\desktop\window\main.mjs', 'app\desktop\window\open-window.mjs', 'app\desktop\window\index.html', 'runtime\electron.exe')) {
+            $installedHash = (Get-FileHash -LiteralPath (Join-Path $installed $relative) -Algorithm SHA256).Hash
+            $bundleHash = (Get-FileHash -LiteralPath (Join-Path $bundle $relative) -Algorithm SHA256).Hash
+            if ($installedHash -ne $bundleHash) { throw "Installed payload differs: $relative" }
+          }
+          # Electron is a GUI executable; direct invocation need not wait in PowerShell.
+          $smoke = Join-Path $source 'desktop\window\smoke.mjs'
+          $windowTest = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}"' -f $smoke) -PassThru -Wait
+          if ($windowTest.ExitCode -ne 0) { throw 'Installed window failed to start.' }
+          $sync = Join-Path (Get-Location) 'test-support\desktop-window-sync-smoke.mjs'
+          $syncTest = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}" --portable-fixture --test-first-run' -f $sync) -PassThru -Wait
+          if ($syncTest.ExitCode -ne 0) { throw 'Installed sync test failed.' }
+          $syncWrite = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}" --portable-fixture --test-first-run --test-upload-opt-in' -f $sync) -PassThru -Wait
+          if ($syncWrite.ExitCode -ne 0) { throw 'Installed two-way new-file sync test failed.' }
+          $env:LIGHTNAS_TEST_VAULT_ID = [guid]::NewGuid().ToString()
+          $env:LIGHTNAS_TEST_VAULT_ROOT = Join-Path $env:RUNNER_TEMP ('lightnas-native-vault-' + $env:LIGHTNAS_TEST_VAULT_ID)
+          New-Item -ItemType Directory -Path $env:LIGHTNAS_TEST_VAULT_ROOT | Out-Null
+          $vaultEntry = Join-Path (Get-Location) 'test-support\desktop-native-vault-smoke.mjs'
+          try {
+            foreach ($phase in 'save', 'reopen') {
+              $env:LIGHTNAS_TEST_VAULT_PHASE = $phase
+              $vaultTest = Start-Process -FilePath $runtime -ArgumentList ('--disable-gpu "{0}"' -f $vaultEntry) -PassThru -Wait
+              if ($vaultTest.ExitCode -ne 0) { throw "Installed saved pairing check ($phase) failed." }
+            }
+          } finally {
+            Remove-Item -LiteralPath $env:LIGHTNAS_TEST_VAULT_ROOT -Recurse -Force
+          }
+          $retained = Join-Path $installed 'app\not-installed.txt'
+          Set-Content -LiteralPath $retained -Value 'keep this'
+          $uninstall = Join-Path $installed 'Uninstall.exe'
+          Start-Process -FilePath $uninstall -ArgumentList '/S' -Wait
+          if ((Test-Path -LiteralPath $runtime) -or (Test-Path -LiteralPath $shortcut)) { throw 'Uninstall left installed files or shortcuts.' }
+          if ((Get-Content -LiteralPath $retained) -ne 'keep this') { throw 'Uninstall touched an unmanaged file.' }
+
+
+  macos:
+    name: macos-${{ matrix.arch }}
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            machine: arm64
+            runner: macos-15
+            sha256: 6ccded869a1211225ae94258a0988429fe02aedbdafd979e09fb91c9445a01b3
+          - arch: x64
+            machine: x86_64
+            runner: macos-15-intel
+            sha256: 1c1610dd4f2176690ad8b89a4db62f1beef155c05db372bd5c5c4493f5bc3091
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Verify native window, file transfers, and protected pairing
+        shell: bash
+        env:
+          ELECTRON_ARCH: ${{ matrix.arch }}
+          ELECTRON_SHA256: ${{ matrix.sha256 }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          zip="$RUNNER_TEMP/desktop-electron.zip"
+          runtime="$RUNNER_TEMP/desktop-electron"
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-darwin-${ELECTRON_ARCH}.zip" -o "$zip"
+          printf '%s  %s\n' "$ELECTRON_SHA256" "$zip" | shasum -a 256 -c -
+          ditto -x -k "$zip" "$runtime"
+          node test-support/desktop-native-check.mjs "$runtime/Electron.app/Contents/MacOS/Electron"
+
+      - name: Install from the macOS disk image and verify the copied bundle
+        shell: bash
+        env:
+          ELECTRON_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/desktop-electron.zip"
+          runtime="$RUNNER_TEMP/desktop-electron/Electron.app/Contents/MacOS/Electron"
+          dmg="$RUNNER_TEMP/LightNAS Desktop.dmg"
+          volume=$(mktemp -d "$RUNNER_TEMP/lightnas-volume.XXXXXX")
+          apps="$RUNNER_TEMP/Installed Applications"
+          mkdir "$apps"
+          bounded() {
+            python3 - "$@" <<'PY'
+          import subprocess, sys
+          seconds, command = int(sys.argv[1]), sys.argv[2:]
+          try:
+              sys.exit(subprocess.run(command, timeout=seconds, stdin=subprocess.DEVNULL).returncode)
+          except subprocess.TimeoutExpired:
+              sys.exit(f"Timed out after {seconds}s: {command[0]} {command[1] if len(command) > 1 else ''}")
+          PY
+          }
+          mounted=false
+          cleanup() {
+            if [[ "$mounted" == true ]]; then
+              bounded 25 hdiutil detach "$volume" || true
+            fi
+          }
+          trap cleanup EXIT
+          echo 'Building and verifying the disk image'
+          bounded 240 bash desktop/package/macos-dmg.sh "$ELECTRON_ARCH" "$zip" "$dmg"
+          echo 'Mounting the read-only disk image'
+          bounded 90 hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume"
+          mounted=true
+          test "$(readlink "$volume/Applications")" = /Applications
+          installed="$apps/LightNAS Desktop.app"
+          echo 'Copying the app out of the mounted image'
+          bounded 60 ditto "$volume/LightNAS Desktop.app" "$installed"
+          echo 'Detaching the disk image'
+          bounded 45 hdiutil detach "$volume"
+          mounted=false
+          echo 'Verifying the signature of the installed copy'
+          bounded 60 codesign --verify --deep --strict "$installed"
+          export LIGHTNAS_TEST_PACKAGED_DESKTOP_APP="$installed/Contents/Resources/app"
+          cmp desktop/pairing-vault.mjs "$LIGHTNAS_TEST_PACKAGED_DESKTOP_APP/desktop/pairing-vault.mjs"
+          echo 'Launching the copied application'
+          python3 - "$installed/Contents/MacOS/Electron" "$RUNNER_TEMP/installed-lightnas.log" <<'PY'
+          import pathlib, subprocess, sys
+          binary, log = sys.argv[1], pathlib.Path(sys.argv[2])
+          with log.open("wb") as output:
+              app = subprocess.Popen([binary, "--disable-gpu"], stdin=subprocess.DEVNULL,
+                                     stdout=output, stderr=subprocess.STDOUT)
+              try:
+                  app.wait(timeout=4)
+              except subprocess.TimeoutExpired:
+                  app.terminate()
+                  try:
+                      app.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      app.kill()
+                      app.wait()
+                  if b"LightNAS Desktop could not open its window" not in log.read_bytes():
+                      sys.exit(0)
+          print(log.read_text(errors="replace"), file=sys.stderr)
+          sys.exit("The installed app did not stay open")
+          PY
+          echo 'Running the installed window and transfer checks'
+          bounded 60 "$runtime" --disable-gpu "$LIGHTNAS_TEST_PACKAGED_DESKTOP_APP/desktop/window/smoke.mjs"
+          bounded 60 "$runtime" --disable-gpu test-support/desktop-window-sync-smoke.mjs --portable-fixture --test-first-run --test-upload-opt-in
+
+  linux-x64:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Verify desktop transfers through Linux NAS handlers and on-disk grants
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/desktop-electron.zip"
+          runtime="$RUNNER_TEMP/desktop-electron"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-linux-x64.zip -o "$zip"
+          printf '%s  %s\n' '12d485d751fd7b301898d7186704f8826e639d9d246be12edc7f3bb0090e768d' "$zip" | sha256sum -c -
+          unzip -q "$zip" -d "$runtime"
+          # Ubuntu can restrict unprivileged user namespaces. Install only the
+          # pinned Chromium runtime under a root-owned runner directory and
+          # configure its official helper; do not disable the sandbox.
+          sandbox_runtime="$(sudo mktemp -d /opt/lightnas-ci-electron.XXXXXXXX)"
+          sudo chmod 0755 "$sandbox_runtime"
+          sudo cp -a --no-preserve=ownership "$runtime/." "$sandbox_runtime/"
+          sudo chmod 4755 "$sandbox_runtime/chrome-sandbox"
+          test "$(stat -c '%u:%g:%a' "$sandbox_runtime/chrome-sandbox")" = '0:0:4755'
+          node test-support/desktop-native-check.mjs "$sandbox_runtime/electron"
+          # Validate the product archive as well as the source checkout.
+          preview="$RUNNER_TEMP/lightnas-desktop-preview.tar.gz"
+          bash desktop/package/linux-x64.sh "$zip" "$preview"
+          mkdir "$RUNNER_TEMP/desktop-packaged"
+          tar -xf "$preview" -C "$RUNNER_TEMP/desktop-packaged"
+          packed="$RUNNER_TEMP/desktop-packaged/lightnas-desktop-preview-linux-x64/app"
+          cmp desktop/pairing-vault.mjs "$packed/desktop/pairing-vault.mjs"
+          mkdir -m 700 "$RUNNER_TEMP/packaged-config" "$RUNNER_TEMP/packaged-cache"
+          XDG_CONFIG_HOME="$RUNNER_TEMP/packaged-config" XDG_CACHE_HOME="$RUNNER_TEMP/packaged-cache" \
+            "$sandbox_runtime/electron" --disable-gpu --ozone-platform=headless "$packed/desktop/window/smoke.mjs"
+          npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
+          LIGHTNAS_TEST_PACKAGED_DESKTOP_APP="$packed" XDG_CONFIG_HOME="$RUNNER_TEMP/packaged-config" XDG_CACHE_HOME="$RUNNER_TEMP/packaged-cache" \
+            "$sandbox_runtime/electron" --disable-gpu --ozone-platform=headless test-support/desktop-packaged-appliance-smoke.mjs
+          LIGHTNAS_TEST_PACKAGED_DESKTOP_APP="$packed" XDG_CONFIG_HOME="$RUNNER_TEMP/packaged-config" XDG_CACHE_HOME="$RUNNER_TEMP/packaged-cache" \
+            "$sandbox_runtime/electron" --disable-gpu --ozone-platform=headless test-support/desktop-packaged-appliance-smoke.mjs --test-upload-opt-in

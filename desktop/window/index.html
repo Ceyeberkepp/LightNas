@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>LightNAS Desktop</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header><img src="../../public/assets/lightnas-logo.png" alt="LightNAS"><span>Desktop preview</span></header>
+    <h1>Your LightNAS folder</h1>
+    <p>Pair this computer, choose a local folder, then start syncing. Downloads only by default. You can opt in to sending new files to LightNAS. Sync does not overwrite or delete existing files.</p>
+    <p id="status" role="status">Checking desktop setup…</p>
+    <section id="setup" aria-label="Connect to LightNAS" hidden>
+      <h2>Connect to your NAS</h2>
+      <p>Use the HTTPS address and share ID given by your LightNAS administrator. This connection lasts until you close the app.</p>
+      <label for="nasAddress">NAS HTTPS address</label>
+      <input id="nasAddress" type="url" placeholder="https://nas.example" maxlength="1024" autocomplete="off" spellcheck="false">
+      <label for="nasShare">Share ID</label>
+      <input id="nasShare" maxlength="512" autocomplete="off" spellcheck="false">
+      <label><input id="nasCertificate" type="checkbox"> Use the NAS public certificate file</label>
+      <p>Use this only if your administrator gave you a trusted certificate for this NAS. Never select a private key.</p>
+      <div><button id="configure" disabled>Use this NAS…</button></div>
+    </section>
+    <section aria-label="Pair this computer">
+      <h2>1. Pair this computer</h2>
+      <label><input id="uploads" type="checkbox" disabled> Allow new-file uploads</label>
+      <button id="begin" disabled>Generate pairing request</button>
+      <pre id="request" hidden></pre>
+      <button id="selectRequest" type="button" hidden>Select pairing request</button>
+      <p id="copyRequestHint" hidden>Copy the selected text, then paste it into Desktop sync preview in NAS Settings.</p>
+      <label for="approval">NAS approval ID</label>
+      <div class="row"><input id="approval" maxlength="36" autocomplete="off" spellcheck="false" disabled>
+      <button id="approve" disabled>Pair</button></div>
+      <div class="row" id="protectedPairing" hidden>
+        <button id="remember" disabled>Remember device…</button>
+        <button id="forget" disabled>Forget pairing…</button>
+      </div>
+      <p id="pairingState" role="status" hidden></p>
+    </section>
+    <section aria-label="Choose a folder and start sync">
+      <h2>2. Set up sync</h2>
+      <div class="row"><button id="folder" disabled>Choose folder…</button>
+      <button id="openFolder" disabled>Open folder</button>
+      <button id="start" disabled>Start sync</button><button id="stop" disabled>Stop</button></div>
+    </section>
+    <section id="reviewPanel" aria-label="Review held edits" hidden>
+      <label for="reviewFile">NAS version to save</label>
+      <div class="row"><select id="reviewFile"></select>
+      <button id="review" disabled>Save NAS copy…</button></div>
+    </section>
+    <p id="notice" role="alert"></p>
+  </main>
+  <script src="./ui.js" defer></script>
+</body>
+</html>

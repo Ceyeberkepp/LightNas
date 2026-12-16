@@ -1,8 +1,10 @@
+import {configureDesktopSamplePreview} from './desktop-preview-config.mjs';
 import {defaultRegional,validatedRegional} from '../public/regional-preferences.js';
 import {createTakeoutJob} from './google-photos-takeout-job.mjs';
 import {complianceReadiness} from './compliance-readiness.mjs';
 import {createHostS3BackupApproval} from './s3-backup-approval.mjs';
 import {createHostS3BackupProbe} from './s3-backup-host.mjs';
+import {createDesktopServerPreview,desktopPreviewPaths} from './desktop-server-preview.mjs';
 import {ldsStatus} from './lds-status.mjs';
 import {localLdsLiveMount} from './local-host.mjs';
 import {createLdsManagement} from './lds-management.mjs';
@@ -3282,6 +3284,23 @@ export function createServer(options = {}) {
   // Authenticated 2 MiB file chunks have their own bounded per-peer budget;
   // normal API calls remain capped at 240/min and cannot be starved by uploads.
   const apiRateAllowed = createApiRateLimiter();
+  let desktopPreview;
+  const loadDesktopPreview=()=>{
+    desktopPreview??=createDesktopServerPreview(options.desktopPreview,req=>{
+      if (req.headers['x-lightnas-request']!=='1' || req.headers.authorization || !sameOrigin(req)) return null;
+      const context=localContext(req);
+      return context?.isAdmin ? context.username : null;
+    },(req,origin)=>{
+      if (req.headers['x-lightnas-request']!=='1' || req.headers.authorization ||
+          req.headers.host!==new URL(origin).host ||
+          (req.headers.origin && req.headers.origin!==origin) ||
+          String(req.headers['sec-fetch-site']||'').toLowerCase()==='cross-site') return null;
+      const context=localContext(req);
+      return context?.isAdmin ? context.username : null;
+    }).catch(()=>null);
+    return desktopPreview;
+  };
+
   const server = (options.tls ? https.createServer.bind(https, options.tls) : http.createServer.bind(http))(async (req, res) => {
     try {
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -3293,6 +3312,13 @@ export function createServer(options = {}) {
       if (url.pathname.startsWith('/api/') && !apiRateAllowed(req, authorizedChunk)) {
         return send(res, 429, { error: 'API request rate limit exceeded. Retry shortly.' },
           { 'Retry-After': '60' });
+      }
+      if (desktopPreviewPaths.has(url.pathname)) {
+        if (!options.desktopPreview || !options.tls) return send(res,404,{error:'Not found.'});
+        const preview=await loadDesktopPreview();
+        if (!preview) return send(res,503,{error:'Desktop pairing is unavailable.'});
+        if (await preview(req,res)) return;
+        return send(res,404,{error:'Not found.'});
       }
       const bearer = /^Bearer\s+/i.test(req.headers.authorization || '');
       const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
@@ -3370,7 +3396,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   const tls = certPath ? { cert: await readFile(certPath), key: await readFile(keyPath), minVersion: 'TLSv1.2' } : null;
   await recoverResumableImports();
-  createServer({ tls }).listen(port, host, () => {
+  let desktopPreview;
+  try {
+    desktopPreview=await configureDesktopSamplePreview({tls,
+      isOwner:account=>Boolean(account && store.state.config?.username===account && !store.state.config.disabled)});
+  } catch {
+    console.warn('Desktop sample preview stayed disabled. Check its HTTPS origin and private directories.');
+  }
+  createServer({ tls,desktopPreview }).listen(port, host, () => {
     console.log(`LightNAS is running at ${tls ? 'https' : 'http'}://${host}:${port}`);
     // Prime the community App Store cache shortly after boot. Fresh installs
     // often reach the UI before WAN/DNS is fully ready, so retry quietly in
