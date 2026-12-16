@@ -123,3 +123,25 @@ test('denial from an old manager does not suppress reporting to a newly trusted 
   assert.deepEqual(await reporter.tick(),{state:'reported'});
   assert.equal(f.sent.length,2);
 });
+
+test('denial from an in-flight report before stop does not poison a restarted reporter',async()=>{
+  const f=fixture();
+  let entered, release;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const response=new Promise(resolve=>{release=resolve;});
+  let calls=0;
+  const reporter=createControlCenterReporter({...f.options,send:async()=>{
+    if (++calls===1) {entered();return response;}
+    return {sent:true,status:200};
+  }});
+  reporter.start();
+  const pending=reporter.tick();
+  await started;
+  reporter.stop();
+  reporter.start();
+  release({sent:false,status:403});
+  await pending;
+  assert.deepEqual(await reporter.tick(),{state:'reported'});
+  assert.equal(calls,2);
+  reporter.stop();
+});
