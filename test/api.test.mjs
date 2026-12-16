@@ -39,6 +39,58 @@ test('LightNAS 0.12 setup and owner APIs', async context => {
   assert.ok(overview.appliance.permissions.includes('vms.manage'));
   assert.ok(overview.appliance.permissions.includes('network.manage'));
 
+  const supportUrl = `${base}/api/support`;
+  assert.equal((await apiFetch(supportUrl+'/status')).status,401);
+  const support = await apiFetch(supportUrl+'/status',{headers:{Cookie:cookie}});
+  assert.equal(support.status,200);
+  const supportStatus=await support.json();
+  assert.equal(supportStatus.available,false);
+  assert.deepEqual(supportStatus.guides,[]);
+  assert.equal((await apiFetch(supportUrl+'/tickets',{headers:{Cookie:cookie}})).status,403);
+  assert.equal((await apiFetch(supportUrl+'/tickets',{
+    method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},
+    body:JSON.stringify({subject:'Example',description:'Not sent',severity:3})
+  })).status,403);
+
+  const compliance = `${base}/api/admin/compliance?profile=hipaa`;
+  assert.equal((await apiFetch(compliance)).status,401);
+  const check = await apiFetch(compliance,{headers:{Cookie:cookie}});
+  assert.equal(check.status,200);
+  assert.equal(check.headers.get('cache-control'),'no-store');
+  const evidence = await check.json();
+  assert.equal(evidence.profile,'hipaa');
+  assert.equal(evidence.checks.find(c => c.id === 'transport').result,'not-verified');
+  assert.equal(evidence.checks.find(c => c.id === 'transport').reference,'45 CFR § 164.312(e)(1)');
+  const school = await apiFetch(`${base}/api/admin/compliance?profile=ferpa`,{headers:{Cookie:cookie}});
+  assert.equal(school.status,200);
+  const schoolEvidence = await school.json();
+  assert.ok(schoolEvidence.checks.some(c => c.id === 'ferpa-disclosure'));
+  assert.ok(schoolEvidence.checks.every(c => c.result === 'manual-review'));
+  assert.equal((await apiFetch(`${base}/api/admin/compliance?profile=unknown`,{headers:{Cookie:cookie}})).status,400);
+  const mountPath = `${base}/api/lds/mount`;
+  assert.equal((await apiFetch(mountPath)).status,401);
+  for (const [input, expected] of [[{operation:'mount'},400],[{operation:'mount',confirm:true,binding:'0'.repeat(64)},409]]) {
+    response = await apiFetch(mountPath,{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(input)});
+    assert.equal(response.status,expected);
+  }
+  const clusterPath = `${base}/api/lds/cluster`;
+  response = await apiFetch(clusterPath);
+  assert.equal(response.status, 401);
+  response = await apiFetch(clusterPath, { headers: { Cookie: cookie } });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).phase, 'unconfigured');
+  response = await apiFetch(clusterPath, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: false, binding: '0'.repeat(64) })
+  });
+  assert.equal(response.status, 400);
+  response = await apiFetch(clusterPath, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true, binding: '0'.repeat(64) })
+  });
+  assert.equal(response.status, 409);
+
+
   response = await apiFetch(`${base}/api/profile/avatar`, {
     method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'image/png' }, body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
   });
@@ -82,6 +134,16 @@ test('LightNAS 0.12 setup and owner APIs', async context => {
   });
   assert.equal(response.status, 200);
   const readerCookie = response.headers.get('set-cookie').split(';')[0];
+  assert.equal((await apiFetch(compliance,{headers:{Cookie:readerCookie}})).status,403);
+  assert.equal((await apiFetch(mountPath,{headers:{Cookie:readerCookie}})).status,403);
+  response = await apiFetch(clusterPath, { headers: { Cookie: readerCookie } });
+  assert.equal(response.status, 403);
+  response = await apiFetch(clusterPath, {
+    method: 'POST', headers: { Cookie: readerCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true, binding: '0'.repeat(64) })
+  });
+  assert.equal(response.status, 403);
+
   response = await apiFetch(`${base}/api/users`, { headers: { Cookie: readerCookie } });
   assert.equal(response.status, 200);
 

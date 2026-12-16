@@ -2,6 +2,7 @@ import importlib.util
 import json
 import signal
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -42,3 +43,14 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(probe.device("/dev/kvm", True), "accessible")
         ioctl.assert_called_once_with(9, probe.KVM_GET_API_VERSION, 0)
         close.assert_called_once_with(9)
+
+
+    def test_cli_reports_observations_without_claiming_a_hardware_pass(self):
+        run = subprocess.run([sys.executable, str(PATH)], check=True, text=True,
+                             capture_output=True, timeout=10)
+        report = json.loads(run.stdout)
+        self.assertEqual(report["qualification"], "preflight-only")
+        self.assertIn("architecture", report)
+        self.assertIn("status", report["node"])
+        self.assertIn("kvm", report)
+        self.assertIn("fuse", report)

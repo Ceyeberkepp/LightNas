@@ -1,4 +1,11 @@
+import {defaultRegional,validatedRegional} from '../public/regional-preferences.js';
+import {createTakeoutJob} from './google-photos-takeout-job.mjs';
+import {complianceReadiness} from './compliance-readiness.mjs';
+import {createHostS3BackupApproval} from './s3-backup-approval.mjs';
+import {createHostS3BackupProbe} from './s3-backup-host.mjs';
 import {ldsStatus} from './lds-status.mjs';
+import {localLdsLiveMount} from './local-host.mjs';
+import {createLdsManagement} from './lds-management.mjs';
 import {RuntimeCreateJobs} from './runtime-create-jobs.mjs';
 import {executeVerifiedWorkloadRestore} from './migration-restore-pipeline.mjs';
 import {preserveVerifiedApplication} from './migration-app-preserve.mjs';
@@ -65,6 +72,7 @@ import {
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
 import { licenseStatus, verifyLicense } from './license.mjs';
+import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
 import { createUpdateCheckCache, UPDATE_CHECK_INTERVAL_MS } from './update-check-cache.mjs';
 import {
@@ -84,6 +92,7 @@ import { ContainerPublisher } from './container-publish.mjs';
 import { discoverContainerApplication, probeContainerWebApplication } from './container-app-access.mjs';
 import { provisionNetworkShare, removeNetworkShare, publicShare, publicLibraryShare,publicManagedShare } from './network-shares.mjs';
 
+const ldsManagement = createLdsManagement();
 const root = fileURLToPath(new URL('..', import.meta.url));
 const publicRoot = join(root, 'public');
 const packageInfo = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
@@ -754,6 +763,7 @@ store.setActivityListener(async event => {
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
   '.bmp': 'image/bmp', '.avif': 'image/avif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
   '.m4v': 'video/x-m4v', '.ogv': 'video/ogg', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo',
@@ -990,7 +1000,7 @@ function usesDefaultBranding(config = {}) {
     .some(key => /^#[0-9a-f]{6}$/i.test(String(config[key] || '')));
 }
 
-async function api(req, res, url) {
+async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob) {
   if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, { version: SOFTWARE_VERSION, setupRequired: !store.state.config });
   if (req.method === 'GET' && url.pathname === '/api/branding') {
     const config = store.state.config || {};
@@ -1223,6 +1233,31 @@ async function api(req, res, url) {
   if (!context) return;
   const { username, account, isAdmin, permissions } = context;
 
+  if ((req.method === 'GET' && url.pathname === '/api/photos/import/takeout') ||
+      (req.method === 'POST' && ['/api/photos/import/takeout/start','/api/photos/import/takeout/cancel'].includes(url.pathname))) {
+    if (!isAdmin || context.apiToken || !context.session) return send(res,403,{error:'Administrator session required.'});
+    res.setHeader('Cache-Control','no-store');
+    if (req.method === 'GET') return send(res,200,takeoutJob ? {available:true,...takeoutJob.snapshot()} : {available:false,state:'not-configured'});
+    if (!takeoutJob) return send(res,409,{error:'Google Photos import is not configured.'});
+    const result = takeoutJob[url.pathname.endsWith('/start') ? 'start' : 'cancel'](await bodyJson(req));
+    return send(res,result.status,result.body);
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/admin/compliance') {
+    if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    const report = complianceReadiness(url.searchParams.get('profile') || '', {
+      ownerMfa: enabledMfaMethods(account).length > 0,
+      directTls: req.socket.encrypted === true,
+      negotiatedTls: req.socket.encrypted === true ? req.socket.getProtocol?.() : null,
+      updateTrustConfigured: Boolean(process.env.LIGHTNAS_UPDATE_MANIFEST_URL?.trim() && process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE?.trim()),
+      activityCount: Array.isArray(store.state.activity) ? store.state.activity.length : null,
+      backupCount: Array.isArray(store.state.backupJobs) ? store.state.backupJobs.length : null
+    });
+    if (!report) return send(res,400,{error:'Choose a supported compliance profile.'});
+    res.setHeader('Cache-Control','no-store');
+    return send(res,200,report);
+  }
+
   if (url.pathname === '/api/migration/datasets/preflight' && req.method === 'POST') {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
     return send(res,200,await preflightDatasetTransfer(await bodyJson(req)));
@@ -1429,6 +1464,16 @@ async function api(req, res, url) {
     store.addActivity('file', `Phone sync uploaded ${target}.`, 'success');
     await store.save();
     return send(res, 201, { ok: true, path: target, library: folder });
+  }
+
+  if (url.pathname === '/api/profile/regional' && ['GET','PUT'].includes(req.method)) {
+    if (context.apiToken || !context.session) return send(res,403,{error:'Regional preferences require an interactive session.'});
+    if (req.method === 'GET') return send(res,200,validatedRegional(account.regional) ?? defaultRegional);
+    const preference=validatedRegional(await bodyJson(req));
+    if (!preference) return send(res,400,{error:'Choose a supported language, display time zone, and date format.'});
+    account.regional=preference;
+    await store.save();
+    return send(res,200,preference);
   }
 
   if (req.method === 'GET' && url.pathname === '/api/profile') {
@@ -2476,6 +2521,22 @@ async function api(req, res, url) {
     return send(res, 200, result);
   }
 
+  if (url.pathname.startsWith('/api/support/')) {
+    if (context.apiToken || (!isAdmin && !hasPermission(permissions,'settings.software.manage') && !hasPermission(permissions,'settings.manage')))
+      return send(res,403,{error:'Support requires a signed-in software administrator.'});
+    const instanceId=store.state.config.instanceId;
+    const status=await licenseStatus({instanceId,version:SOFTWARE_VERSION});
+    if (req.method==='GET' && url.pathname==='/api/support/status')
+      return send(res,200,{available:status.supportAvailable,expiresAt:status.expiresAt,configured:Boolean(supportEndpoint()),guides:status.supportAvailable?SUPPORT_GUIDES:[]});
+    if (!status.supportAvailable) return send(res,403,{error:'A valid support entitlement is required.'});
+    if (req.method==='GET' && url.pathname.startsWith('/api/support/guides/'))
+      return send(res,200,await supportGuide(url.pathname.slice('/api/support/guides/'.length)));
+    if (url.pathname==='/api/support/tickets' && ['GET','POST'].includes(req.method))
+      return send(res,req.method==='POST'?201:200,await supportTickets({instanceId,
+        input:req.method==='POST'?await bodyJson(req):undefined}));
+    return send(res,404,{error:'Support endpoint not found.'});
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/software') {
     if (!isAdmin && !permissions.includes('system.view') && !hasPermission(permissions, 'settings.software.view') && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software settings permission is required.' });
     const local = await localSoftwareStatus(false);
@@ -2493,6 +2554,37 @@ async function api(req, res, url) {
     store.addActivity('update', 'LightNAS software update was started.', 'info');
     await store.save();
     return send(res, 202, result);
+  }
+
+  if (req.method === 'POST' && ['/api/backups/s3/recovery/list', '/api/backups/s3/recovery/details', '/api/backups/s3/recovery/download', '/api/backups/s3/recovery/verify'].includes(url.pathname)) {
+    if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
+    if (!s3BackupApproval) return send(res, 409, { error: 'Native S3 recovery is not configured on this appliance.' });
+    const action = url.pathname.split('/').at(-1);
+    const result = await s3BackupApproval[action](context.session, await bodyJson(req));
+    if (!result.bytes) return send(res, result.status, result.body);
+    const encodedName = encodeURIComponent(result.name).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="lightnas-restore"; filename*=UTF-8''${encodedName}`,
+      'Content-Length': result.bytes.length,
+      'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    });
+    return res.end(result.bytes);
+  }
+
+  if (req.method === 'POST' && ['/api/backups/s3/preview', '/api/backups/s3/run'].includes(url.pathname)) {
+    if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
+    if (!s3BackupApproval?.fileJobsEnabled) return send(res, 409, { error: 'Native S3 file jobs are not configured on this appliance.' });
+    const action = url.pathname.endsWith('/preview') ? 'preview' : 'execute';
+    const result = await s3BackupApproval[action](context.session, await bodyJson(req));
+    return send(res, result.status, result.body);
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/backups/s3/check') {
+    if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
+    if (Object.keys(await bodyJson(req)).length) return send(res, 400, { error: 'Use the S3 destination configured on the host.' });
+    return send(res, 200, await checkS3BackupDestination());
   }
 
   if (req.method === 'GET' && url.pathname === '/api/backups/jobs') {
@@ -2598,6 +2690,8 @@ async function api(req, res, url) {
         performanceTabsTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsTextColor || '')) ? store.state.config.performanceTabsTextColor : (store.state.config.contentTextColor || '#242b32'),
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
+        ...(!context.apiToken ? {regional:validatedRegional(account.regional) ?? defaultRegional} : {}),
+        ...(isAdmin && !context.apiToken && context.session && s3BackupApproval ? { nativeS3Recovery: true, ...(s3BackupApproval.fileJobsEnabled ? { nativeS3FileJobs: true } : {}) } : {}),
         permissions,
         timezone: store.state.config.timezone,
         avatar: Boolean(account.avatarExt),
@@ -2613,6 +2707,33 @@ async function api(req, res, url) {
         ...store.state.shares.map(share => publicShare(share, system?.network?.primaryIpv4 || String(req.headers.host || '').split(':')[0] || 'lightnas'))
       ], activity: store.state.activity.slice(0, 8)
     });
+  }
+  if (url.pathname === '/api/lds/cluster' && ['GET', 'POST'].includes(req.method)) {
+    if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    if (req.method === 'GET') return send(res,200,await ldsManagement.status());
+    const input = await bodyJson(req);
+    if (input.confirm !== true || typeof input.binding !== 'string' || !/^[0-9a-f]{64}$/.test(input.binding))
+      return send(res,400,{error:'Run the LDS setup checks and confirm initialization.'});
+    const result = await ldsManagement.init(input.binding);
+    return send(res,result.status,result.error ? {error:result.error} : result.cluster);
+  }
+  if (url.pathname === '/api/lds/mount' && ['GET', 'POST'].includes(req.method)) {
+    if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    if (req.method === 'GET') {
+      const [mount, cluster] = await Promise.all([localLdsLiveMount(), ldsManagement.status()]);
+      const canMount = mount.available && mount.state === 'unmounted' &&
+        cluster.phase === 'initialized' && cluster.reachable >= cluster.required;
+      return send(res,200,{...mount,canMount,binding:canMount ? cluster.binding : undefined});
+    }
+    const input = await bodyJson(req);
+    if (!['mount','unmount'].includes(input.operation) || input.confirm !== true)
+      return send(res,400,{error:'Confirm the LDS mount operation.'});
+    if (input.operation === 'mount') {
+      const cluster = await ldsManagement.status();
+      if (cluster.phase !== 'initialized' || cluster.reachable < cluster.required || input.binding !== cluster.binding)
+        return send(res,409,{error:'Refresh LDS: the initialized cluster and write quorum must be available.'});
+    }
+    return send(res,200,await localLdsLiveMount(input.operation,input.binding));
   }
   if (req.method === 'GET' && url.pathname === '/api/lds/status') {
     if (!requirePermission(res, permissions, 'storage.view')) return;
@@ -3156,6 +3277,9 @@ function bridgeWebSocketToProcess(ws, process) {
 }
 
 export function createServer(options = {}) {
+  const checkS3BackupDestination = createHostS3BackupProbe(options.s3Backup);
+  const s3BackupApproval = createHostS3BackupApproval(options.s3Backup);
+  const takeoutJob = createTakeoutJob(options.takeout);
   // Authenticated 2 MiB file chunks have their own bounded per-peer budget;
   // normal API calls remain capped at 240/min and cannot be starved by uploads.
   const apiRateAllowed = createApiRateLimiter();
@@ -3176,7 +3300,7 @@ export function createServer(options = {}) {
       const hostileOrigin = Boolean(req.headers.origin) && !sameOrigin(req);
       if (url.pathname.startsWith('/api/') && !bearer && (hostileOrigin || fetchSite === 'cross-site')) send(res, 403, { error: 'Cross-site API requests are not allowed.' });
       else if (url.pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(req.method) && req.headers['x-lightnas-request'] !== '1' && !bearer) send(res, 403, { error: 'This request must originate from the LightNAS interface or use a scoped API token.' });
-      else if (url.pathname.startsWith('/api/')) await api(req, res, url);
+      else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob);
       else await staticAsset(req, res, url);
     } catch (error) {
       const status = error.status || ({ ENOENT: 404, EEXIST: 409, ENOTEMPTY: 409, EACCES: 403 }[error.code] || 500);

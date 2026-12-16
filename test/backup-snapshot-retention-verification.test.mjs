@@ -1,7 +1,7 @@
 import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
 import {ProtectionAdapter} from '../src/storage-agent/protection.js';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,chmodSync} from 'node:fs';
@@ -394,4 +394,78 @@ test('deterministic replacement after final identity read survives fresh-adapter
   assert.ok([...live.values()].every(guid=>guid===String(90000+attempt)));
   assert.deepEqual(commands.map(c=>c.args[0]),['snapshot']);
  }
+});
+
+test('verified offsite snapshot evidence is persisted, bound to the pinned profile and never implies a restore',async()=>{
+ const {adapter,impact}=isolatedJob({replication:true});
+ adapter.retentionDelete=null;
+ const profile={name:'RemoteBackup',host:'backup.example',user:'backup',port:22,hostKeyFingerprint:digest(FIXTURE_HOST_KEY),keyFingerprint:digest(FIXTURE_KEY)};
+ const target='backup/data';
+ impact.context.task.target=target;
+ impact.context.task.schedule={frequency:'on-demand'};
+ impact.context.profile=profile;
+ const snapshot=created.split('@')[1],remoteSnapshot=target+'/'+snapshot+'@'+snapshot;
+ impact.context.remoteVerification.snapshot=remoteSnapshot;
+ impact.context.remoteVerification.target.args[impact.context.remoteVerification.target.args.length-1]='zfs get -H -o value guid '+remoteSnapshot;
+ const result=await adapter.apply(impact);
+ assert.equal(result.retention.status,'deferred');
+ assert.equal(result.verifiedReplica.guid,'81234567');
+ assert.equal(result.verifiedReplica.remoteSnapshot,remoteSnapshot);
+ await adapter.record('BackupTask',{status:'succeeded',verifiedReplica:result.verifiedReplica});
+ // Simulate a later unsuccessful backup. The historical verified point stays.
+ await adapter.record('BackupTask',{status:'failed'});
+ const reopened=new ProtectionAdapter({dir:FIXTURE_DIR,run:()=>assert.fail('Inventory must not contact an appliance')});
+ const registry={tasks:[impact.context.task],replicationProfiles:[profile]};
+ reopened.registry=async()=>registry;
+ let [task]=(await reopened.inventory()).tasks;
+ assert.equal(task.runtime.status,'failed');
+ assert.equal(task.runtime.verifiedReplica,undefined);
+ assert.deepEqual(task.recovery,{state:'verified-at-backup',sourceSnapshot:created,remoteSnapshot,guid:'81234567',verifiedAt:result.verifiedReplica.verifiedAt});
+ let checked=0,keyFile,hostFile;
+ let stdout='81234567\n',ok=true,changeDuringQuery=false;
+ reopened.run=async (bin,args,timeout)=>{
+  checked++;
+  assert.equal(bin,'/usr/bin/ssh');
+  assert.equal(timeout,20000);
+  assert.ok(args.includes('StrictHostKeyChecking=yes'));
+  assert.ok(args.includes('IdentityAgent=none'));
+  assert.equal(args.at(-2),'backup@backup.example');
+  assert.equal(args.at(-1),'zfs get -H -o value guid '+remoteSnapshot);
+  keyFile=args[args.indexOf('-i')+1];
+  hostFile=args.find(arg=>arg.startsWith('UserKnownHostsFile=')).slice('UserKnownHostsFile='.length);
+  assert.match(keyFile,/^\/dev\/shm\/lightnas-credential-run-/);
+  assert.equal(await readFile(keyFile,'utf8'),FIXTURE_KEY);
+  assert.equal(await readFile(hostFile,'utf8'),FIXTURE_HOST_KEY);
+  if(changeDuringQuery)registry.replicationProfiles=[{...profile,host:'new-site.example'}];
+  return {ok,stdout};
+ };
+ const match=await reopened.checkOffsiteRecovery('BackupTask');
+ assert.equal(match.state,'snapshot-verified');
+ assert.deepEqual(match.evidence,task.recovery);
+ await assert.rejects(readFile(keyFile),{code:'ENOENT'});
+ await assert.rejects(readFile(hostFile),{code:'ENOENT'});
+ stdout='81234568\n';
+ assert.equal((await reopened.checkOffsiteRecovery('BackupTask')).state,'snapshot-mismatch');
+ stdout='81234567\nextra output';
+ assert.equal((await reopened.checkOffsiteRecovery('BackupTask')).state,'unavailable');
+ ok=false;
+ assert.equal((await reopened.checkOffsiteRecovery('BackupTask')).state,'unavailable');
+ ok=true;stdout='81234567\n';changeDuringQuery=true;
+ assert.equal((await reopened.checkOffsiteRecovery('BackupTask')).state,'changed');
+ changeDuringQuery=false;registry.replicationProfiles=[profile];
+ const knownPath=join(FIXTURE_DIR,'protection','RemoteBackup.known_hosts');
+ try{
+  await writeFile(knownPath,'changed pinned key');
+  assert.equal((await reopened.checkOffsiteRecovery('BackupTask')).state,'profile-unavailable');
+  assert.equal(checked,5);
+ }finally{await writeFile(knownPath,FIXTURE_HOST_KEY);}
+
+ registry.replicationProfiles=[{...profile,hostKeyFingerprint:digest('replacement host key')}];
+ [task]=(await reopened.inventory()).tasks;
+ assert.deepEqual(task.recovery,{state:'not-verified'});
+ assert.equal((await reopened.checkOffsiteRecovery('BackupTask')).state,'not-verified');
+ registry.replicationProfiles=[profile];
+ await reopened.record('BackupTask',{verifiedReplica:{...result.verifiedReplica,remoteSnapshot:'wrong/snapshot@backup'}});
+ [task]=(await reopened.inventory()).tasks;
+ assert.deepEqual(task.recovery,{state:'not-verified'});
 });

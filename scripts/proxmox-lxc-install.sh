@@ -56,18 +56,72 @@ wait_for_stopped() {
   return 1
 }
 
-features="$(sed -n 's/^features: //p' <<<"$config" | head -1)"
-for option in nesting keyctl mknod; do
-  if [[ $features =~ (^|,)${option}=[01](,|$) ]]; then
-    features="$(sed -E "s/(^|,)${option}=[01]/\\1${option}=1/" <<<"$features")"
-  else
-    features="${features:+$features,}${option}=1"
+# This is a device/tools preflight, not a mount or a permission check.
+report_guest_lds_fuse() {
+  local result
+  if ! result="$(pct exec "$ctid" -- sh -c '
+    if [ ! -c /dev/fuse ]; then
+      printf "%s\n" missing-device
+    elif [ ! -x /usr/bin/fusermount3 ]; then
+      printf "%s\n" missing-tools
+    else
+      printf "%s\n" detected
+    fi
+  ')"; then
+    result=unknown
   fi
-done
+  case "$result" in
+    detected)
+      echo "LDS: /dev/fuse and fusermount3 detected inside LXC $ctid. Mount permission has not been tested."
+      ;;
+    missing-device)
+      echo "WARNING: LDS mounts unavailable: /dev/fuse is missing inside LXC $ctid. Check host FUSE and the container's fuse=1 feature." >&2
+      ;;
+    missing-tools)
+      echo "WARNING: LDS mounts unavailable: fusermount3 is missing inside LXC $ctid. Repair the guest's fuse3 package." >&2
+      ;;
+    *)
+      echo "WARNING: LDS FUSE readiness could not be verified inside LXC $ctid." >&2
+      ;;
+  esac
+}
+
+# Preserve all operator-selected flags and change only the required keys.
+enable_container_features() {
+  local features="$1" option
+  shift
+  for option in "$@"; do
+    if [[ $features =~ (^|,)${option}=[01](,|$) ]]; then
+      features="$(sed -E "s/(^|,)${option}=[01](,|$)/\\1${option}=1\\2/" <<<"$features")"
+    else
+      features="${features:+$features,}${option}=1"
+    fi
+  done
+  printf '%s\n' "$features"
+}
+
+# LXC cannot load its own kernel module or grant itself a host device.
+# Use the supported pct feature instead of custom cgroup/AppArmor overrides.
+lds_fuse=0
+if [[ ! -c /dev/fuse ]]; then
+  modprobe fuse >/dev/null 2>&1 || true
+fi
+if [[ -c /dev/fuse ]]; then
+  lds_fuse=1
+else
+  echo 'WARNING: Proxmox host has no /dev/fuse. LightNAS will install, but native LDS mounts are unavailable.' >&2
+fi
+current_features="$(sed -n 's/^features: //p' <<<"$config" | head -1)"
+required_features=(nesting keyctl mknod)
+if [[ "$lds_fuse" == 1 ]]; then required_features+=(fuse); fi
+features="$(enable_container_features "$current_features" "${required_features[@]}")"
 
 if [[ "$(pct status "$ctid")" == *'status: running'* ]]; then
   echo "Stopping LXC $ctid to apply nested LightNAS capabilities..."
-  pct shutdown "$ctid" --timeout 60 || pct stop "$ctid"
+  if ! pct shutdown "$ctid" --timeout 60 --forceStop 0; then
+    echo "LXC $ctid did not shut down cleanly. No forced stop was attempted." >&2
+    exit 1
+  fi
   wait_for_stopped
 fi
 
@@ -79,7 +133,6 @@ while IFS= read -r legacy_slot; do
 done < <(grep -E '^mp[0-9]+: /var/lib/lightnas-pve,mp=/var/lib/lightnas-pve([,[:space:]]|$)' <<<"$config" | cut -d: -f1 || true)
 rm -f "/etc/lightnas-pve/clients/${ctid}.secret" 2>/dev/null || true
 
-current_features="$(sed -n 's/^features: //p' <<<"$config" | head -1)"
 if [[ "$features" != "$current_features" ]]; then
   echo "Setting LXC features: $features"
   pct set "$ctid" -features "$features"
@@ -145,7 +198,6 @@ pass_device /dev/vhost-net 0666 'VirtIO network acceleration'
 echo "Starting LXC $ctid..."
 pct start "$ctid"
 wait_for_container
-
 # The existing Proxmox net0 appears inside LightNAS as eth0. LightNAS keeps its
 # management address there and uses macvlan children for inner system LXCs.
 guest_installer="$(mktemp)"
@@ -374,6 +426,8 @@ pct exec "$ctid" -- bash -lc '
   echo "--- Proxmox storage manifest ---"
   cat /etc/lightnas/proxmox-storage.json 2>/dev/null || true
 '
+
+report_guest_lds_fuse
 
 echo "--- Nested runtime self-test ---"
 pct exec "$ctid" -- python3 -c 'import json,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect("/run/lightnas/host-agent.sock"); s.sendall(b"{\"action\":\"runtime-diagnostics\"}\n"); line=s.makefile("rb").readline(); print(json.dumps(json.loads(line), indent=2))'

@@ -1,3 +1,11 @@
+import {supportText} from './support-language.js';
+import {defaultRegional,regionalDate,regionalStrings} from './regional-preferences.js';
+import { bindTakeoutImport, takeoutImportMarkup } from './takeout-import-ui.js';
+import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
+import {makeComplianceDocumentation, makeComplianceAIBrief} from './compliance-documentation.js';
+import {dashboardComplianceSummary, workloadStatusRing} from './compliance-dashboard.js';
+import {complianceProfiles} from './compliance-profiles.js';
+import {ldsWorkspaceMarkup, renderLdsClusterOverview} from './lds-workspace.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
@@ -287,6 +295,7 @@ function featureEnabled(view, appliance = state.overview?.appliance) {
 
 function canView(view, appliance = state.overview?.appliance) {
   if (!appliance || !featureEnabled(view, appliance)) return false;
+  if (view === 'support') return supportPermission(appliance);
   if (appliance.role === 'administrator') return true;
   if(view==='kubernetes')return false;
   if(view==='lds')return (appliance.permissions || []).some(permission => ['storage.view','nav.storage'].includes(permission));
@@ -409,6 +418,7 @@ function applyApplianceBranding(appliance = state.overview?.appliance) {
 }
 
 async function showConsole() {
+  resetSupportStatus();
   $('#boot').classList.add('hidden');
   $('#auth').classList.add('hidden');
   $('#console').classList.remove('hidden');
@@ -416,6 +426,7 @@ async function showConsole() {
   window.LightNASOverview = state.overview;
   captureOverviewMetrics();
   const { appliance } = state.overview;
+  void loadSupportStatus(true);
   restoreMobileFilesCache(appliance.username);
   restoreCommunityCatalogCache(appliance.username);
   $('#mini-name').textContent = appliance.deviceNameVisible && appliance.deviceName ? appliance.deviceName : 'Online';
@@ -458,7 +469,11 @@ async function showConsole() {
   rememberStorageSignature();
   clearInterval(overviewTimer);
   overviewTimer = setInterval(async () => {
-    if (state.view !== 'home' || $('#console').classList.contains('hidden')) return;
+    if ($('#console').classList.contains('hidden')) return;
+    const supportUnlocked=syncSupportNavigation();
+    if (!supportUnlocked && state.view==='support' && $('[data-support-ticket]', $('#content'))) render('support');
+    void loadSupportStatus();
+    if (state.view !== 'home') return;
     try {
       state.overview = await request('/api/overview');
       window.LightNASOverview = state.overview;
@@ -612,17 +627,57 @@ document.addEventListener('lightnas-shares-updated', async () => {
   catch (error) { toast('Share saved. Refresh to update the list: ' + error.message); }
 });
 
-function guidedWorkflowPanel() {
-  const {cards,warnings} = guidedWorkflowModel({
-    overview:state.overview, users:state.users, runtimes:state.runtimes,
-    runtimeError:state.runtimeError, canView
-  });
-  if (!cards.length && !warnings.length) return '';
-  return `<section class="panel ln-guided-workflows" aria-label="Getting things done">
-    <div class="panel-head"><div><h2>Getting things done</h2><p class="muted">Start here or jump directly to any existing workspace.</p></div></div>
-    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><button type="button" class="secondary" data-view-link="storage">Review storage</button></div>` : ''}
-    <div class="ln-guided-grid">${cards.map(card => `<article class="ln-guided-card"><div><h3>${escapeHtml(card.title)}</h3><small>${escapeHtml(card.status)}</small></div><p>${escapeHtml(card.description)}</p><button class="secondary" type="button" data-view-link="${card.view}">${escapeHtml(card.action)} <span aria-hidden="true">→</span></button></article>`).join('')}</div>
+function dashboardComplianceContent(report, inventoryReady = true) {
+  const {hasChecks,tally,vmUnassessed,containerUnassessed} = dashboardComplianceSummary(report, state.runtimes);
+  const inventoryTotal = vmUnassessed === null || containerUnassessed === null ? null : vmUnassessed + containerUnassessed;
+  const chart = (label, vm, container) => {
+    const {vmPct, containerPct, total} = workloadStatusRing(vm, container, inventoryTotal);
+    return `<article class="ln-compliance-workload">
+      <h3>${label}</h3>
+      <div class="ln-compliance-counts"><span class="ln-compliance-vm" aria-label="VMs: ${vm ?? 'unassessed'}">${vm ?? '—'}</span>
+        <span class="ln-compliance-ct" aria-label="Containers: ${container ?? 'unassessed'}">${container ?? '—'}</span></div>
+      <div class="ln-compliance-ring" aria-hidden="true">
+        <svg viewBox="0 0 120 120" focusable="false"><g transform="rotate(-90 60 60)">
+          <circle class="ln-compliance-ring-empty" cx="60" cy="60" r="52"/>
+          ${vmPct ? `<circle class="ln-compliance-vm" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${vmPct} ${100-vmPct}"/>` : ''}
+          ${containerPct ? `<circle class="ln-compliance-ct" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${containerPct} ${100-containerPct}" stroke-dashoffset="${-vmPct}"/>` : ''}
+        </g></svg><div><b>${total ?? '—'}</b></div>
+      </div>
+    </article>`;
+  };
+  const host = hasChecks
+    ? `Appliance only: ${tally.observed} observed · ${tally.gap} gaps · ${tally.review} need review.`
+    : 'Appliance evidence unavailable.';
+  return `<div class="ln-compliance-dashboard-grid">
+      ${chart('Passed',null,null)}${chart('Failed',null,null)}${chart('Needs review',vmUnassessed,containerUnassessed)}
+    </div>
+    <div class="ln-compliance-key" aria-label="Workload colors"><span><i class="ln-compliance-vm" aria-hidden="true"></i> VMs</span><span><i class="ln-compliance-ct" aria-hidden="true"></i> Containers</span></div>
+    <p class="muted">${!inventoryReady ? 'Checking workload inventory. ' : ''}${inventoryReady && inventoryTotal === null ? 'Some workload inventory is unavailable. ' : ''}No guest assessments recorded. Host checks do not count as guest passes.</p><p class="muted">${host}</p>`;
+}
+
+function dashboardCompliancePanel() {
+  const {warnings} = guidedWorkflowModel({overview:state.overview,canView});
+  const canReview = state.overview?.appliance?.role === 'administrator';
+  if (!canReview && !warnings.length) return '';
+  return `<section class="panel ln-guided-workflows ln-compliance-dashboard" aria-labelledby="ln-dashboard-readiness-title">
+    <div class="panel-head"><div><h2 id="ln-dashboard-readiness-title">${canReview ? 'Compliance status' : 'Storage status'}</h2>
+    <p class="muted">${canReview ? 'Local evidence and workloads that still need assessment.' : 'Storage alerts for this appliance.'}</p></div>
+    ${canReview ? '<button class="panel-link" type="button" data-open-compliance-center>Open Compliance →</button>' : ''}</div>
+    ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><a class="panel-link" href="#storage">Review storage →</a></div>` : ''}
+    ${canReview ? `<div data-dashboard-compliance aria-live="polite"><p class="muted">Checking local evidence…</p>${dashboardComplianceContent(null,false)}</div>` : ''}
   </section>`;
+}
+
+let dashboardComplianceRequest = null;
+async function loadDashboardCompliance(target) {
+  if (!target) return;
+  if (!dashboardComplianceRequest) {
+    dashboardComplianceRequest = request('/api/admin/compliance?profile=baseline')
+      .catch(() => null).finally(() => {dashboardComplianceRequest=null;});
+  }
+  const guestInventory = !state.runtimes && !state.runtimeError ? loadRuntimes() : Promise.resolve();
+  const [report] = await Promise.all([dashboardComplianceRequest, guestInventory]);
+  if (target.isConnected) target.innerHTML = dashboardComplianceContent(report);
 }
 
 function homeView() {
@@ -658,7 +713,7 @@ function homeView() {
       </article>
       <section class="overview-graph-panel"><nav class="overview-graph-tabs" aria-label="Performance graph">${graphButtons}</nav>${graph}</section>
     </section>
-    ${guidedWorkflowPanel()}
+    ${dashboardCompliancePanel()}
     <section class="dashboard-grid overview-bottom-grid">
       <article class="panel overview-compute-panel"><div class="panel-head"><div><h2>Installed compute</h2><p class="muted">Virtual machines, native containers, and App Store applications.</p></div><button class="panel-link" data-view-link="containers">Open compute</button></div>${overviewComputeInventory()}</article>
       <article class="panel"><div class="panel-head"><h2>Recent activity</h2></div><div class="activity-list">${activity.length ? activity.slice(0, 5).map(item => `<div class="activity"><span class="activity-icon">${item.type === 'setup' ? '✓' : '↗'}</span><div><b>${escapeHtml(item.message)}</b><time>${relativeTime(item.timestamp)}</time></div></div>`).join('') : '<p class="muted">No recent activity.</p>'}</div></article>
@@ -1002,11 +1057,93 @@ function storageView() {
 }
 
 function ldsView() {
+  const admin = state.overview.appliance.role === 'administrator';
   return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
-    <section class="panel"><div class="panel-head"><div><h2>Filesystem and cluster readiness</h2><p class="muted">Observed status; no storage is modified by this page.</p></div></div><div id="lds-status" aria-live="polite">Checking LDS status…</div></section>
-    <section class="panel"><div class="panel-head"><div><h2>Detected attached volumes</h2><p class="muted">These are existing storage volumes, not LDS pools. Capacity may be unverified inside a container.</p></div></div>
-    <div id="lds-volumes" class="storage-list" aria-live="polite">Checking attached volumes…</div></section>
-    <section class="panel"><h2>LDS pool and replication management</h2><p>Not yet available. Creating pools, assigning devices, starting replication and enabling native write mounts require the LDS runtime integration. Existing volumes are not automatically enrolled.</p></section>`;
+    ${ldsWorkspaceMarkup(admin)}`;
+}
+
+async function loadLdsCluster(target, mountTarget) {
+  if (!target) return;
+  try {
+    const cluster = await request('/api/lds/cluster');
+    if (!target.isConnected) return;
+    const messages = {
+      unconfigured: 'No LDS cluster is connected. Set LIGHTNAS_LDS_STATE_DIR in the LightNAS service to the private namespace directory, then restart the service.',
+      'invalid-config': 'The LDS namespace configuration or certificate files could not be loaded. Check the directory, file ownership and permissions.',
+      'binding-error': 'The LDS configuration no longer matches the saved namespace. No changes were made. Restore the matching configuration or plan a migration.'
+    };
+    if (messages[cluster.phase]) {
+      target.textContent = messages[cluster.phase];
+      return;
+    }
+    target.innerHTML = renderLdsClusterOverview(cluster);
+    const form = target.querySelector('#lds-initialize');
+    if (form) form.onsubmit = async event => {
+      event.preventDefault();
+      if (!form.elements.confirmed.checked) return;
+      const button = form.querySelector('button');
+      const refresh = $('#lds-refresh');
+      button.disabled = true;
+      if (refresh) refresh.disabled = true;
+      try {
+        await request('/api/lds/cluster', { method:'POST', body:JSON.stringify({ confirm:true, binding:cluster.binding }) });
+        if (target.isConnected) {
+          await Promise.all([loadLdsCluster(target, mountTarget), loadLdsLiveMount(mountTarget)]);
+        }
+      } catch (error) {
+        if (target.isConnected) toast(error.message);
+      } finally {
+        if (button.isConnected) button.disabled = false;
+        if (refresh?.isConnected) refresh.disabled = false;
+      }
+    };
+  } catch (error) {
+    if (target.isConnected) target.textContent = 'Unable to check LDS cluster: ' + error.message;
+  }
+}
+
+const ldsMountRequests = new WeakMap();
+
+async function loadLdsLiveMount(target) {
+  if (!target?.isConnected) return;
+  const current = {};
+  ldsMountRequests.set(target, current);
+  const isCurrent = () => target.isConnected && ldsMountRequests.get(target) === current;
+  try {
+    const mount = await request('/api/lds/mount');
+    if (!isCurrent()) return;
+    const mounted = mount.state === 'mounted';
+    const details = mounted ? 'Mounted at ' + mount.mountPoint
+      : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
+      : !mount.available ? (mount.reason || 'The native client, mount service, or Linux FUSE device is unavailable.')
+      : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
+      : 'Ready to mount the initialized namespace for testing.';
+    target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
+      ? `<form id="lds-mount-action"><label><input type="checkbox" name="confirmed" required> ${mounted ? 'Files are closed and I want to unmount' : 'Use only disposable test data on this experimental mount'}</label> <button class="primary" type="submit">${mounted ? 'Unmount LDS' : 'Mount LDS'}</button></form>` : ''}`;
+    const form = target.querySelector('#lds-mount-action');
+    if (!form) return;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!form.elements.confirmed.checked) return;
+      const button = form.querySelector('button');
+      const refresh = $('#lds-refresh');
+      button.disabled = true;
+      if (refresh) refresh.disabled = true;
+      try {
+        await request('/api/lds/mount', {method:'POST', body:JSON.stringify({
+          operation:mounted ? 'unmount' : 'mount', confirm:true, binding:mount.binding
+        })});
+        await loadLdsStatus($('#lds-status'));
+      } catch (error) {
+        if (target.isConnected) toast(error.message);
+      } finally {
+        if (button.isConnected) button.disabled = false;
+        if (refresh?.isConnected) refresh.disabled = false;
+      }
+    };
+  } catch (error) {
+    if (isCurrent()) target.textContent = 'Unable to check managed LDS mount: ' + error.message;
+  }
 }
 
 async function loadLdsStatus(target) {
@@ -1017,26 +1154,23 @@ async function loadLdsStatus(target) {
     refresh.onclick = () => loadLdsStatus(target);
   }
   target.textContent = 'Checking LDS status…';
-  const volumeTarget = $('#lds-volumes');
-  if (volumeTarget) volumeTarget.textContent = 'Checking attached volumes…';
+  const mountTarget = $('#lds-live-mount');
+  const clusterCheck = Promise.all([loadLdsCluster($('#lds-cluster'), mountTarget), loadLdsLiveMount(mountTarget)]);
   try {
     const status = await request('/api/lds/status');
     if (!target.isConnected) return;
     const fuse = {present:'Detected (mount permission not verified)', absent:'Not detected', 'not-device':'Not a character device', unknown:'Unknown'}[status.fuseDevice] || 'Unknown';
     const mounts = Array.isArray(status.mounts) ? status.mounts : [];
-    const volumes = Array.isArray(status.attachedVolumes) ? status.attachedVolumes : [];
-    if (volumeTarget?.isConnected) volumeTarget.innerHTML = status.volumeInventoryAvailable
-      ? (volumes.map(volume => `<article class="storage-row"><div><h3>${escapeHtml(volume.mountPoint || volume.device || 'Volume')}</h3><p>${escapeHtml(volume.type || 'Filesystem')} · ${escapeHtml(volume.capacitySource || 'Capacity source unknown')}</p></div><span>${bytes(volume.totalBytes)} total · ${bytes(volume.availableBytes)} free</span></article>`).join('') || '<p class="muted">No attached data volumes reported.</p>')
-      : '<p class="muted">Volume inventory unavailable.</p>';
+    const mountLabel = mount => mount.mode === 'live'
+      ? (mount.readOnly ? 'Read-only live namespace' : 'Writable live namespace (experimental)')
+      : (mount.readOnly ? 'Read-only snapshot' : 'Unexpected writable snapshot');
     target.innerHTML = `<div class="storage-list"><article class="storage-row"><div><h3>Linux FUSE device</h3><p>${escapeHtml(fuse)}</p></div></article>
-      <article class="storage-row"><div><h3>Observed LDS snapshot mounts</h3><p>${status.mountInventoryAvailable ? mounts.length + ' in the appliance service mount namespace' : 'Mount inventory unavailable'}</p></div></article>
-      ${mounts.map(mount => `<article class="storage-row"><div><h3>${escapeHtml(mount.mountPoint)}</h3><p>${mount.readOnly ? 'Read-only' : 'Unexpected writable mount'}</p></div></article>`).join('')}
-      <article class="storage-row"><div><h3>Native writable filesystem</h3><p>Not integrated</p></div></article>
-      <article class="storage-row"><div><h3>Distributed replication management</h3><p>Not integrated</p></div></article></div>`;
+      <article class="storage-row"><div><h3>Observed LDS mounts</h3><p>${status.mountInventoryAvailable ? mounts.length + ' in the appliance service mount namespace' : 'Mount inventory unavailable'}</p></div></article>
+      ${mounts.map(mount => `<article class="storage-row"><div><h3>${escapeHtml(mount.mountPoint)}</h3><p>${mountLabel(mount)}</p></div></article>`).join('')}</div>`;
   } catch (error) {
     if (target.isConnected) target.textContent = 'Unable to read LDS status: ' + error.message;
-    if (volumeTarget?.isConnected) volumeTarget.textContent = 'Volume inventory unavailable.';
   } finally {
+    await clusterCheck;
     if (refresh?.isConnected) refresh.disabled = false;
   }
 }
@@ -1763,6 +1897,7 @@ function filesView() {
       <article class="panel files-settings-card">
         <div class="section-heading"><div><span class="eyebrow">FILES & MEDIA SETTINGS</span><h2>Library settings</h2><p class="muted">Manage phone library sync and desktop file display preferences.</p></div><button class="secondary" type="button" data-files-settings-close>Back to files</button></div>
         <div class="files-settings-grid">
+          ${state.filesSettingsOpen && !mobileFiles && state.overview.appliance.role === 'administrator' && !document.getElementById('lightnas-demo-indicator') ? takeoutImportMarkup() : ''}
           <div class="files-setting-box"><b>Desktop view</b><p class="muted">Choose List, Grid, or Photos view on desktop.</p><div class="head-actions"><button class="secondary" type="button" data-file-view="list">☷ List</button><button class="secondary" type="button" data-file-view="grid">▦ Grid</button><button class="secondary" type="button" data-file-view="gallery">▦ Photos</button></div></div>
           ${state.overview.appliance.role === 'administrator' && state.overview.appliance.features?.phoneSync !== false ? '<div class="files-setting-box"><b>Phone library sync</b><p class="muted">Automatically route phone photos to Photos and phone videos to Videos.</p><button class="primary phone-sync-button" type="button" data-phone-sync>Configure phone sync</button></div>' : ''}
         </div>
@@ -2047,6 +2182,8 @@ function chunkUploadRequest(path, file, onProgress) {
     const xhr = new XMLHttpRequest();
     const endpoint = `/api/files/chunk?path=${encodeURIComponent(path)}&uploadId=${encodeURIComponent(uploadId)}&offset=${offset}&total=${file.size}`;
     xhr.open('PUT', endpoint);
+    // Bound one stalled chunk so a single photo cannot block the whole batch.
+    xhr.timeout = 180_000;
     xhr.withCredentials = true;
     xhr.setRequestHeader('X-LightNAS-Request', '1');
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
@@ -2071,6 +2208,9 @@ function chunkUploadRequest(path, file, onProgress) {
         setTimeout(() => sendChunk(blob, offset, attempt + 1).then(resolve, reject), 500 * (attempt + 1));
       } else reject(Object.assign(new Error('The upload connection failed.'), { status:0, retryable:true }));
     });
+    xhr.addEventListener('timeout', () => reject(new Error(
+      'The server did not confirm this upload in time. Check the destination before trying this file again.'
+    )));
     xhr.addEventListener('abort', () => reject(Object.assign(new Error('The upload was cancelled.'), { status:0 })));
     xhr.send(blob);
   });
@@ -2130,6 +2270,7 @@ function updateMobileUploadTask(patch={}){
  if(!node){
   node=document.createElement('aside');
   node.id='mobile-file-upload-task';
+  node.tabIndex=-1;
   node.className='mobile-file-upload-task hidden';
   node.setAttribute('role','status');
   node.setAttribute('aria-live','polite');
@@ -2140,6 +2281,17 @@ function updateMobileUploadTask(patch={}){
  node.querySelector('[data-mobile-upload-title]').textContent=mobileUploadTask.title;
  node.querySelector('[data-mobile-upload-text]').textContent=mobileUploadTask.text;
  node.querySelector('[data-mobile-upload-meter]').value=mobileUploadTask.percent;
+}
+// The system picker owns its dismissal. Once it commits a selection,
+// hand focus back to LightNAS instead of leaving it on the file input.
+function handleMobileUploadSelection(event) {
+  const input = event.currentTarget;
+  const files = [...input.files];
+  input.value = '';
+  if (!files.length) return;
+  input.blur();
+  uploadFilesWithProgress(files, false).catch(showUploadFailure);
+  document.getElementById('mobile-file-upload-task')?.focus({ preventScroll: true });
 }
 function showUploadFailure(error) {
   const message = error?.message || 'Upload failed.';
@@ -2180,7 +2332,9 @@ async function uploadFilesWithProgress(fileList, folderMode = false) {
     if(!force && now-lastProgressUpdate<250)return;
     lastProgressUpdate=now;
     const transferred = transferredBytes;
-    const percent = totalBytes ? Math.round((transferred / totalBytes) * 100) : Math.round((completedCount / targets.length) * 100);
+    // Sent bytes are not confirmation: the last chunk can still fail.
+    const percent = completedCount === targets.length ? 100 : Math.min(99, totalBytes
+      ? Math.round((transferred / totalBytes) * 100) : Math.round((completedCount / targets.length) * 100));
     progress?.update(percent, `${completedCount} of ${targets.length} complete${activeName ? ` · ${activeName}` : ''} · ${bytes(transferred)} of ${bytes(totalBytes)}`);
     updateMobileUploadTask({active:true,percent,text:`${completedCount}/${targets.length} complete · ${bytes(transferred)} / ${bytes(totalBytes)}`});
   };
@@ -2410,22 +2564,81 @@ function aiView() {
 }
 
 
-async function loadSoftwareAndLicense(check = false) {
-  const [software, license] = await Promise.allSettled([
-    request(`/api/software${check ? '?check=1' : ''}`),
-    request('/api/license')
-  ]);
-  state.softwareLoadedAt = Date.now();
-  state.software = software.status === 'fulfilled' ? software.value : {
-    version: 'Unavailable', updateAvailable: false, updateEnabled: false,
-    checkStatus: 'error', message: software.reason?.message || 'Could not read software status.'
+function softwareSettingsVisible() {
+  return state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings');
+}
+
+function licenseSummary(license) {
+  if (!license) return { edition:'Loading…', verification:'Loading…', instance:'Loading…' };
+  return {
+    edition: license.statusError ? 'Unavailable' : license.edition === 'community' ? 'Community' : (license.edition || 'Community'),
+    verification: license.statusError ? 'Unavailable' : license.verified ? 'Verified' : license.serverConfigured ? 'Not activated' : 'Server not configured',
+    instance: license.instanceId || '—'
   };
-  state.license = license.status === 'fulfilled' ? license.value : {
-    edition: 'community', verified: false, serverConfigured: false,
-    statusError: license.reason?.message || 'License status unavailable.'
+}
+
+function refreshVisibleLicenseSummary() {
+  if (!softwareSettingsVisible()) return;
+  const summary = licenseSummary(state.license);
+  for (const [key, value] of Object.entries(summary)) {
+    const field = $(`[data-license-status="${key}"]`);
+    if (field) field.textContent = value;
+  }
+}
+
+function softwareSummary(software) {
+  return {
+    version: software?.version || 'Loading…',
+    channel: software?.channel || 'stable',
+    update: software?.checkStatus === 'not_configured' ? 'Repository not configured'
+      : software?.checkStatus === 'error' ? 'Unavailable'
+      : software?.checkStatus === 'pending' ? 'Waiting for verification'
+      : software?.updateAvailable ? 'Available'
+      : software ? 'No update available' : 'Loading…',
+    checked: software?.checkedAt ? formatAppDate(software.checkedAt) : 'Not checked yet',
+    message: software?.message || 'Checking local software status…'
   };
-  if (state.view === 'settings') render('settings');
-  if (check && software.status === 'rejected') throw software.reason;
+}
+
+function refreshVisibleSoftwareSummary() {
+  if (!softwareSettingsVisible()) return;
+  for (const [key, value] of Object.entries(softwareSummary(state.software))) {
+    const field = $(`[data-software-status="${key}"]`);
+    if (field) field.textContent = value;
+  }
+  const update = $('[data-software-update]');
+  if (update) update.disabled = !(state.software?.updateAvailable && state.software?.updateEnabled);
+}
+
+let licenseVerificationPending = false;
+let softwareLicenseLoad = null;
+let softwareLicenseRevision = 0;
+function loadSoftwareAndLicense(check = false) {
+  if (!check && softwareLicenseLoad) return softwareLicenseLoad;
+  const revision = ++softwareLicenseRevision;
+  const licenseRequest = request('/api/license').then(
+    license => license,
+    error => ({statusError:error?.message || 'License status unavailable.'})
+  ).then(license => {
+    if (revision !== softwareLicenseRevision) return;
+    state.license = license;
+    refreshVisibleLicenseSummary();
+  });
+  const softwareRequest = request(`/api/software${check ? '?check=1' : ''}`);
+  const work = Promise.allSettled([softwareRequest,licenseRequest]).then(([software]) => {
+    if (revision !== softwareLicenseRevision) return;
+    state.softwareLoadedAt = Date.now();
+    state.software = software.status === 'fulfilled' ? software.value : {
+      version: 'Unavailable', updateAvailable: false, updateEnabled: false,
+      checkStatus: 'error', message: software.reason?.message || 'Could not read software status.'
+    };
+    refreshVisibleSoftwareSummary();
+    if (check && software.status === 'rejected') throw software.reason;
+  }).finally(() => {
+    if (softwareLicenseLoad === work) softwareLicenseLoad = null;
+  });
+  softwareLicenseLoad = work;
+  return work;
 }
 
 function settingsSectionCollapsed(id) {
@@ -2447,6 +2660,93 @@ function settingsPermission(scope) {
   return permissions.includes(scope) || permissions.includes('settings.manage');
 }
 
+function currentRegional() {
+  return state.overview?.appliance?.regional ?? defaultRegional;
+}
+const formatAppDate = (value,options) => regionalDate(value,currentRegional(),options);
+
+function openRegionalDialog() {
+  if (document.querySelector('#regional-dialog')) return;
+  const original = currentRegional();
+  const dialog = document.createElement('dialog');
+  dialog.id = 'regional-dialog';
+  dialog.className = 'lightnas-dialog runtime-dialog';
+  const labels = regionalStrings(original.language);
+  const sample = new Date();
+  let zones;
+  try { zones = Intl.supportedValuesOf('timeZone'); } catch { zones = ['America/New_York','America/Los_Angeles','America/Mexico_City','Europe/London','Asia/Kolkata']; }
+  // The runtime may canonicalize a zone to an alias not included in supportedValuesOf().
+  const options = [...new Set(['UTC',...zones,...(original.timeZone !== 'browser' ? [original.timeZone] : [])])];
+  dialog.innerHTML = `<form class="settings-form">
+    <div class="dialog-head"><div><h2 id="regional-title">${labels.title}</h2><p class="muted">${labels.note}</p></div></div>
+    <label>${labels.language}<select name="language"><option value="en-US" lang="en">English (US)</option><option value="es-MX" lang="es">Español (México)</option></select></label>
+    <label>${labels.zone}<select name="timeZone"><option value="browser">${labels.browser}</option>${options.map(zone=>`<option value="${escapeHtml(zone)}">${escapeHtml(zone.replaceAll('_',' '))}</option>`).join('')}</select></label>
+    <label>${labels.format}<select name="dateFormat"><option value="locale">${labels.automatic}</option><option value="mdy">MM/DD/YYYY</option><option value="dmy">DD/MM/YYYY</option><option value="iso">YYYY-MM-DD</option></select></label>
+    <p class="muted">${labels.preview}: <output data-regional-preview></output></p>
+    <div class="form-error" role="alert"></div>
+    <div class="dialog-actions"><button type="button" class="secondary" data-cancel-regional>${labels.cancel}</button><button type="submit" class="primary">${labels.save}</button></div>
+  </form>`;
+  dialog.setAttribute('aria-labelledby','regional-title');
+  dialog.lang = original.language;
+  document.body.append(dialog);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  const form = dialog.querySelector('form');
+  for (const key of ['language','timeZone','dateFormat']) form.elements[key].value = original[key];
+  const values = () => Object.fromEntries(new FormData(form));
+  const preview = () => { dialog.querySelector('[data-regional-preview]').textContent = regionalDate(sample,values()); };
+  preview();
+  form.onchange = preview;
+  dialog.querySelector('[data-cancel-regional]').onclick = () => dialog.close();
+  const save = dialog.querySelector('[type="submit"]');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    const error = dialog.querySelector('[role="alert"]');
+    error.textContent = '';
+    try {
+      const result = await request('/api/profile/regional',{method:'PUT',body:JSON.stringify(values())});
+      state.overview.appliance.regional = result;
+      dialog.close();
+      render(state.view);
+      toast(regionalStrings(result.language).saved);
+    } catch (cause) { error.textContent = cause.message; }
+    finally { save.disabled = false; }
+  };
+  dialog.showModal();
+}
+
+document.addEventListener('click',event=>{
+  if (!event.target.closest?.('[data-open-regional]')) return;
+  event.target.closest('dialog')?.close();
+  openRegionalDialog();
+});
+
+const regionalNavigation = new Map(Object.entries({
+  'Overview':'Resumen','Storage':'Almacenamiento','Pools & datasets':'Grupos y conjuntos de datos',
+  'Files & media':'Archivos y multimedia','All files':'Todos los archivos','Documents':'Documentos','Photos':'Fotos','Folders':'Carpetas',
+  'Shares':'Recursos compartidos','Backups':'Copias de seguridad','Datacenter':'Centro de datos',
+  'Apps & compute':'Aplicaciones y cómputo','App Store':'Tienda de aplicaciones','AI':'IA','Containers':'Contenedores',
+  'Virtual machines':'Máquinas virtuales','Connectivity':'Conectividad','Networking':'Redes','Firewall':'Cortafuegos',
+  'Administration':'Administración','Admin Center':'Centro de administración','Settings':'Configuración','Support':'Soporte',
+}));
+const navigationOriginal = new WeakMap();
+function applyRegionalNavigation() {
+  const spanish = currentRegional().language === 'es-MX';
+  for (const item of document.querySelectorAll('#nav a[data-view], #nav .nav-group > summary, .sidebar-foot a[data-view]')) {
+    for (const node of item.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      const initial = navigationOriginal.get(node) ?? node.textContent;
+      const label = regionalNavigation.get(initial.trim());
+      if (!label) continue;
+      navigationOriginal.set(node,initial);
+      const text = spanish ? initial.replace(initial.trim(),label) : initial;
+      if (text !== node.textContent) node.textContent = text;
+    }
+  }
+  document.querySelector('#nav')?.setAttribute('lang',currentRegional().language);
+}
+
 function settingsView() {
   const appliance = resolvedBranding(state.overview.appliance);
   const zoneValues = (() => {
@@ -2459,9 +2759,12 @@ function settingsView() {
   const canSoftwareManage = settingsPermission('settings.software.manage');
   const canSoftware = settingsPermission('settings.software.view') || canSoftwareManage;
   const canMfa = settingsPermission('security.mfa.manage');
+  const displayedLicense = licenseSummary(state.license);
+  const displayedSoftware = softwareSummary(state.software);
   return `${pageHead('Settings & security', 'Only the settings sections assigned to your account are shown.')}
     <nav class="lightnas-settings-tabs" aria-label="Settings tabs">
       <button type="button" class="secondary" data-settings-tab="general" aria-selected="true">General</button>
+      <button type="button" class="secondary" data-open-regional lang="${currentRegional().language}">${regionalStrings(currentRegional().language).title}</button>
       ${canGeneral ? '<button type="button" class="secondary" data-settings-tab="branding" aria-selected="false">Appliance identity & branding</button>' : ''}
     </nav>
     <section class="settings-dashboard" data-settings-tab-content>
@@ -2486,7 +2789,7 @@ function settingsView() {
           <label>Performance tabs color<div class="accent-color-control"><input name="performanceTabsColor" type="color" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}"><input name="performanceTabsHex" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Background behind CPU, Load, Memory, Storage, and Network tabs.</small></label>
           <label>Active performance tab<div class="accent-color-control"><input name="performanceTabsActiveColor" type="color" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}"><input name="performanceTabsActiveHex" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Selected performance tab background.</small></label>
           <label>Performance tab text<div class="accent-color-control"><input name="performanceTabsTextColor" type="color" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}"><input name="performanceTabsTextHex" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Text on unselected performance tabs.</small></label>
-          <label>Display time zone<select name="timezone">${zones.map(([value, label]) => `<option value="${value}" ${appliance.timezone === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+          <label>Appliance time zone<select name="timezone">${zones.map(([value, label]) => `<option value="${value}" ${appliance.timezone === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
         </div>
         <div class="general-branding-row branding-card">
           <div class="branding-preview compact-branding-preview" data-branding-preview>
@@ -2523,13 +2826,13 @@ function settingsView() {
         <div class="settings-card-head"><div><span class="eyebrow">SOFTWARE UPDATES & LICENSING</span><h2>LightNAS software updates and licensing</h2><p class="muted">NAS-only release status and Community, Premium or Enterprise licensing. Checks for signed releases every 15 minutes when connected to the update repository. Installation is separate.</p></div>${settingsCollapseButton('software','LightNAS version and updates')}</div>
         <div class="settings-section-body" ${settingsSectionCollapsed('software') ? 'hidden' : ''}>
         <div class="manager-summary software-summary">
-          <div><span>Version</span><b>${escapeHtml(state.software?.version || 'Loading…')}</b></div>
-          <div><span>Channel</span><b>${escapeHtml(state.software?.channel || 'stable')}</b></div>
-          <div><span>Update</span><b>${state.software?.checkStatus === 'not_configured' ? 'Repository not configured' : state.software?.checkStatus === 'error' ? 'Unavailable' : state.software?.checkStatus === 'pending' ? 'Waiting for verification' : state.software?.updateAvailable ? 'Available' : state.software ? 'No update available' : 'Loading…'}</b></div>
-          <div><span>Last update check</span><b>${escapeHtml(state.software?.checkedAt ? new Date(state.software.checkedAt).toLocaleString() : 'Not checked yet')}</b></div>
-          <div><span>Edition</span><b>${escapeHtml(state.license?.edition === 'community' ? 'Community' : (state.license?.edition || 'Community'))}</b></div>
-          <div><span>License verification</span><b>${state.license?.statusError ? 'Unavailable' : state.license?.verified ? 'Verified' : state.license?.serverConfigured ? 'Not activated' : 'Server not configured'}</b></div>
-          <div><span>Instance ID</span><b class="mono">${escapeHtml(state.license?.instanceId || '—')}</b></div>
+          <div><span>Version</span><b data-software-status="version">${escapeHtml(displayedSoftware.version)}</b></div>
+          <div><span>Channel</span><b data-software-status="channel">${escapeHtml(displayedSoftware.channel)}</b></div>
+          <div><span>Update</span><b data-software-status="update">${escapeHtml(displayedSoftware.update)}</b></div>
+          <div><span>Last update check</span><b data-software-status="checked">${escapeHtml(displayedSoftware.checked)}</b></div>
+          <div><span>Edition</span><b data-license-status="edition">${escapeHtml(displayedLicense.edition)}</b></div>
+          <div><span>License verification</span><b data-license-status="verification">${escapeHtml(displayedLicense.verification)}</b></div>
+          <div><span>Instance ID</span><b class="mono" data-license-status="instance">${escapeHtml(displayedLicense.instance)}</b></div>
         </div>
         <div class="head-actions software-actions">
           <button class="secondary" type="button" data-software-check>Check for updates</button>
@@ -2537,16 +2840,112 @@ function settingsView() {
         </div>
         ${canSoftwareManage ? `<form data-license-form class="license-verify-form">
           <label>Premium / Enterprise license key<input name="licenseKey" type="password" autocomplete="off" placeholder="Enter license key when your authentication server is ready"></label>
-          <button class="secondary" type="submit">Verify edition</button>
+          <button class="secondary" type="submit" ${licenseVerificationPending ? 'disabled' : ''}>Verify edition</button>
           <div class="form-error" role="alert"></div>
         </form>` : ''}
-        <p class="module-note"><b>Update repository:</b> ${escapeHtml(state.software?.message || 'Checking local software status…')} Community NAS functions remain available without a paid activation. Premium and Enterprise activation requires a configured HTTPS license server and a valid signed receipt. Existing license terms remain in effect until updated and approved.</p>
+        <p class="module-note"><b>Update repository:</b> <span data-software-status="message">${escapeHtml(displayedSoftware.message)}</span> Community NAS functions remain available without a paid activation. Premium and Enterprise activation requires a configured HTTPS license server and a valid signed receipt. Existing license terms remain in effect until updated and approved.</p>
         </div>
       </section>` : ''}
     </section>`;
 }
+let supportStatus=null, supportStatusPending=false, supportSession=0, supportCheckedAt=0;
+function resetSupportStatus(){
+  supportSession++;supportStatus=null;supportStatusPending=false;supportCheckedAt=0;
+  syncSupportNavigation();
+}
+function supportPermission(appliance=state.overview?.appliance){
+  if(!appliance||!canView('admin',appliance))return false;
+  return appliance.role==='administrator'||(appliance.permissions||[]).some(p=>['settings.software.manage','settings.manage'].includes(p));
+}
+function supportAvailable(appliance=state.overview?.appliance){
+  return supportPermission(appliance)&&supportStatus?.available===true&&Date.parse(supportStatus.expiresAt)>Date.now();
+}
+function syncSupportNavigation(){
+  const visible=supportPermission();
+  const unlocked=supportAvailable();
+  const link=$('.sidebar-foot [data-view="support"]');
+  if(link){
+    link.classList.toggle('hidden',!visible);
+    link.dataset.locked=String(!unlocked);
+    link.title=unlocked?'Support':'Support — paid support plan or Enterprise required';
+    link.setAttribute('aria-label',link.title);
+    let lock=link.querySelector('[data-support-lock]');
+    if(!lock){
+      lock=document.createElement('small');
+      lock.dataset.supportLock='';
+      lock.textContent='🔒';
+      lock.setAttribute('aria-hidden','true');
+      link.append(lock);
+    }
+    lock.hidden=unlocked;
+  }
+  return unlocked;
+}
+async function loadSupportStatus(force=false){
+  if(!supportPermission()||supportStatusPending||(!force&&Date.now()-supportCheckedAt<60000))return;
+  const session=supportSession;
+  const wasAvailable=supportAvailable();
+  supportStatusPending=true;
+  try {
+    const result=await request('/api/support/status');
+    if(session!==supportSession)return;
+    supportStatus=result;
+  } catch {
+    if(session!==supportSession)return;
+    supportStatus=null;
+  } finally {
+    if(session===supportSession){
+      supportStatusPending=false;
+      supportCheckedAt=Date.now();
+      const available=syncSupportNavigation();
+      if(wasAvailable!==available&&state.view==='support'&&!$('#console').classList.contains('hidden')){
+        render(supportPermission()?'support':'admin');
+      }
+    }
+  }
+}
+function supportPanel(){
+  const language=currentRegional().language, t=supportText(language);
+  if(!supportAvailable())return `${pageHead(t('Support'),t('LightNAS technical support and troubleshooting.'))}<section class="admin-center-panel" lang="${language}"><div class="admin-center-section"><h3>🔒 ${t('Support Center')}</h3><p>${t('Support is available with a purchased Community support plan or an Enterprise license. Your core NAS features remain available.')}</p><p>${t('After purchasing a plan, verify your updated license under Software updates and licensing. Support access will unlock automatically when the signed entitlement is confirmed.')}</p><a class="secondary" href="#admin">${t('Open Admin Center')}</a></div></section>`;
+  const guides=supportStatus?.guides||[];
+  const configured=supportStatus?.configured===true;
+  return `${pageHead(t('Support'),t('Manage LightNAS tickets and find troubleshooting guides.'))}
+  <section class="ln-support-workspace" lang="${language}">
+    ${configured?'':`<p class="module-note">${t('Control Center ticket service is not configured.')}</p>`}
+    <div class="ln-support-toolbar">
+      <button class="secondary" type="button" data-support-refresh ${configured?'':'disabled'}>${t('Refresh tickets')}</button>
+      <button class="primary" type="button" data-support-compose aria-controls="support-composer" aria-expanded="false" ${configured?'':'disabled'}>${t('New ticket')}</button>
+    </div>
+    <div data-support-result role="status"></div>
+    <section class="ln-support-compose" id="support-composer" hidden aria-label="${t('New support ticket')}"><h2>${t('New ticket')}</h2>
+      <form data-support-ticket class="settings-form">
+        <label>${t('Subject')}<input required name="subject" maxlength="200" placeholder="${t('Brief description of the issue')}"></label>
+        <label>${t('Severity')}<select name="severity"><option value="3">3 — ${t('General question')}</option><option value="5">5 — ${t('Function degraded')}</option><option value="7">7 — ${t('Major service disruption')}</option><option value="10">10 — ${t('Critical outage')}</option></select></label>
+        <label>${t('Description')}<textarea name="description" required maxlength="10000" rows="5" placeholder="${t('What happened, when, and what you expected')}"></textarea></label>
+        <p class="module-note">${t('Your description is sent to LightNAS Support. Do not include credentials, private data or unredacted logs.')}</p>
+        <label><input type="checkbox" name="allowAi"> ${t('Allow AI troubleshooting for this ticket (optional)')}</label>
+        <button class="primary" type="submit">${t('Create ticket')}</button>
+      </form>
+    </section>
+    ${supportQueueMarkup(language)}
+    <section class="ln-support-guides"><h2>${t('Troubleshooting guides')}</h2>
+      ${guides.map(g=>adminCenterRow(g.title,g.description,`<button class="secondary" type="button" data-support-guide="${escapeHtml(g.id)}">${t('Open guide')}</button>`)).join('')}
+      <pre data-support-guide-content hidden></pre>
+    </section>
+  </section>`;
+}
+const supportQueues=new WeakMap();
+async function refreshSupportTickets(target,preferred){
+  if(!target)return;
+  let queue=supportQueues.get(target);
+  if(!queue){queue=createSupportQueue(target, value => formatAppDate(value,{dateOnly:true}),currentRegional().language);supportQueues.set(target,queue);}
+  await queue.refresh(()=>supportStatus?.configured
+    ? request('/api/support/tickets')
+    : Promise.reject(new Error(supportText(currentRegional().language)('Connect Control Center to load tickets.'))),preferred);
+}
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
+  ['compliance', 'Compliance'],
   ['users', 'Users & groups'],
   ['permissions', 'Permissions'],
   ['smtp', 'Email / SMTP'],
@@ -2606,6 +3005,7 @@ function adminGeneralPanel() {
 
       <div class="admin-center-section">
         <h3>Appliance and services</h3>
+        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', 'Run read-only checks and export local evidence.', adminAction('compliance','Open compliance')) : ''}
         ${adminCenterRow('Settings & security', `${appliance.deviceName || 'LightNAS'} · ${appliance.timezone || 'UTC'}`, adminAction('settings','Open settings'))}
         ${adminCenterRow('Email / SMTP', 'Configure outbound email delivery and notification relay settings.', adminAction('smtp','Configure SMTP'))}
         ${adminCenterRow('Integrations', 'Identity providers, API automation, webhooks, runtimes, and external services.', adminAction('integrations','Open integrations'))}
@@ -2637,6 +3037,71 @@ function adminGeneralPanel() {
     </section>`;
 }
 
+function adminCompliancePanel() {
+  return `<section class="panel" aria-labelledby="ln-readiness-title">
+    <div class="panel-head"><div><span class="eyebrow">LOCAL EVIDENCE</span><h2 id="ln-readiness-title">Compliance readiness</h2>
+    <p class="muted">Choose a profile to check relevant appliance settings and see which controls need more evidence. A result is not certification or a complete audit.</p></div></div>
+    <form data-compliance-scan class="settings-form">
+      <label>Profile<select name="profile">${Object.entries(complianceProfiles).map(([id, profile]) => `<option value="${escapeHtml(id)}">${escapeHtml(profile.label)}</option>`).join('')}</select></label>
+      <button class="primary" type="submit">Run read-only checks</button>
+    </form>
+    <div data-compliance-results aria-live="polite"></div>
+  </section>`;
+}
+
+function complianceFindingActions(check) {
+  const destinations = {mfa:['settings','Open security settings'],updates:['settings','Open update settings'],audit:['logs','Open logs'],backups:['backups','Open backups']};
+  const destination = Object.hasOwn(destinations,check.action) ? destinations[check.action] : null;
+  return `${check.nextStep ? `<p><strong>Next step:</strong> ${escapeHtml(check.nextStep)}</p>` : ''}${destination && canView(destination[0]) ? `<a class="panel-link" href="#${destination[0]}">${escapeHtml(destination[1])} →</a>` : ''}`;
+}
+
+function bindComplianceScan() {
+  const form = $('[data-compliance-scan]');
+  const target = $('[data-compliance-results]');
+  if (!form || !target) return;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    target.textContent = 'Checking local appliance evidence…';
+    try {
+      const report = await request('/api/admin/compliance?profile=' + encodeURIComponent(form.elements.profile.value));
+      if (!target.isConnected) return;
+      const label = {observed:'Observed', gap:'Gap', 'not-verified':'Not verified', 'manual-review':'Manual review'};
+      target.innerHTML = `<h3>${escapeHtml(report.title)}</h3><p>${escapeHtml(report.scope)}</p>
+        <div class="storage-list">${report.checks.map(check => `<article class="storage-row"><div><h3>${escapeHtml(check.title)}</h3><p>${escapeHtml(check.evidence)}</p>${check.reference ? `<p class="muted">Control reference: ${escapeHtml(check.reference)}</p>` : ''}${complianceFindingActions(check)}</div><span>${escapeHtml(label[check.result] || 'Not verified')}</span></article>`).join('')}</div>`;
+      const downloadActions = document.createElement('div');
+      downloadActions.className = 'admin-center-row-actions';
+      function addDownload(label, suffix, format, makeContent) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary';
+        button.textContent = label;
+        button.addEventListener('click', () => {
+          const url = URL.createObjectURL(new Blob([makeContent()], {type:format}));
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'lightnas-' + report.profile + '-' + suffix;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url),1000);
+        });
+        downloadActions.append(button);
+      }
+      addDownload('Download evidence JSON','evidence.json','application/json',() => JSON.stringify(report,null,2));
+      addDownload('Download audit draft','audit-draft.md','text/markdown',() => makeComplianceDocumentation(report));
+      addDownload('Download AI drafting brief','ai-brief.txt','text/plain',() => makeComplianceAIBrief(report));
+      const note = document.createElement('p');
+      note.className = 'muted';
+      note.textContent = 'Drafts stay on this device. Review the brief before sharing it with any AI service.';
+      target.append(downloadActions,note);
+    } catch (error) {
+      if (target.isConnected) target.textContent = 'Unable to read appliance evidence: ' + error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 function adminView() {
   const validSections = new Set(ADMIN_CENTER_SECTIONS.filter(([id]) => adminCenterSectionAllowed(id)).map(([id]) => id));
   const section = validSections.has(state.adminSection) ? state.adminSection : 'general';
@@ -2650,6 +3115,7 @@ function adminView() {
   if (section === 'settings') panel = adminEmbeddedView(settingsView());
   if (section === 'analytics') panel = adminEmbeddedView(analyticsView());
   if (section === 'capabilities') panel = adminEmbeddedView(capabilitiesView());
+  if (section === 'compliance') panel = adminCompliancePanel();
   if (section === 'integrations') panel = adminEmbeddedView(integrationsView());
   if (section === 'migration') panel = '<section class="panel"><h2>Migration Center</h2><p>Transfer from Proxmox, VMware, TrueNAS or Red Hat using guided discovery and compatibility checks.</p><button class="primary" type="button" data-open-migration-wizard>Open transfer wizard</button></section>';
 
@@ -3014,7 +3480,7 @@ function openLogsModal() {
 function renderLogsModal(dialog) {
   const logs = state.logs || [];
   const body = dialog.querySelector('[data-logs-modal-body]');
-  body.innerHTML = `<div class="logs-table"><div class="logs-head"><span>Time</span><span>Type</span><span>Severity</span><span>Message</span></div>${logs.length ? logs.map(item => `<div class="logs-row"><time>${escapeHtml(new Date(item.timestamp).toLocaleString())}</time><span>${escapeHtml(item.type || 'event')}</span><span class="log-severity ${escapeHtml(item.severity || 'info')}">${escapeHtml((item.severity || 'info').toUpperCase())}</span><b>${escapeHtml(item.message || '')}</b></div>`).join('') : '<div class="empty compact-empty"><p>No persisted activity has been recorded yet.</p></div>'}</div>`;
+  body.innerHTML = `<div class="logs-table"><div class="logs-head"><span>Time</span><span>Type</span><span>Severity</span><span>Message</span></div>${logs.length ? logs.map(item => `<div class="logs-row"><time>${escapeHtml(formatAppDate(item.timestamp))}</time><span>${escapeHtml(item.type || 'event')}</span><span class="log-severity ${escapeHtml(item.severity || 'info')}">${escapeHtml((item.severity || 'info').toUpperCase())}</span><b>${escapeHtml(item.message || '')}</b></div>`).join('') : '<div class="empty compact-empty"><p>No persisted activity has been recorded yet.</p></div>'}</div>`;
 }
 
 function logsView() {
@@ -3023,7 +3489,7 @@ function logsView() {
     <section class="panel logs-panel"><div class="panel-head"><div><span class="eyebrow">AUDIT & ACTIVITY</span><h2>System activity log</h2></div><small>${logs.length} events loaded</small></div>
       <div class="logs-table">
         <div class="logs-head"><span>Time</span><span>Type</span><span>Severity</span><span>Message</span></div>
-        ${logs.length ? logs.map(item => `<div class="logs-row"><time>${escapeHtml(new Date(item.timestamp).toLocaleString())}</time><span>${escapeHtml(item.type || 'event')}</span><span class="log-severity ${escapeHtml(item.severity || 'info')}">${escapeHtml((item.severity || 'info').toUpperCase())}</span><b>${escapeHtml(item.message || '')}</b></div>`).join('') : '<div class="empty compact-empty"><p>No persisted activity has been recorded yet.</p></div>'}
+        ${logs.length ? logs.map(item => `<div class="logs-row"><time>${escapeHtml(formatAppDate(item.timestamp))}</time><span>${escapeHtml(item.type || 'event')}</span><span class="log-severity ${escapeHtml(item.severity || 'info')}">${escapeHtml((item.severity || 'info').toUpperCase())}</span><b>${escapeHtml(item.message || '')}</b></div>`).join('') : '<div class="empty compact-empty"><p>No persisted activity has been recorded yet.</p></div>'}
       </div>
     </section>`;
 }
@@ -3037,10 +3503,10 @@ async function loadLogs() {
 function render(view) {
   if (view === 'media') view = 'files';
   if (view === 'monitoring') view = 'home';
-  state.view = ['home', 'hypervisor', 'storage', 'pools', 'lds', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes'].includes(view) ? view : 'home';
+  state.view = ['home', 'hypervisor', 'storage', 'pools', 'lds', 'files', 'users', 'permissions', 'shell', 'smtp', 'admin', 'shares', 'backups', 'analytics', 'logs', 'capabilities', 'apps', 'ai', 'containers', 'vms', 'settings', 'network', 'firewall', 'integrations', 'kubernetes', 'support'].includes(view) ? view : 'home';
   if (!canView(state.view)) state.view = canView('home') ? 'home' : 'files';
   const content = $('#content');
-  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'pools' ? poolsView() : state.view === 'lds' ? ldsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
+  let rendered = state.view === 'home' ? (state.uiMode === 'hypervisor' ? hypervisorView() : homeView()) : state.view === 'hypervisor' ? hypervisorView() : state.view === 'storage' ? storageView() : state.view === 'pools' ? poolsView() : state.view === 'lds' ? ldsView() : state.view === 'files' ? filesView() : state.view === 'media' ? mediaView() : state.view === 'users' ? usersView() : state.view === 'permissions' ? permissionsView() : state.view === 'shell' ? shellView() : state.view === 'smtp' ? smtpView() : state.view === 'admin' ? adminView() : state.view === 'support' ? supportPanel() : state.view === 'shares' ? sharesView() : state.view === 'backups' ? backupsView() : state.view === 'analytics' ? analyticsView() : state.view === 'logs' ? logsView() : state.view === 'kubernetes' ? kubernetesView() : state.view === 'containers' ? containersView() : state.view === 'vms' ? vmsView() : state.view === 'settings' ? settingsView() : state.view === 'capabilities' ? capabilitiesView() : state.view === 'monitoring' ? monitoringView() : state.view === 'ai' ? aiView() : state.view === 'network' ? networkView() : state.view === 'firewall' ? firewallView() : state.view === 'integrations' ? integrationsView() : moduleView(state.view);
   if (window.LIGHTNAS_PRODUCT_MODE === 'hypervisor' && !['home','hypervisor'].includes(state.view)) {
     rendered = hypervisorSubViewShell(rendered, state.view);
   }
@@ -3058,8 +3524,13 @@ function render(view) {
   $("[data-view=\"" + state.view + "\"]", $('#nav'))?.closest('details')?.setAttribute('open', '');
   content.focus({ preventScroll: true });
   applyWorkspaceMode();
+  applyRegionalNavigation();
   bindViewActions();
+  syncSupportNavigation();
+  void loadSupportStatus();
+  if(state.view==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
   if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
+  if (state.view === 'home') void loadDashboardCompliance(content.querySelector('[data-dashboard-compliance]'));
   content.querySelectorAll('.ln-workspace-nav [aria-current="page"], .admin-center-nav-item.active').forEach(currentSection => {
     const nav = currentSection.parentElement;
     const itemRect = currentSection.getBoundingClientRect();
@@ -3088,7 +3559,7 @@ function render(view) {
       queueMicrotask(() => loadCommunityCatalog(false).catch(() => null));
     }
   }
-  if ((state.view === 'settings' || (state.view === 'admin' && state.adminSection === 'settings')) && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license || Date.now() - (state.softwareLoadedAt || 0) >= 60000)) loadSoftwareAndLicense();
+  if (softwareSettingsVisible() && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage')) && (!state.software || !state.license || Date.now() - (state.softwareLoadedAt || 0) >= 60000)) loadSoftwareAndLicense();
 
   if (state.view === 'containers') {
     const needContainers = !state.runtimes?.containers && !state.containerError;
@@ -3120,6 +3591,50 @@ function openMigrationWizardWindow() {
   dialog.showModal();
 }
 function bindViewActions() {
+  bindTakeoutImport($('[data-takeout-import]', $('#content')), request);
+  const supportForm=$('[data-support-ticket]', $('#content'));
+  const compose=$('[data-support-compose]', $('#content'));
+  const composer=$('#support-composer', $('#content'));
+  const setComposer=open=>{
+    if(!composer||!compose)return;
+    composer.hidden=!open;
+    compose.setAttribute('aria-expanded',String(open));
+    if(open)supportForm?.elements.subject.focus();
+    else compose.focus();
+  };
+  compose?.addEventListener('click',()=>setComposer(composer.hidden));
+  supportForm?.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const button=supportForm.querySelector('button[type=submit]');
+    const result=$('[data-support-result]', $('#content'));
+    button.disabled=true;result.textContent=supportText(currentRegional().language)('Submitting…');
+    try {
+      const ticket=await request('/api/support/tickets',{method:'POST',body:JSON.stringify({
+        subject:supportForm.elements.subject.value,description:supportForm.elements.description.value,
+        severity:Number(supportForm.elements.severity.value),allowAi:supportForm.elements.allowAi.checked})});
+      if(!supportForm.isConnected)return;
+      supportForm.reset();result.textContent=supportText(currentRegional().language)('Ticket created: ')+ticket.id;
+      setComposer(false);
+      await refreshSupportTickets($('[data-support-tickets]', $('#content')),ticket.id);
+    }catch(error){if(result.isConnected)result.textContent=error.message;}
+    finally{button.disabled=false;}
+  });
+  $('[data-support-refresh]', $('#content'))?.addEventListener('click',()=>refreshSupportTickets($('[data-support-tickets]', $('#content'))));
+  $$('[data-support-guide]', $('#content')).forEach(button=>button.addEventListener('click',async()=>{
+    const target=$('[data-support-guide-content]', $('#content'));
+    target.hidden=false;target.textContent=supportText(currentRegional().language)('Loading guide…');
+    try{const guide=await request('/api/support/guides/'+encodeURIComponent(button.dataset.supportGuide));target.textContent=guide.content;}
+    catch(error){target.textContent=error.message;}
+    target.scrollIntoView({block:'nearest'});
+  }));
+
+  bindComplianceScan();
+  $('[data-open-compliance-center]')?.addEventListener('click', () => {
+    if (!adminCenterSectionAllowed('compliance')) return;
+    state.adminSection = 'compliance';
+    localStorage.setItem('lightnas-admin-section','compliance');
+    location.hash = 'admin';
+  });
   document.querySelectorAll('#content [data-open-migration-wizard]').forEach(button => button.addEventListener('click', openMigrationWizardWindow));
   document.querySelectorAll('#content [data-admin-section]').forEach(button => button.addEventListener('click', () => {
     const next = button.dataset.adminSection;
@@ -3162,15 +3677,33 @@ function bindViewActions() {
     event.preventDefault();
     const form = event.currentTarget;
     const error = $('.form-error', form);
+    const button = $('button[type="submit"]', form);
+    if (licenseVerificationPending || button?.disabled) return;
+    licenseVerificationPending = true;
+    if (button) button.disabled = true;
     error.textContent = '';
     try {
       state.license = await request('/api/license/verify', { method:'POST', body:JSON.stringify({ licenseKey:form.elements.licenseKey.value }) });
       form.reset();
       const activatedEdition = state.license.edition;
-      state.software = null;
-      render('settings');
+      softwareLicenseRevision++;
+      softwareLicenseLoad = null;
+      state.softwareLoadedAt = 0;
+      refreshVisibleLicenseSummary();
+      resetSupportStatus();
+      void loadSupportStatus(true);
+      if (softwareSettingsVisible()) void loadSoftwareAndLicense().catch(() => {});
       toast(`LightNAS ${activatedEdition} edition verified.`);
-    } catch (problem) { error.textContent = problem.message; }
+    } catch (problem) {
+      if (form.isConnected) error.textContent = problem.message;
+      else toast(problem.message);
+    } finally {
+      licenseVerificationPending = false;
+      if (button) button.disabled = false;
+      const visibleForm = $('[data-license-form]', $('#content'));
+      const visibleButton = visibleForm ? $('button[type="submit"]', visibleForm) : null;
+      if (visibleButton) visibleButton.disabled = false;
+    }
   });
   $('[data-action="open-logs-modal"]', $('#content'))?.addEventListener('click', async () => { if (state.logs === null) { try { state.logs = (await request('/api/logs?limit=500')).logs || []; } catch (error) { toast(error.message); return; } } openLogsModal(); });
   $('[data-action="refresh-logs"]', $('#content'))?.addEventListener('click', async event => { event.currentTarget.disabled = true; try { state.logs = (await request('/api/logs?limit=500')).logs || []; render(state.view); } catch (error) { toast(error.message); } });
@@ -4038,13 +4571,7 @@ function bindViewActions() {
     localStorage.setItem('lightnas-mobile-files-period', state.mobileFilesPeriod);
     render('files');
   }));
-  $('#mobile-gallery-upload', content)?.addEventListener('change', async event => {
-    const files = [...event.target.files];
-    event.target.value = '';
-    if (!files.length) return;
-    toast(`Preparing ${files.length} item${files.length === 1 ? '' : 's'} for upload…`);
-    uploadFilesWithProgress(files, false).catch(showUploadFailure);
-  });
+  $('#mobile-gallery-upload', content)?.addEventListener('change', handleMobileUploadSelection);
   $('[data-file-view-select]', content)?.addEventListener('change', event => {
     state.fileView = event.target.value;
     localStorage.setItem('lightnas-file-view', state.fileView);
@@ -4064,12 +4591,7 @@ function bindViewActions() {
     event.target.value = '';
     uploadFilesWithProgress(files, false).catch(showUploadFailure);
   });
-  $('#mobile-native-upload', content)?.addEventListener('change', event => {
-    const files = [...event.target.files];
-    event.target.value = '';
-    if(!files.length)return;
-    uploadFilesWithProgress(files, false).catch(showUploadFailure);
-  });
+  $('#mobile-native-upload', content)?.addEventListener('change', handleMobileUploadSelection);
   $('#mobile-folder-upload', content)?.addEventListener('change', async event => {
     const files = [...event.target.files];
     event.target.value = '';
@@ -4213,6 +4735,7 @@ $('#logout').addEventListener('click', async () => {
   const key = mobileFilesCacheKey();
   if (key) sessionStorage.removeItem(key);
   await request('/api/logout', { method: 'POST' });
+  resetSupportStatus();
   state.files = null;
   setLoginMethods([]);
   showAuth('login');
@@ -4288,6 +4811,7 @@ function ensureProfileDialog() {
             <div><span>Account type</span><b data-profile-role>Local user</b></div>
             <div><span>Created</span><b data-profile-created>Unknown</b></div>
           </div>
+          <button class="secondary" type="button" data-open-regional lang="${currentRegional().language}">${regionalStrings(currentRegional().language).title}</button>
           <p class="module-note">Changing your profile does not change your login username or permissions.</p>
         </section>
       </div>
@@ -4322,12 +4846,15 @@ async function openProfileDialog() {
   const y = dialog.querySelector('[data-profile-y]');
   error.textContent = '';
 
+  const regionButton = dialog.querySelector('[data-open-regional]');
+  regionButton.lang = currentRegional().language;
+  regionButton.textContent = regionalStrings(currentRegional().language).title;
   const profile = await request('/api/profile');
   form.elements.username.value = profile.username || '';
   form.elements.displayName.value = profile.displayName || '';
   form.elements.email.value = profile.email || '';
   dialog.querySelector('[data-profile-role]').textContent = profile.isAdmin ? 'Appliance owner' : 'Local user';
-  dialog.querySelector('[data-profile-created]').textContent = profile.createdAt ? new Date(profile.createdAt).toLocaleDateString() : 'Unknown';
+  dialog.querySelector('[data-profile-created]').textContent = profile.createdAt ? formatAppDate(profile.createdAt,{dateOnly:true}) : 'Unknown';
 
   let image = null;
   let selectedFile = null;

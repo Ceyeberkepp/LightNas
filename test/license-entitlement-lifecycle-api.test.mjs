@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync, sign} from 'node:crypto';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+test('signed Support and Enterprise entitlements remain distinct through expiry and replacement', async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'lightnas-entitlement-api-'));
+ const receiptPath=join(directory,'receipt.json');
+ const licenseEndpoint='https://lightnas-licensing.example.invalid/verify';
+ const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+ const env={
+  NAS_DATA_FILE:join(directory,'state.json'),LIGHTNAS_LICENSE_RECEIPT:receiptPath,
+  LIGHTNAS_LICENSE_SERVER_URL:licenseEndpoint,LIGHTNAS_UPDATE_MANIFEST_URL:'',
+  LIGHTNAS_LICENSE_PUBLIC_KEY_PEM:publicKey.export({type:'spki',format:'pem'}),
+ };
+ const previous=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
+ const transport=globalThis.fetch;
+ let server;
+ t.after(async ()=>{
+  globalThis.fetch=transport;
+  for(const [key,value] of Object.entries(previous)){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+  if(server?.listening)await new Promise(resolve=>server.close(resolve));
+  await rm(directory,{recursive:true,force:true});
+ });
+ Object.assign(process.env,env);
+ const {createServer}=await import('../src/server.mjs');
+ server=createServer();
+ await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+ const base='http://127.0.0.1:'+server.address().port;
+ let cookie, nextReceipt, verificationStatus=200;
+ const api=(path,body)=>transport(base+path,{method:body===undefined?'GET':'POST',headers:{
+  'X-LightNAS-Request':'1',...(cookie?{Cookie:cookie}:{}),...(body===undefined?{}:{'Content-Type':'application/json'}),
+ },...(body===undefined?{}:{body:JSON.stringify(body)})});
+ assert.equal((await api('/api/license')).status,401);
+ const setup=await api('/api/setup',{deviceName:'license-test',username:'owner',password:'Disposable-Lab-Only-123',timezone:'UTC'});
+ assert.equal(setup.status,201);
+ cookie=setup.headers.get('set-cookie').split(';')[0];
+ const initial=await (await api('/api/license')).json();
+ const instanceId=initial.instanceId;
+ assert.equal(initial.edition,'community');
+ assert.equal(initial.enterpriseUseAllowed,false);
+ assert.ok(instanceId);
+ const receipt=(edition, features, offset=60_000)=>{
+  const bytes=Buffer.from(JSON.stringify({instanceId,edition,features,expiresAt:new Date(Date.now()+offset).toISOString()}));
+  return {payload:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')};
+ };
+ globalThis.fetch=async (url,options)=>{
+  // Local API requests use the captured transport. The verification response
+  // is generated in-process; nothing can contact an external license server.
+  assert.equal(url,licenseEndpoint);
+  assert.equal(options.redirect,'error');
+  assert.equal(JSON.parse(options.body).instanceId,instanceId);
+  return new Response(JSON.stringify(verificationStatus===200 ? nextReceipt : {error:'Fixture verification unavailable'}),{status:verificationStatus});
+ };
+ const activate=async signed=>{
+  nextReceipt=signed;
+  const response=await api('/api/license/verify',{licenseKey:'disposable-fixture-license'});
+  assert.equal(response.status,200);
+  const result=await response.json();
+  assert.ok(!Object.hasOwn(result,'signature')&&!Object.hasOwn(result,'payload'));
+  return result;
+ };
+ const assertOptions=async (edition,support,enterprise,features)=>{
+  const response=await api('/api/license');
+  assert.equal(response.status,200);
+  const status=await response.json();
+  assert.equal(status.edition,edition);
+  assert.equal(status.enterpriseUseAllowed,enterprise);
+  assert.deepEqual(status.features,features);
+  const supportStatus=await api('/api/support/status');
+  assert.equal(supportStatus.status,200);
+  assert.equal((await supportStatus.json()).available,support);
+  const overview=await (await api('/api/overview')).json();
+  for(const permission of ['vms.manage','containers.manage']){
+   assert.ok(overview.appliance.permissions.includes(permission),permission);
+  }
+ };
+
+ await activate(receipt('community',{support:true,branding:true,enterprise_storage:true}));
+ await assertOptions('community',true,false,{support:true});
+ await activate(receipt('enterprise',{support:true,branding:true}));
+ await assertOptions('enterprise',true,true,{support:true,branding:true});
+
+ // Simulate expiration with a correctly signed but expired fixture, not a
+ // remote revocation. This never edits a real appliance or existing license.
+ await writeFile(receiptPath,JSON.stringify(receipt('enterprise',{support:true,branding:true},-60_000)));
+ await assertOptions('community',false,false,{});
+ assert.equal((await api('/api/support/tickets')).status,403);
+
+ await activate(receipt('enterprise',{support:true,branding:true},120_000));
+ await assertOptions('enterprise',true,true,{support:true,branding:true});
+
+ // An unsigned HTTP error is not an authenticated downgrade. Preserve the
+ // still-valid receipt during an outage or a rejected verification.
+ const activeReceipt=await readFile(receiptPath);
+ for(const status of [503,410]){
+  verificationStatus=status;
+  assert.equal((await api('/api/license/verify',{licenseKey:'disposable-fixture-license'})).status,409);
+  assert.deepEqual(await readFile(receiptPath),activeReceipt);
+  await assertOptions('enterprise',true,true,{support:true,branding:true});
+ }
+ verificationStatus=200;
+
+ // Only a valid signed replacement changes entitlements immediately.
+ await activate(receipt('community',{}));
+ await assertOptions('community',false,false,{});
+ assert.equal((await api('/api/support/tickets')).status,403);
+ await activate(receipt('enterprise',{support:true,branding:true},180_000));
+ await assertOptions('enterprise',true,true,{support:true,branding:true});
+});

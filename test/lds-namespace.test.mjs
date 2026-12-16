@@ -210,3 +210,52 @@ test('exclusive creation and no-replace rename preserve existing data under conc
     await assert.rejects(ns.stat('/new'),{code:'ENOENT'});
   } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
 });
+
+test('replay rejects subtree moves whose descendant paths exceed the namespace limit', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-replay-subtree-'));
+  try {
+    const path = join(root,'namespace.wal');
+    const {openMetadataWal} = await import('../src/lds-metadata-wal.mjs');
+    const wal = await openMetadataWal(path);
+    try {
+      await wal.append({kind:'mkdir',name:'/a',id:'source'});
+      await wal.append({kind:'set',name:'/a/'+ 'x'.repeat(255),strict:true,inode:{id:'file',size:0,chunks:[]}});
+      let parent = '';
+      for(let i=0;i<15;i++){
+        parent += '/'+'p'.repeat(255);
+        await wal.append({kind:'mkdir',name:parent,id:'parent-'+i});
+      }
+      await wal.append({kind:'move-directory',name:'/a',to:parent+'/'+ 'q'.repeat(255)});
+    } finally { await wal.close(); }
+    await assert.rejects(openNamespace(path,{}),{code:'EINVAL'});
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test('namespace rejects same-length corrupt adapter data and false publication acknowledgements', async () => {
+  const root = await mkdtemp(join(tmpdir(),'lds-adapter-integrity-'));
+  let ns;
+  try {
+    const store = await new LdsChunkStore(root).init();
+    const path = join(root,'namespace.wal');
+    let corrupt = false, falseAck = false;
+    ns = await openNamespace(path,{
+      get: async id => corrupt ? Buffer.from('xxxx') : store.get(id),
+      put: async bytes => falseAck ? '0'.repeat(64) : store.put(bytes)
+    });
+    await ns.write('/file',Buffer.from('good'));
+    const before = await ns.stat('/file');
+    corrupt = true;
+    await assert.rejects(ns.read('/file'),{code:'LDS_CHECKSUM_MISMATCH'});
+    await assert.rejects(ns.readRange('/file',1,2),{code:'LDS_CHECKSUM_MISMATCH'});
+    await assert.rejects(ns.writeRange('/file',1,Buffer.from('a')),{code:'LDS_CHECKSUM_MISMATCH'});
+    corrupt = false;
+    falseAck = true;
+    await assert.rejects(ns.write('/file',Buffer.from('next')),{code:'LDS_CHECKSUM_MISMATCH'});
+    await assert.rejects(ns.truncate('/file',2),{code:'LDS_CHECKSUM_MISMATCH'});
+    assert.deepEqual(await ns.stat('/file'),before);
+    await ns.close();
+    ns = await openNamespace(path,store);
+    assert.deepEqual(await ns.stat('/file'),before);
+    assert.equal((await ns.read('/file')).toString(),'good');
+  } finally { await ns?.close(); await rm(root,{recursive:true,force:true}); }
+});
