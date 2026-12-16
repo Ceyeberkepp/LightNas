@@ -253,6 +253,7 @@ jobs:
             cmp /tmp/lightnas-iso/isolinux/splash.png .iso-build/lightnas-splash.png
           fi
           echo "Graphical installer is the configured first boot entry."
+          python3 test/verify-iso-keyboard-menu.py /tmp/lightnas-iso
           echo "All universal LightNAS installer modes are present."
 
       - name: UEFI boot smoke test
@@ -329,6 +330,20 @@ jobs:
           python3 -m unittest discover -s test -p 'test_iso_serial_capture.py'
           python3 -m unittest discover -s test -p 'test_iso_kernel_rollover.py'
           timeout 1800s python3 test/iso-qemu-install.py dist/LightNAS-amd64.iso
+
+      - name: Booted keyboard-only installer preview (no disk writes)
+        id: keyboard-preview
+        run: |
+          cd "${{ github.workspace }}"
+          digest="$(awk '{print $1}' dist/LightNAS-amd64.iso.sha256)"
+          timeout 450s /usr/bin/python3 test/iso-qemu-gui-dwell.py dist/LightNAS-amd64.iso "$digest" keyboard-evidence --keyboard-preview
+
+      - uses: actions/upload-artifact@v6
+        if: failure() && steps.keyboard-preview.outcome == 'failure'
+        with:
+          name: LightNAS-keyboard-installer-failure
+          path: keyboard-evidence/
+          retention-days: 3
 
       - name: Booted graphical multi-drive RAID preview (no disk writes)
         id: raid-gui
