@@ -49,7 +49,13 @@ PY
 openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=LightNAS-fixture \
   -addext subjectAltName=IP:127.0.0.1 -keyout "$root/key.pem" -out "$root/cert.pem" >/dev/null 2>&1
 # Use actual bytes from the signed TLS feed, not a candidate checkout copy.
-git -C "$candidate" archive --format=tar.gz --prefix=candidate/ HEAD > "$root/fixture-package.tar.gz"
+mkdir -m 0700 "$root/payload" "$root/retained"
+git -C "$candidate" archive --format=tar --prefix=candidate/ HEAD | tar -xf - -C "$root/payload"
+# Only the disposable package declares the successor version. All tracked
+# application files come from the exact candidate commit.
+jq '.version="0.12.1"' "$root/payload/candidate/package.json" > "$root/fixture-package.json"
+mv "$root/fixture-package.json" "$root/payload/candidate/package.json"
+tar -C "$root/payload" -czf "$root/fixture-package.tar.gz" candidate
 fixture="$candidate/test-support/signed-service-fixture.mjs"
 node "$fixture" serve "$root" "$root/fixture-package.tar.gz" > "$root/fixture-feed.log" 2>&1 &
 fixture_pid=$!
@@ -60,6 +66,10 @@ for ((attempt=0; attempt<80; attempt++)); do
 done
 test -s "$root/fixture-manifest-url"
 NODE_EXTRA_CA_CERTS="$root/cert.pem" node "$fixture" stage "$root" "$root/slots/green" "${QA_TIER:-community}"
+test "$(readlink "$root/active")" = slots/blue
+NODE_EXTRA_CA_CERTS="$root/cert.pem" node "$fixture" handoff "$root" "$root/slots/green" "${QA_TIER:-community}"
+test "$(readlink "$root/active")" = slots/blue
+jq -e '.version == "0.12.1"' "$root/slots/green/package.json" >/dev/null
 cmp "$candidate/src/server.mjs" "$root/slots/green/src/server.mjs"
 cp -a -- "$candidate/node_modules" "$root/slots/green/node_modules"
 kill "$fixture_pid"; wait "$fixture_pid" || true; unset fixture_pid

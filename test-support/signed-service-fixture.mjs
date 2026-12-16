@@ -1,15 +1,12 @@
 // Loopback-only qualification server. The key and package never leave CI.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
-import { withStagedControlCenterPackage } from '../src/control-center-package-stage.mjs';
-
-const exec = promisify(execFile);
+import { stageControlCenterReleaseSlot } from '../src/control-center-ready-slot.mjs';
+import { withRecheckedControlCenterRelease } from '../src/control-center-activation-precheck.mjs';
 const [mode, root, input] = process.argv.slice(2);
 const version = '0.12.1';
 const fakeReceipt = 'disposable-qa-entitlement';
@@ -55,50 +52,35 @@ if (mode === 'serve') {
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
   origin='https://127.0.0.1:'+server.address().port;
   await writeFile(join(root,'fixture-manifest-url'), origin+endpoint, {flag:'wx',mode:0o600});
-} else if (mode === 'stage') {
+} else if (mode === 'stage' || mode === 'handoff') {
   const tier = process.argv[5];
   assert.ok(['community','enterprise'].includes(tier));
   const url = new URL(await readFile(join(root,'fixture-manifest-url'),'utf8'));
   assert.equal(url.hostname,'127.0.0.1');
-  const output = await lstat(input);
-  assert.ok(output.isDirectory() && !output.isSymbolicLink());
-  assert.deepEqual(await readdir(input),[],'Fixture slot must be empty');
   process.env.LIGHTNAS_UPDATE_MANIFEST_URL=url.href;
   process.env.LIGHTNAS_UPDATE_PUBLIC_KEY_FILE=keyPath;
-  await withStagedControlCenterPackage({
-    currentVersion:'0.12.0',version,tier,receipt:tier==='enterprise'?fakeReceipt:undefined,
-  }, async ({path,sha256}) => {
-    assert.equal(sha256,await readFile(digestFile,'utf8'));
-    await exec('python3', ['-c', `
-from pathlib import Path
-import shutil, sys, tarfile
-src, out = sys.argv[1:]
-root = Path(out)
-seen = set()
-total = 0
-with tarfile.open(src, 'r|gz') as archive:
-    for count, member in enumerate(archive, 1):
-        parts = member.name.rstrip('/').split('/')
-        if count > 20000 or parts[0] != 'candidate' or not all(p and p not in ('.','..') for p in parts):
-            raise ValueError('Invalid fixture archive layout')
-        if not (member.isfile() or member.isdir()) or (len(parts)==1 and not member.isdir()):
-            raise ValueError('Expected only ordinary fixture files and directories')
-        target = root.joinpath(*parts[1:])
-        if target in seen:
-            raise ValueError('Repeated fixture path')
-        seen.add(target)
-        if member.isdir():
-            target.mkdir(parents=True, exist_ok=True)
-        else:
-            total += member.size
-            if total > 128 * 1024 * 1024:
-                raise ValueError('Fixture archive expansion exceeds the limit')
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with archive.extractfile(member) as stream, target.open('xb') as output:
-                shutil.copyfileobj(stream, output, 128*1024)
-`,path,input],{timeout:15000});
-  });
-  console.log('PASS staged the verified '+tier+' package from a disposable HTTPS fixture');
+  const receipt=tier==='enterprise'?fakeReceipt:undefined;
+  const releaseRoot=join(root,'retained');
+  const digest=await readFile(digestFile,'utf8');
+  const options={currentVersion:'0.12.0',version,tier};
+  if (mode==='stage') {
+    const entry=await stageControlCenterReleaseSlot({...options,receipt},releaseRoot);
+    assert.equal(entry.sha256,digest);
+    console.log('PASS retained verified '+tier+' update without activating it');
+  } else {
+    const output=await lstat(input);
+    assert.ok(output.isDirectory() && !output.isSymbolicLink());
+    assert.deepEqual(await readdir(input),[],'Fixture slot must be empty');
+    await withRecheckedControlCenterRelease({
+      ...options,root:releaseRoot,digest,
+      getAuthorization:async()=>({tier,receipt}),
+    },async fresh=>{
+      for (const name of await readdir(fresh.directory)) {
+        await cp(join(fresh.directory,name),join(input,name),{recursive:true,force:false,errorOnExist:true});
+      }
+    });
+    console.log('PASS fresh '+tier+' bytes revalidated and handed to the disposable service slot');
+  }
 } else {
-  throw new Error('Expected serve or stage mode');
+  throw new Error('Expected serve, stage or handoff mode');
 }
