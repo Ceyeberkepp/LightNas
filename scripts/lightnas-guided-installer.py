@@ -142,9 +142,11 @@ class Wizard:
         self.sidebar_steps = tk.Frame(self.sidebar, bg=PANEL2)
         self.sidebar_steps.pack(fill="x")
         self.content = tk.Frame(self.main, bg=BG)
-        self.content.pack(fill="both", expand=True)
         self.footer = tk.Frame(self.main, bg=BG, pady=14)
-        self.footer.pack(fill="x")
+        # Reserve the action row before packing content so long forms cannot
+        # push Back, Cancel, or Install outside a small boot display.
+        self.footer.pack(side="bottom", fill="x")
+        self.content.pack(fill="both", expand=True)
         tk.Label(self.footer, text="LightNAS ISO Installer  •  F1 Help  •  Alt+N Next",
                  bg=BG, fg=MUTED, font=("DejaVu Sans", 9)).pack(side="left")
         self.next_btn = self.button(self.footer, "Next  →", self.next, accent=True)
@@ -473,13 +475,14 @@ class Wizard:
              self.network_mode.get() == "Static IPv4" else "Automatic"),
             ("Web management", "HTTPS :3080")
         ]
+        compact = self.root.winfo_screenheight() < 720
         for name, value in values:
             line = tk.Frame(frame, bg=PANEL)
-            line.pack(fill="x", pady=7)
+            line.pack(fill="x", pady=3 if compact else 7)
             self.label(line, name, 11, True, color=MUTED).pack(side="left")
             self.label(line, value, 11, color=LIGHT).pack(side="right")
         self.label(frame, "WARNING: The selected installation disk will be permanently erased.",
-                   12, True, color=WARNING).pack(anchor="w", pady=25)
+                   12, True, color=WARNING).pack(anchor="w", pady=10 if compact else 25)
 
     def page_6(self):
         self.render_logo(self.content, max_width=220, max_height=80, anchor="center")

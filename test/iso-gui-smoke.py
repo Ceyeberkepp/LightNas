@@ -84,6 +84,11 @@ try:
     root.update()
     assert wizard.step == 5, "Static IP settings did not advance to Summary"
     assert not wizard.install_running
+    assert wizard.footer.winfo_rooty() + wizard.footer.winfo_height() <= root.winfo_screenheight()
+    warning = next(child for child in wizard.content.winfo_children()[-1].winfo_children()
+                   if isinstance(child, tk.Label) and child.cget("text").startswith("WARNING:"))
+    assert warning.winfo_ismapped(), "Disk erasure warning must remain visible above the footer"
+    assert warning.winfo_rooty() + warning.winfo_height() <= wizard.footer.winfo_rooty()
     # A single explicit OK on the destructive warning should start installation.
     # Replace the actual disk installer with a spy: no disk writes are possible.
     captured = []
