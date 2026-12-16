@@ -33,6 +33,7 @@ import { convertVerifiedDisk, conversionStatus } from './migration-convert.mjs';
 import { importVerifiedVm } from './migration-vm-import.mjs';
 import { startMigrationImport, migrationJob, promoteVerifiedResumableImport } from './migration-transfer.mjs';
 import { inspectMigrationSource, previewMigrationManifest } from './migration-discovery.mjs';
+import { addLocalLinkEvidence } from './migration-local-link-review.mjs';
 import { supportedMigrationSources } from './migration-planner.mjs';
 import https from 'node:https';
 import {storageAgentRoute,forwardStorageAgent,classifyStorageMutation,storageAgentJson} from './storage-agent-client.mjs';
@@ -1394,7 +1395,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
   }
   if (url.pathname === '/api/migration/plan' && req.method === 'POST') {
     if (!isAdmin || context.apiToken) return send(res, 403, { error: 'Administrator session required.' });
-    return send(res, 200, previewMigrationManifest(await bodyJson(req)));
+    return send(res, 200, await addLocalLinkEvidence(previewMigrationManifest(await bodyJson(req))));
   }
 
   const storageMutation=classifyStorageMutation(url.pathname,req.method);
