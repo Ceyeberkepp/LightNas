@@ -317,9 +317,19 @@ jobs:
           echo "ISO remained UEFI-bootable for the smoke-test window."
 
       - name: Full native install, disk reboot and HTTPS qualification
+        env:
+          LIGHTNAS_ISO_BOOT_EVIDENCE: disk-boot-evidence
         run: |
           python3 -m unittest discover -s test -p 'test_iso_serial_capture.py'
           timeout 1800s python3 test/iso-qemu-install.py dist/LightNAS-amd64.iso
+
+      - name: Preserve failed disk-boot evidence
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: LightNAS-installed-disk-boot-failure
+          path: disk-boot-evidence
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v6
         if: success()

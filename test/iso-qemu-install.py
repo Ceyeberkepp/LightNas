@@ -8,10 +8,12 @@ that disk without the ISO and verify HTTPS answers on the forwarded host port.
 Never pass a host disk or a pre-existing disk. Not run inside the shipped ISO.
 """
 from pathlib import Path
+import json
 import os
 import pexpect
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -149,6 +151,36 @@ def verify_https(child, log, timeout=600):
     raise RuntimeError(f"Installed OS did not serve HTTPS on port 3080 ({last_error}). Console: " + (tail(log) or "(no serial output)"))
 
 
+def save_boot_evidence(endpoint, boot_log, evidence_dir):
+    """Save only disk-boot diagnostics from the disposable guest."""
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(boot_log, evidence_dir / "installed-boot-serial.log")
+    screen = evidence_dir / "installed-boot.ppm"
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(3)
+        connection.connect(str(endpoint))
+        with connection.makefile("rwb") as stream:
+            banner = json.loads(stream.readline(65536))
+            if "QMP" not in banner:
+                raise ValueError("invalid QEMU monitor banner")
+            for request in (
+                {"execute": "qmp_capabilities"},
+                {"execute": "screendump", "arguments": {"filename": str(screen.resolve())}},
+            ):
+                stream.write(json.dumps(request).encode() + b"\n")
+                stream.flush()
+                for _ in range(32):
+                    response = json.loads(stream.readline(65536))
+                    if "error" in response:
+                        raise RuntimeError("QEMU monitor could not capture the boot screen")
+                    if "return" in response:
+                        break
+                else:
+                    raise RuntimeError("QEMU monitor did not respond")
+    if not screen.is_file():
+        raise RuntimeError("QEMU did not produce a boot screen")
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: iso-qemu-install.py <LightNAS-amd64.iso>")
@@ -182,7 +214,9 @@ def main():
             vm.terminate(force=True)
             log.close()
 
+        monitor = work / "diskboot.qmp"
         boot_args = common + [
+            "-qmp", f"unix:{monitor},server=on,wait=off",
             "-netdev", "user,id=lan,hostfwd=tcp:127.0.0.1:13080-:3080",
             "-device", "virtio-net-pci,netdev=lan",
         ]
@@ -190,6 +224,14 @@ def main():
         vm, log = spawn_qemu(boot_args, boot_log)
         try:
             verify_https(vm, boot_log)
+        except Exception:
+            log.flush()
+            if evidence_dir := os.environ.get("LIGHTNAS_ISO_BOOT_EVIDENCE"):
+                try:
+                    save_boot_evidence(monitor, boot_log, Path(evidence_dir))
+                except (OSError, ValueError, RuntimeError) as capture_error:
+                    print(f"Disk-boot evidence capture incomplete: {capture_error}", file=sys.stderr)
+            raise
         finally:
             vm.terminate(force=True)
             log.close()
