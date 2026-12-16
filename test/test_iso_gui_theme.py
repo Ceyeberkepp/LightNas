@@ -1,4 +1,6 @@
 import importlib.util
+import sys
+from types import ModuleType, SimpleNamespace
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -6,7 +8,21 @@ from unittest.mock import Mock, patch
 path = Path(__file__).resolve().parents[1] / 'scripts/lightnas-guided-installer.py'
 spec = importlib.util.spec_from_file_location('guided_installer', path)
 wizard = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(wizard)
+try:
+    import tkinter
+except ModuleNotFoundError as exc:
+    if exc.name not in ("tkinter", "_tkinter"):
+        raise
+    # These contrast tests mock the widget constructor. The ISO smoke
+    # separately renders the real Tk controls and drives pointer input.
+    tkinter = ModuleType("tkinter")
+    tkinter.Label = Mock(side_effect=AssertionError("unmocked widget in theme fixture"))
+    tkinter.ttk = SimpleNamespace()
+    tkinter.messagebox = SimpleNamespace()
+    with patch.dict(sys.modules, {"tkinter": tkinter}):
+        spec.loader.exec_module(wizard)
+else:
+    spec.loader.exec_module(wizard)
 
 def luminance(color):
     srgb = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]

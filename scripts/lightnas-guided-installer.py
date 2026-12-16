@@ -57,6 +57,9 @@ def fit_installer_to_display(root):
     root.minsize(min(760, width), min(540, height))
 
 
+INSTALL_STAGES = 5
+
+
 def display_install_log_line(line):
     """Keep stage/error output in the wizard; retain copy details on disk."""
     # The native installer prints one line per file. Feeding every line to
@@ -103,6 +106,7 @@ class Wizard:
         self.events = queue.Queue()
         self.install_running = False
         self.install_done = False
+        self.install_stage = 0
         self.disks = available_disks()
         if initial:
             for key, value in initial.items():
@@ -138,9 +142,11 @@ class Wizard:
         self.sidebar_steps = tk.Frame(self.sidebar, bg=PANEL2)
         self.sidebar_steps.pack(fill="x")
         self.content = tk.Frame(self.main, bg=BG)
-        self.content.pack(fill="both", expand=True)
         self.footer = tk.Frame(self.main, bg=BG, pady=14)
-        self.footer.pack(fill="x")
+        # Reserve the action row before packing content so long forms cannot
+        # push Back, Cancel, or Install outside a small boot display.
+        self.footer.pack(side="bottom", fill="x")
+        self.content.pack(fill="both", expand=True)
         tk.Label(self.footer, text="LightNAS ISO Installer  •  F1 Help  •  Alt+N Next",
                  bg=BG, fg=MUTED, font=("DejaVu Sans", 9)).pack(side="left")
         self.next_btn = self.button(self.footer, "Next  →", self.next, accent=True)
@@ -207,7 +213,7 @@ class Wizard:
         return Wizard(self.root, theme="light" if self.theme == "dark" else "dark",
                       initial=initial)
 
-    def render_logo(self, parent, max_width=180, max_height=72):
+    def render_logo(self, parent, max_width=180, max_height=72, anchor="w"):
         """Load the real branded asset from the ISO, without Pillow/network."""
         try:
             if not os.path.isfile(self.logo_path):
@@ -218,8 +224,9 @@ class Wizard:
             if factor > 1:
                 picture = picture.subsample(factor, factor)
             self.logo_image = picture
-            tk.Label(parent, image=self.logo_image, bg=parent.cget("bg"),
-                     borderwidth=0).pack(anchor="w", pady=(0, 24))
+            label = tk.Label(parent, image=picture, bg=parent.cget("bg"), borderwidth=0)
+            label.image = picture
+            label.pack(anchor=anchor, pady=(0, 24))
         except (tk.TclError, OSError) as exc:
             self.logo_error = str(exc)
             self.logo_image = None
@@ -294,6 +301,10 @@ class Wizard:
         return widget
 
     def render(self):
+        if self.step == 6:
+            self.sidebar.pack_forget()
+        elif not self.sidebar.winfo_manager():
+            self.sidebar.pack(side="left", fill="y", before=self.main)
         for child in self.sidebar_steps.winfo_children():
             child.destroy()
         for child in self.content.winfo_children():
@@ -464,19 +475,30 @@ class Wizard:
              self.network_mode.get() == "Static IPv4" else "Automatic"),
             ("Web management", "HTTPS :3080")
         ]
+        compact = self.root.winfo_screenheight() < 720
         for name, value in values:
             line = tk.Frame(frame, bg=PANEL)
-            line.pack(fill="x", pady=7)
+            line.pack(fill="x", pady=3 if compact else 7)
             self.label(line, name, 11, True, color=MUTED).pack(side="left")
             self.label(line, value, 11, color=LIGHT).pack(side="right")
         self.label(frame, "WARNING: The selected installation disk will be permanently erased.",
-                   12, True, color=WARNING).pack(anchor="w", pady=25)
+                   12, True, color=WARNING).pack(anchor="w", pady=10 if compact else 25)
 
     def page_6(self):
-        self.title("Install LightNAS", "Installation progress and the final reboot.")
+        self.render_logo(self.content, max_width=220, max_height=80, anchor="center")
+        if self.logo_image is None:
+            self.label(self.content, "LightNAS", 23, True).pack(pady=(0, 24))
         frame = self.panel()
         self.progress_label = self.label(frame, "Preparing installation...", 15, True, color=GREEN)
-        self.progress_label.pack(anchor="w", pady=(0, 12))
+        self.progress_label.pack(anchor="w", pady=(0, 4))
+        self.progress_count = self.label(frame, "Preparing", 10, color=MUTED)
+        self.progress_count.pack(anchor="w", pady=(0, 6))
+        style = ttk.Style(self.root)
+        style.configure("Install.Horizontal.TProgressbar", background=GREEN,
+                        troughcolor=PANEL2, bordercolor=BORDER, thickness=14)
+        self.progress_bar = ttk.Progressbar(frame, orient="horizontal", mode="determinate",
+                                           maximum=INSTALL_STAGES, style="Install.Horizontal.TProgressbar")
+        self.progress_bar.pack(fill="x", pady=(0, 16))
         self.log = tk.Text(frame, bg=PANEL2, fg=LIGHT, insertbackground=GREEN,
                            font=("DejaVu Sans Mono", 10), relief="flat", state="disabled")
         self.log.pack(fill="both", expand=True)
@@ -592,7 +614,7 @@ class Wizard:
         timezone_snapshot = self.timezone.get()
         target_snapshot = self.disk.get()
         self.install_running = True
-        self.progress_label.configure(text="Installation started — preparing disk and copying LightNAS.")
+        self.progress_label.configure(text="Installation started — checking the selected disk.")
         self.back_btn.configure(state="disabled")
         self.theme_button.configure(state="disabled")
         self.next_btn.configure(state="disabled")
@@ -611,7 +633,8 @@ class Wizard:
                 with os.fdopen(network_fd, "w") as network_file:
                     json.dump(config_snapshot, network_file)
                 env = dict(os.environ)
-                env.update(LIGHTNAS_INSTALL_NETWORK_CONFIG=network_path,
+                env.update(LIGHTNAS_INSTALL_GUI_PROGRESS="1",
+                           LIGHTNAS_INSTALL_NETWORK_CONFIG=network_path,
                            LIGHTNAS_ERASE_CONFIRM=confirmation,
                            LIGHTNAS_INSTALL_ADMIN=admin_snapshot,
                            LIGHTNAS_INSTALL_PASSWORD_FILE=credential_path,
@@ -645,6 +668,22 @@ class Wizard:
         threading.Thread(target=worker, daemon=True).start()
         self.root.after(150, self.poll)
 
+    def update_install_progress(self, line):
+        tag, separator, data = line.partition(":")
+        if tag != "LIGHTNAS_STAGE" or not separator:
+            return
+        number, separator, label = data.strip().partition(":")
+        if not separator or not re.fullmatch("[1-5]", number) or not label.strip():
+            return
+        stage = int(number)
+        if stage < self.install_stage:
+            return
+        self.install_stage = stage
+        self.progress_label.configure(text=label.strip())
+        self.progress_count.configure(text=f"Stage {stage} of {INSTALL_STAGES}")
+        # A stage event marks its start, not its completion.
+        self.progress_bar.configure(value=stage - 1)
+
     def poll(self):
         # File-copy logging may produce thousands of lines. Process a bounded
         # batch per Tk frame so the graphical installer stays responsive.
@@ -653,8 +692,7 @@ class Wizard:
                 break
             kind, value = self.events.get_nowait()
             if kind == "line":
-                if value.startswith("LIGHTNAS_STAGE:"):
-                    self.progress_label.configure(text=value.partition(":")[2].strip())
+                self.update_install_progress(value)
                 self.log.configure(state="normal")
                 self.log.insert("end", value)
                 if int(self.log.index("end-1c").split(".")[0]) > 6000:
@@ -668,6 +706,9 @@ class Wizard:
                     text="Installation complete. Remove ISO and reboot." if self.install_done
                          else "Installation failed. Review the log before rebooting.",
                     fg=GREEN if self.install_done else WARNING)
+                self.progress_count.configure(text="Complete" if self.install_done else "Stopped")
+                if self.install_done:
+                    self.progress_bar.configure(value=INSTALL_STAGES)
                 self.next_btn.configure(state="normal" if self.install_done else "disabled",
                                         text="Finish" if self.install_done else "Failed")
                 if self.install_done:
