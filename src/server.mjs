@@ -3,6 +3,7 @@ import {createTakeoutJob} from './google-photos-takeout-job.mjs';
 import {complianceReadiness} from './compliance-readiness.mjs';
 import {createHostS3BackupApproval} from './s3-backup-approval.mjs';
 import {createHostS3BackupProbe} from './s3-backup-host.mjs';
+import {createExternalBackupView} from './external-backup-view.mjs';
 import {ldsStatus} from './lds-status.mjs';
 import {localLdsLiveMount} from './local-host.mjs';
 import {createLdsManagement} from './lds-management.mjs';
@@ -1000,7 +1001,7 @@ function usesDefaultBranding(config = {}) {
     .some(key => /^#[0-9a-f]{6}$/i.test(String(config[key] || '')));
 }
 
-async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob) {
+async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob, externalBackupView) {
   if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, { version: SOFTWARE_VERSION, setupRequired: !store.state.config });
   if (req.method === 'GET' && url.pathname === '/api/branding') {
     const config = store.state.config || {};
@@ -2556,6 +2557,13 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     return send(res, 202, result);
   }
 
+  if (req.method === 'POST' && url.pathname === '/api/backups/external/verify') {
+    if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error:'Administrator session required.' });
+    if (!externalBackupView || PRODUCT_MODE === 'hypervisor') return send(res, 409, { error:'External backup verification is not configured on this appliance.' });
+    const result = await externalBackupView.verify(await bodyJson(req));
+    return send(res,result.status,result.body);
+  }
+
   if (req.method === 'POST' && ['/api/backups/s3/recovery/list', '/api/backups/s3/recovery/details', '/api/backups/s3/recovery/download', '/api/backups/s3/recovery/verify'].includes(url.pathname)) {
     if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error: 'Administrator session required.' });
     if (!s3BackupApproval) return send(res, 409, { error: 'Native S3 recovery is not configured on this appliance.' });
@@ -2692,6 +2700,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
         ...(!context.apiToken ? {regional:validatedRegional(account.regional) ?? defaultRegional} : {}),
         ...(isAdmin && !context.apiToken && context.session && s3BackupApproval ? { nativeS3Recovery: true, ...(s3BackupApproval.fileJobsEnabled ? { nativeS3FileJobs: true } : {}) } : {}),
+        ...(isAdmin && !context.apiToken && context.session && externalBackupView && PRODUCT_MODE !== 'hypervisor' ? {externalBackupRecovery:true} : {}),
         permissions,
         timezone: store.state.config.timezone,
         avatar: Boolean(account.avatarExt),
@@ -3280,6 +3289,7 @@ export function createServer(options = {}) {
   const checkS3BackupDestination = createHostS3BackupProbe(options.s3Backup);
   const s3BackupApproval = createHostS3BackupApproval(options.s3Backup);
   const takeoutJob = createTakeoutJob(options.takeout);
+  const externalBackupView = createExternalBackupView(options.externalBackupConfig);
   // Authenticated 2 MiB file chunks have their own bounded per-peer budget;
   // normal API calls remain capped at 240/min and cannot be starved by uploads.
   const apiRateAllowed = createApiRateLimiter();
@@ -3300,7 +3310,7 @@ export function createServer(options = {}) {
       const hostileOrigin = Boolean(req.headers.origin) && !sameOrigin(req);
       if (url.pathname.startsWith('/api/') && !bearer && (hostileOrigin || fetchSite === 'cross-site')) send(res, 403, { error: 'Cross-site API requests are not allowed.' });
       else if (url.pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(req.method) && req.headers['x-lightnas-request'] !== '1' && !bearer) send(res, 403, { error: 'This request must originate from the LightNAS interface or use a scoped API token.' });
-      else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob);
+      else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob, externalBackupView);
       else await staticAsset(req, res, url);
     } catch (error) {
       const status = error.status || ({ ENOENT: 404, EEXIST: 409, ENOTEMPTY: 409, EACCES: 403 }[error.code] || 500);
