@@ -163,4 +163,19 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
  await assertOptions('community',false,false,{});
  await activate(receipt('community',{support:true},120_000,{licenseId:'independent-support'}));
  await assertOptions('community',true,false,{support:true});
+
+ // Same server and browser-session cookie: a new signed key must immediately
+ // unlock entitled features and must not require a restart or second verify.
+ const restored=await activate(receipt('enterprise',enabled,120_000,{licenseId:'replacement-enterprise'}));
+ assert.equal(restored.edition,'enterprise');
+ await assertOptions('enterprise',true,true,enabled);
+ const featureResponse=await api('/api/features');
+ assert.equal(featureResponse.status,200);
+ assert.match(featureResponse.headers.get('cache-control'),/no-store/);
+ const features=(await featureResponse.json()).premium.features;
+ for(const feature of ['branding','distributed_lds','advanced_kubernetes','compliance_assessments']){
+  assert.equal(features[feature],true,feature);
+ }
+ assert.equal((await api('/api/lds/cluster')).status,200);
+ assert.equal((await (await api('/api/lds/cluster')).json()).locked,false);
 });
