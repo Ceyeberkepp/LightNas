@@ -424,6 +424,18 @@ cp -a \
   "${REPO_ROOT}/package.json" \
   config/includes.chroot/opt/lightnas/
 
+# Stage only the platform-neutral Desktop helpers that the NAS server imports.
+# Client installers, Electron, and platform-specific code stay out of the ISO.
+if [[ -f "${REPO_ROOT}/src/desktop-server-preview.mjs" ]]; then
+  app_desktop=config/includes.chroot/opt/lightnas/desktop
+  install -d "$app_desktop"
+  install -m 0644 \
+    "${REPO_ROOT}/desktop/pairing-proof.mjs" \
+    "${REPO_ROOT}/desktop/sync-plan.mjs" \
+    "${REPO_ROOT}/desktop/sync-scan.mjs" \
+    "$app_desktop/"
+fi
+
 # Stage only public trust anchors, not a license receipt, private key or identity.
 cc_required=()
 [[ "${LIGHTNAS_REQUIRE_CONTROL_CENTER:-0}" != 1 && -z "${LIGHTNAS_CONTROL_CENTER_PROFILE:-}" ]] || cc_required+=(--required)
