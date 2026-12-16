@@ -35,7 +35,9 @@ function allowed(enrollment) {
 }
 
 function fingerprint(enrollment) {
-  return createHash('sha256').update(enrollment.credential).digest('hex');
+  return createHash('sha256').update(JSON.stringify([
+    enrollment.instanceId, enrollment.trustedLicenseUrl, enrollment.credential,
+  ])).digest('hex');
 }
 
 /**
