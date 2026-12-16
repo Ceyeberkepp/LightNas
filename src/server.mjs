@@ -71,7 +71,9 @@ import {
 } from './storage-pools.mjs';
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
-import { licenseStatus, verifyLicense } from './license.mjs';
+import { agentAuthorization, licenseStatus, verifyLicense } from './license.mjs';
+import { createControlCenterReporter } from './control-center-agent-lifecycle.mjs';
+import { createEnterpriseAgent, entitled } from './enterprise-agent.mjs';
 import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
 import { createUpdateCheckCache, UPDATE_CHECK_INTERVAL_MS } from './update-check-cache.mjs';
@@ -104,6 +106,28 @@ const novncRoot = process.env.LIGHTNAS_NOVNC_ROOT || '/usr/share/novnc';
 const xtermRoot = join(root, 'node_modules', '@xterm', 'xterm');
 const xtermFitRoot = join(root, 'node_modules', '@xterm', 'addon-fit');
 const store = new JsonStore();
+const reportsEnabled = process.env.LIGHTNAS_ENTERPRISE_REPORTING === '1';
+const readEnterpriseLicense = () => {
+  const instanceId = store.state.config?.instanceId;
+  return instanceId ? licenseStatus({instanceId, version:SOFTWARE_VERSION}) : Promise.resolve(null);
+};
+const enterpriseAgent = createEnterpriseAgent({getLicense:readEnterpriseLicense, checkHealth:localApplianceHealth});
+const controlCenterReporter = createControlCenterReporter({
+  agentVersion: SOFTWARE_VERSION,
+  async getEnrollment() {
+    if (!reportsEnabled) return null;
+    const license = await readEnterpriseLicense();
+    if (!entitled(license)) return null;
+    try {
+      const credential = await agentAuthorization({instanceId:license.instanceId});
+      return {...license, credential, reportingEnabled:true,
+        trustedLicenseUrl:process.env.LIGHTNAS_LICENSE_SERVER_URL};
+    } catch {
+      return null;
+    }
+  },
+  collect: () => enterpriseAgent.tick(),
+});
 const sessions = new Sessions();
 await store.load();
 if (store.state.config && !store.state.config.instanceId) {
@@ -2517,6 +2541,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     store.addActivity('license', `LightNAS ${result.edition} license was verified.`, 'success');
     await store.save();
     void refreshSignedUpdates().catch(() => {});
+    if (reportsEnabled) void controlCenterReporter.tick();
     return send(res, 200, result);
   }
 
@@ -3372,6 +3397,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await recoverResumableImports();
   createServer({ tls }).listen(port, host, () => {
     console.log(`LightNAS is running at ${tls ? 'https' : 'http'}://${host}:${port}`);
+    if (reportsEnabled) controlCenterReporter.start();
     // Prime the community App Store cache shortly after boot. Fresh installs
     // often reach the UI before WAN/DNS is fully ready, so retry quietly in
     // the background instead of making the operator press Refresh apps.
