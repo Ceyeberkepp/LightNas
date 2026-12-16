@@ -52,7 +52,7 @@ export function createControlCenterReporter({
     throw new Error('Expected a heartbeat interval from 60 seconds to 15 minutes.');
   }
   enterpriseHealthSnapshot(agentVersion);
-  let timer = null, epoch = 0, pending = null, denied = null;
+  let timer = null, epoch = 0, pending = null, denied = null, stopped = false;
 
   async function report(epochAtStart) {
     const before = await getEnrollment();
@@ -81,6 +81,7 @@ export function createControlCenterReporter({
   }
 
   function tick() {
+    if (stopped) return Promise.resolve({ state:'dormant' });
     if (!pending) pending = report(epoch).catch(() => ({ state:'unavailable' })).finally(() => { pending = null; });
     return pending;
   }
@@ -88,11 +89,13 @@ export function createControlCenterReporter({
     tick,
     start() {
       if (timer !== null) return;
+      stopped = false;
       timer = timers.setInterval(() => { void tick(); }, intervalMs);
       timer.unref?.();
       void tick();
     },
     stop() {
+      stopped = true;
       epoch += 1;
       if (timer !== null) timers.clearInterval(timer);
       timer = null;
