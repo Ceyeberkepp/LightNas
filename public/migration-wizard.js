@@ -64,16 +64,35 @@ function compatiblePools(type){
 
 const mappingById=Object.create(null);
 const networkMappingById=Object.create(null);
-let renderedNetworkIds=[];
+let renderedNetworkIds=[], mappingReviewVersion=0;
 function resetMigrationMappings(){
+ mappingReviewVersion++;
  renderedNetworkIds=[];
  for(const mappings of [mappingById,networkMappingById])
   for(const key of Object.keys(mappings))delete mappings[key];
 }
+function localLinkNote(step){
+ const data=step.localLinkEvidence;
+ if(!data||data.scope!=='local-appliance')return '';
+ const status={
+  'inventory-unavailable':'Local interface inventory unavailable.',
+  'interface-not-found':'Interface not found on this appliance.',
+  'interface-down':'Interface is administratively down on this appliance.',
+  'link-unconfirmed':'Interface exists locally; carrier is unconfirmed.',
+  'interface-observed':'Interface and carrier observed locally.',
+ };
+ if(!Object.hasOwn(status,data.state))return '';
+ const details=[
+  Number.isInteger(data.mtu)?'MTU '+data.mtu:'',
+  Number.isInteger(data.vlan)?'VLAN interface tag '+data.vlan:'',
+ ].filter(Boolean);
+ return '<span class="quiet" data-local-link-evidence>'+esc(status[data.state]+
+  (details.length?' '+details.join(' · ')+'.':'')+' Switch configuration and guest reachability were not checked.')+'</span>';
+}
 function networkMappingField(step){
  return '<input type="text" data-network-mapping maxlength="32" autocomplete="off" aria-label="Proposed bridge or interface for '+
   esc(step.name)+'" value="'+esc(networkMappingById[step.id]||'')+'" placeholder="e.g. br-storage">'+
-  '<span class="quiet">Proposal only. Network interface mapping requires a separate destination network check. Verify VLANs, isolation and connectivity before cutover.</span>';
+  '<span class="quiet">Proposal only. Network interface mapping requires a separate destination network check. Verify VLANs, isolation and connectivity before cutover.</span>'+localLinkNote(step);
 }
 function autoMapDestinationPool(poolId){
  const pool=destinationPools.find(p=>p.id===poolId);
@@ -107,6 +126,7 @@ function renderMigrationPlan(result){
  el('review-status').textContent=result.blockers.length?'Review mapping requirements before any transfer.':'Mappings recorded for review; no transfer has started.';
 }
 async function checkMigrationMappings(){
+ const reviewVersion=++mappingReviewVersion;
  const inputs=[...el('plan').querySelectorAll('[data-mapping-index]')];
  const networkInputs=[...el('plan').querySelectorAll('[data-network-mapping]')];
  for(const input of inputs){
@@ -127,7 +147,7 @@ async function checkMigrationMappings(){
   if(mappingById[item.id])mappings[item.id]={target:mappingById[item.id]};
  }
  const result=await post('/api/migration/plan',{source:el('source').value,items:currentSelection,mappings});
- renderMigrationPlan(result);
+ if(reviewVersion===mappingReviewVersion)renderMigrationPlan(result);
 }
 el('review').onclick=async()=>{
  const includeNetwork=el('transfer-network-settings').checked;
@@ -137,9 +157,16 @@ el('review').onclick=async()=>{
  el('scan-status').textContent='Preparing destination compatibility plan…';
  try{await loadDestinationPools();await checkMigrationMappings();show(3);}catch(e){el('scan-status').textContent=e.message;}
 };
+el('plan').addEventListener('input',event=>{
+ const input=event.target;
+ if(!input.matches?.('[data-network-mapping]'))return;
+ mappingReviewVersion++;
+ input.parentElement?.querySelector('[data-local-link-evidence]')?.remove();
+ el('review-status').textContent='Destination proposal changed. Run Check mappings to refresh the review.';
+});
 el('check-mappings').onclick=async()=>{
  el('check-mappings').disabled=true;
  try{await checkMigrationMappings();}catch(e){el('review-status').textContent=e.message;}
  finally{el('check-mappings').disabled=false;}
 };
-el('back1').onclick=()=>show(1);el('back2').onclick=()=>show(2);el('advanced').onclick=()=>{location.href='/migration-center.html'};auth();
+el('back1').onclick=()=>show(1);el('back2').onclick=()=>{mappingReviewVersion++;show(2)};el('advanced').onclick=()=>{location.href='/migration-center.html'};auth();
