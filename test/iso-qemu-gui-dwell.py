@@ -240,7 +240,9 @@ def select_data_mirror(display):
     display.key('ctrl', 'home')
     display.key('ret')
     display.wait('mirror selected', 'Can tolerate one disk failure', scale=3)
-    click_phrase(display, 'save RAID proposal', 'Save plan')
+    # The dialog owns this shortcut and permits it only with a valid
+    # proposal. Saving the review does not touch any disk.
+    display.key('alt', 's')
     display.wait('saved RAID1 proposal with two disks', 'RAID 1 Mirror 2 data drive(s)', scale=2)
 
 

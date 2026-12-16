@@ -19,6 +19,7 @@ from tkinter import ttk, messagebox
 HERE = os.path.dirname(os.path.abspath(__file__))
 STEPS = ("Welcome", "Storage", "Locale", "Administrator", "Network", "Summary", "Install")
 BG, PANEL, PANEL2 = "#07131c", "#10252b", "#172b33"
+ACCENT_FG, ACCENT_ACTIVE_FG = "#061b12", "#061b12"
 GREEN, LIGHT, MUTED, BORDER, WARNING = "#83f36b", "#f5f9fc", "#aec0c8", "#31565a", "#ffb46d"
 
 def record_gui_outcome(outcome):
@@ -38,11 +39,13 @@ def record_gui_outcome(outcome):
 
 def set_theme(theme):
     """Set shared Tk color tokens before constructing the current wizard."""
-    global BG, PANEL, PANEL2, GREEN, LIGHT, MUTED, BORDER, WARNING
+    global BG, PANEL, PANEL2, GREEN, LIGHT, MUTED, BORDER, WARNING, ACCENT_FG
     if theme == "light":
+        ACCENT_FG = "#ffffff"
         BG, PANEL, PANEL2 = "#f4f8f6", "#ffffff", "#e7f0ec"
         GREEN, LIGHT, MUTED, BORDER, WARNING = "#16834b", "#142c30", "#45606a", "#b7d0c6", "#8e3c13"
     else:
+        ACCENT_FG = "#061b12"
         BG, PANEL, PANEL2 = "#07131c", "#10252b", "#172b33"
         GREEN, LIGHT, MUTED, BORDER, WARNING = "#83f36b", "#f5f9fc", "#aec0c8", "#31565a", "#ffb46d"
 
@@ -273,7 +276,8 @@ class Wizard:
         return tk.Button(parent, text=text, command=action, padx=19, pady=10,
                          bd=0, cursor="hand2", font=("DejaVu Sans", 11, "bold"),
                          bg=GREEN if accent else PANEL2,
-                         fg="#061b12" if accent else LIGHT,
+                         fg=ACCENT_FG if accent else LIGHT,
+                         activeforeground=ACCENT_ACTIVE_FG if accent else LIGHT,
                          activebackground="#b2ff91" if accent else BORDER)
 
     @staticmethod
@@ -462,13 +466,16 @@ class Wizard:
             use.configure(state="normal" if chosen else "disabled")
 
         def finish(keep):
+            if keep and not chosen:
+                return
             self.data_pool_plan = {**chosen, "boot_path": boot} if keep and chosen else None
             self.pool_status.configure(text=self.pool_plan_label())
             dialog.destroy()
 
         use = self.button(actions, "Save plan", lambda: finish(True), accent=True)
-        use.configure(state="disabled")
+        use.configure(state="disabled", underline=0)
         use.pack(side="right")
+        dialog.bind("<Alt-s>", lambda _: (finish(True), "break")[1])
         self.button(actions, "Configure later", lambda: finish(False)).pack(side="left")
         drives.bind("<<ListboxSelect>>", refresh)
         modes.bind("<<ComboboxSelected>>", refresh)
