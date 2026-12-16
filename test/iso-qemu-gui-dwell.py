@@ -96,7 +96,7 @@ class Display:
         self.command('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': False}}])
         time.sleep(0.2)
 
-    def observe(self, ocr_timeout, scale=1):
+    def observe(self, ocr_timeout, scale=1, centered_dialog=False):
         if self.vm.poll() is not None:
             raise RuntimeError(f'QEMU exited ({self.vm.returncode})')
         ppm = self.evidence / 'last-screen.ppm'
@@ -105,11 +105,16 @@ class Display:
             assert image.readline().strip() == b'P6'
             self.width, self.height = map(int, image.readline().split())
         source = ppm
-        if scale == 2:
+        left = top = 0
+        if scale > 1 or centered_dialog:
             from PIL import Image
-            source = self.evidence / 'last-screen-ocr.png'
+            suffix = 'dialog-ocr' if centered_dialog else 'ocr'
+            source = self.evidence / f'last-screen-{suffix}.png'
             with Image.open(ppm) as image:
-                image.resize((self.width * scale, self.height * scale), Image.Resampling.BICUBIC).save(source)
+                if centered_dialog:
+                    left, top = int(self.width * .38), int(self.height * .41)
+                    image = image.crop((left, top, int(self.width * .62), int(self.height * .59)))
+                image.resize((image.width * scale, image.height * scale), Image.Resampling.BICUBIC).save(source)
         # Keep the most recent screenshot even if OCR runs out of time. Do
         # not leave a TSV from a different frame next to it.
         tsv_path = self.evidence / 'last-screen.tsv'
@@ -125,7 +130,7 @@ class Display:
                 log.write(f'Frame OCR exceeded {ocr_timeout:.2f}s; no GUI action taken.\n')
             return []
         tsv_path.write_text(result.stdout)
-        return [[(word, x // scale, y // scale, x2 // scale, y2 // scale)
+        return [[(word, left + x // scale, top + y // scale, left + x2 // scale, top + y2 // scale)
                  for word, x, y, x2, y2 in line] for line in parse_ocr(result.stdout)]
 
     def wait(self, label, *phrases, limit=40, scale=1):
@@ -138,6 +143,22 @@ class Display:
                     return box
             time.sleep(1.5)
         raise RuntimeError(f'Did not see {label}; inspect last-screen, OCR diagnostics and QEMU logs')
+
+    def wait_for_erase_confirmation(self, limit=40):
+        # Tk's windowless dialog draws tiny buttons over the summary. Only
+        # approve a frame that contains both the exact target warning and Yes.
+        until = time.monotonic() + limit
+        while time.monotonic() < until:
+            lines = self.observe(min(12, max(0.1, until - time.monotonic())), scale=3, centered_dialog=True)
+            warning = locate(lines, 'ALL partitions and data on')
+            target = locate(lines, '/dev/vda will be destroyed')
+            confirm = locate(lines, 'Continue')
+            yes = locate(lines, 'Yes')
+            if warning and target and confirm and yes and warning[1] < target[1] < confirm[1] < yes[1]:
+                print('Seen: explicit /dev/vda erase confirmation and Yes button', flush=True)
+                return yes
+            time.sleep(1.5)
+        raise RuntimeError('Did not see full /dev/vda confirmation and Yes together; no disk confirmation sent')
 
     def dwell(self, label, phrase, seconds=100):
         started = time.monotonic()
@@ -193,8 +214,7 @@ def gui_install(qemu, iso, work, evidence):
             display.wait('summary', 'Installation Summary')
             display.wait('summary still targets /dev/vda', '/dev/vda', scale=2)
             display.next()
-            display.wait('explicit disk erase prompt', 'Erase selected disk', 'ALL partitions and data')
-            x, y, x2, y2 = display.wait('Yes confirmation button', 'Yes')
+            x, y, x2, y2 = display.wait_for_erase_confirmation()
             display.click((x + x2) // 2, (y + y2) // 2)
             display.wait('graphical progress', 'Installation progress and the final reboot', 'Preparing installation', 'Installing LightNAS')
             display.wait('GUI confirmed success', 'Installation completed', 'Installation complete', limit=1200)
