@@ -74,6 +74,18 @@ def boot_row_in_raid_preview(lines):
     return hits[0] if len(hits) == 1 else None
 
 
+def verified_summary(lines, device, raid_preview):
+    def right_of_label(label, value):
+        left, right = locate(lines, label), locate(lines, value)
+        return bool(left and right and left[2] < right[0]
+                    and min(left[3], right[3]) > max(left[1], right[1]))
+
+    return (bool(locate(lines, 'Installation Summary'))
+            and right_of_label('Target disk', f'/dev/{device}')
+            and (not raid_preview
+                 or right_of_label('Data RAID plan', 'RAID 1 Mirror 2 data drive(s)')))
+
+
 class Display:
     def __init__(self, vm, endpoint, evidence):
         self.vm, self.evidence = vm, evidence
@@ -178,6 +190,20 @@ class Display:
             time.sleep(1.5)
         raise RuntimeError('Could not identify one disposable 40 GiB boot row; no disk selected')
 
+    def wait_verified_summary(self, device, raid_preview, limit=40):
+        # Values are right aligned and OCR emits them as different blocks.
+        # Match both known rows on the same frame before advancing.
+        until = time.monotonic() + limit
+        while time.monotonic() < until:
+            lines = self.observe(min(12, max(0.1, until - time.monotonic())), scale=3)
+            if verified_summary(lines, device, raid_preview):
+                print(f'Seen: summary targets /dev/{device}'
+                      + (' and shows RAID 1 Mirror with two data drives' if raid_preview else ''),
+                      flush=True)
+                return
+            time.sleep(1.5)
+        raise RuntimeError(f'Did not verify summary rows for /dev/{device}; no disk confirmation sent')
+
     def wait_for_erase_confirmation(self, limit=40):
         # Tk's windowless dialog draws tiny buttons over the summary. Only
         # approve a frame that contains both the exact target warning and Yes.
@@ -281,11 +307,8 @@ def gui_install(qemu, iso, work, evidence, raid_preview=False):
             display.next()
             display.wait('network page', 'Network Configuration')
             display.next()
-            display.wait('summary', 'Installation Summary')
-            display.wait(f'summary still targets /dev/{boot_device}', f'/dev/{boot_device}',
-                         f'/devi/{boot_device}', scale=2)
+            display.wait_verified_summary(boot_device, raid_preview)
             if raid_preview:
-                display.wait('RAID1 plan in summary', 'RAID 1 Mirror 2 data drive(s)', scale=2)
                 return  # This qualification never advances to disk confirmation.
             display.next()
             x, y, x2, y2 = display.wait_for_erase_confirmation()
