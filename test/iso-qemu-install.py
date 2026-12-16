@@ -107,11 +107,26 @@ def run_installer(child, log):
     time.sleep(4)
 
 
+def drain_installed_console(child, budget=65536):
+    """pexpect only writes logfile_read when it consumes the PTY."""
+    remaining = budget
+    while remaining > 0:
+        try:
+            piece = child.read_nonblocking(size=min(4096, remaining), timeout=0)
+        except (pexpect.TIMEOUT, pexpect.EOF):
+            break
+        if not piece:
+            break
+        remaining -= len(piece)
+
+
 def verify_https(child, log, timeout=600):
     end = time.monotonic() + timeout
     context = ssl._create_unverified_context()
     url = "https://127.0.0.1:13080/"
+    last_error = "no connection attempted"
     while time.monotonic() < end:
+        drain_installed_console(child)
         if not child.isalive():
             raise RuntimeError("Installed OS stopped before HTTPS response: " + tail(log))
         try:
@@ -123,9 +138,15 @@ def verify_https(child, log, timeout=600):
             # proves the installed HTTPS listener answered.
             print(f"HTTPS smoke PASS: {exc.code} from installed LightNAS", flush=True)
             return
-        except (urllib.error.URLError, TimeoutError, OSError):
-            time.sleep(5)
-    raise RuntimeError("Installed OS did not serve HTTPS on port 3080: " + tail(log))
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_error = str(exc)
+            wait_until = min(end, time.monotonic() + 5)
+            # Keep the serial PTY moving while the guest starts.
+            while time.monotonic() < wait_until:
+                drain_installed_console(child)
+                time.sleep(0.1)
+    drain_installed_console(child)
+    raise RuntimeError(f"Installed OS did not serve HTTPS on port 3080 ({last_error}). Console: " + (tail(log) or "(no serial output)"))
 
 
 def main():

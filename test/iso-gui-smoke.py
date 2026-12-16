@@ -108,13 +108,21 @@ try:
         time.sleep(.03)
     assert disk_list.size() == 2, disk_list.get(0, "end")
     assert all("TEST-ONLY" not in row and "/dev/vdd" not in row for row in disk_list.get(0, "end"))
+    save = next(w for w in descendants(dialog)
+                if isinstance(w, tk.Button) and w.cget("text") == "Save plan")
+    disk_list.focus_force()
+    root.update()
+    disk_list.event_generate("<Alt-KeyPress-s>")
+    root.update()
+    assert dialog.winfo_exists() and wizard.data_pool_plan is None, "Shortcut saved an empty plan"
     for i in (0, 1):
         disk_list.selection_set(i)
     disk_list.event_generate("<<ListboxSelect>>")
     root.update()
-    save = next(w for w in descendants(dialog)
-                if isinstance(w, tk.Button) and w.cget("text") == "Save plan")
-    click(save)
+    assert save.cget("state") == "normal", "Complete RAID proposal did not enable Save"
+    disk_list.event_generate("<Alt-KeyPress-s>")
+    root.update()
+    assert not dialog.winfo_exists(), "Save plan shortcut did not close the RAID dialog"
     assert wizard.step == 1 and not wizard.install_running
     assert wizard.data_pool_plan["profile"] == "raid1"
     assert [d["serial"] for d in wizard.data_pool_plan["drives"]] == ["mirror-b", "mirror-c"]

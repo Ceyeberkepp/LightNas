@@ -59,6 +59,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb python3-tk xdotool dosfstools
       - name: Verify installer text contrast in both themes
         run: python3 -m unittest discover -s test -p 'test_iso_gui_theme.py'
+      - name: Check graphical interruption and disk-confirmation handoff
+        run: python3 -m unittest discover -s test -p 'test_iso_gui_session.py'
       - name: Verify FAT32 EFI formatting against installer label
         run: bash test/check-efi-fat-label.sh
       - name: Verify installer artwork and real GUI navigation
@@ -324,7 +326,22 @@ jobs:
 
       - name: Full native install, disk reboot and HTTPS qualification
         run: |
+          python3 -m unittest discover -s test -p 'test_iso_serial_capture.py'
+          python3 -m unittest discover -s test -p 'test_iso_kernel_rollover.py'
           timeout 1800s python3 test/iso-qemu-install.py dist/LightNAS-amd64.iso
+
+      - name: Booted graphical multi-drive RAID preview (no disk writes)
+        id: raid-gui
+        run: |
+          digest="$(cut -d ' ' -f 1 dist/LightNAS-amd64.iso.sha256)"
+          timeout 650s /usr/bin/python3 test/iso-qemu-gui-dwell.py dist/LightNAS-amd64.iso "$digest" raid-gui-evidence --raid-preview
+
+      - uses: actions/upload-artifact@v6
+        if: failure() && steps.raid-gui.outcome == 'failure'
+        with:
+          name: LightNAS-multidrive-raid-preview-failure
+          retention-days: 3
+          path: raid-gui-evidence/
 
       - name: Booted graphical installer dwell, disk reboot and HTTPS
         id: live-gui

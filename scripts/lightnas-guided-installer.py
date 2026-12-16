@@ -19,15 +19,33 @@ from tkinter import ttk, messagebox
 HERE = os.path.dirname(os.path.abspath(__file__))
 STEPS = ("Welcome", "Storage", "Locale", "Administrator", "Network", "Summary", "Install")
 BG, PANEL, PANEL2 = "#07131c", "#10252b", "#172b33"
+ACCENT_FG, ACCENT_ACTIVE_FG = "#061b12", "#061b12"
 GREEN, LIGHT, MUTED, BORDER, WARNING = "#83f36b", "#f5f9fc", "#aec0c8", "#31565a", "#ffb46d"
+
+def record_gui_outcome(outcome):
+    """Save only the lifecycle phase to the private live-session directory."""
+    path = os.environ.get("LIGHTNAS_GUI_SESSION_STATE")
+    if not path:
+        return
+    fd, staged = tempfile.mkstemp(prefix=".outcome-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as file:
+            file.write(outcome + "\n")
+        os.replace(staged, path)
+    finally:
+        if os.path.exists(staged):
+            os.unlink(staged)
+
 
 def set_theme(theme):
     """Set shared Tk color tokens before constructing the current wizard."""
-    global BG, PANEL, PANEL2, GREEN, LIGHT, MUTED, BORDER, WARNING
+    global BG, PANEL, PANEL2, GREEN, LIGHT, MUTED, BORDER, WARNING, ACCENT_FG
     if theme == "light":
+        ACCENT_FG = "#ffffff"
         BG, PANEL, PANEL2 = "#f4f8f6", "#ffffff", "#e7f0ec"
         GREEN, LIGHT, MUTED, BORDER, WARNING = "#16834b", "#142c30", "#45606a", "#b7d0c6", "#8e3c13"
     else:
+        ACCENT_FG = "#061b12"
         BG, PANEL, PANEL2 = "#07131c", "#10252b", "#172b33"
         GREEN, LIGHT, MUTED, BORDER, WARNING = "#83f36b", "#f5f9fc", "#aec0c8", "#31565a", "#ffb46d"
 
@@ -109,6 +127,7 @@ class Wizard:
         self.install_done = False
         self.install_stage = 0
         self.data_pool_plan = None
+        root.protocol("WM_DELETE_WINDOW", self.cancel)
         self.disks = available_disks()
         if initial:
             for key, value in initial.items():
@@ -257,7 +276,8 @@ class Wizard:
         return tk.Button(parent, text=text, command=action, padx=19, pady=10,
                          bd=0, cursor="hand2", font=("DejaVu Sans", 11, "bold"),
                          bg=GREEN if accent else PANEL2,
-                         fg="#061b12" if accent else LIGHT,
+                         fg=ACCENT_FG if accent else LIGHT,
+                         activeforeground=ACCENT_ACTIVE_FG if accent else LIGHT,
                          activebackground="#b2ff91" if accent else BORDER)
 
     @staticmethod
@@ -446,13 +466,16 @@ class Wizard:
             use.configure(state="normal" if chosen else "disabled")
 
         def finish(keep):
+            if keep and not chosen:
+                return
             self.data_pool_plan = {**chosen, "boot_path": boot} if keep and chosen else None
             self.pool_status.configure(text=self.pool_plan_label())
             dialog.destroy()
 
         use = self.button(actions, "Save plan", lambda: finish(True), accent=True)
-        use.configure(state="disabled")
+        use.configure(state="disabled", underline=0)
         use.pack(side="right")
+        dialog.bind("<Alt-s>", lambda _: (finish(True), "break")[1])
         self.button(actions, "Configure later", lambda: finish(False)).pack(side="left")
         drives.bind("<<ListboxSelect>>", refresh)
         modes.bind("<<ComboboxSelected>>", refresh)
@@ -632,6 +655,7 @@ class Wizard:
     def validate(self):
         if self.step == 0 and self.mode.get() == "Rescue Environment":
             if messagebox.askyesno("LightNAS rescue", "Exit to the live recovery console?"):
+                record_gui_outcome("rescue")
                 self.root.destroy()
             return False
         if self.step == 1 and not self.disk.get():
@@ -688,6 +712,11 @@ class Wizard:
             disk = self.disk.get()
             if not messagebox.askyesno("Erase selected disk?", f"ALL partitions and data on {disk} will be destroyed. Continue?"):
                 return
+            try:
+                record_gui_outcome("started")
+            except OSError:
+                messagebox.showerror("LightNAS", "Could not record the installer state. No disk changes were started.")
+                return
             # One deliberate confirmation is sufficient. The native installer
             # still validates the selected whole disk and refuses boot media.
             self.step = 6
@@ -712,6 +741,8 @@ class Wizard:
         if self.install_running:
             messagebox.showwarning("LightNAS", "Do not interrupt disk installation. Follow the install log.")
             return
+        if self.step < 6:
+            record_gui_outcome("cancelled")
         self.root.destroy()
 
     def run_install(self, confirmation):
@@ -821,6 +852,12 @@ class Wizard:
             else:
                 self.install_running = False
                 self.install_done = kind == "done" and value == 0
+                try:
+                    record_gui_outcome("completed" if self.install_done else "failed")
+                except OSError:
+                    # The earlier "started" record still blocks an automatic
+                    # fallback if the success/failure marker cannot be stored.
+                    pass
                 self.progress_label.configure(
                     text="Installation complete. Remove ISO and reboot." if self.install_done
                          else "Installation failed. Review the log before rebooting.",

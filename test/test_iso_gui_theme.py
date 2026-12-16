@@ -17,6 +17,7 @@ except ModuleNotFoundError as exc:
     # separately renders the real Tk controls and drives pointer input.
     tkinter = ModuleType("tkinter")
     tkinter.Label = Mock(side_effect=AssertionError("unmocked widget in theme fixture"))
+    tkinter.Button = Mock(side_effect=AssertionError("unmocked widget in theme fixture"))
     tkinter.ttk = SimpleNamespace()
     tkinter.messagebox = SimpleNamespace()
     with patch.dict(sys.modules, {"tkinter": tkinter}):
@@ -52,3 +53,15 @@ class InstallerThemeTest(unittest.TestCase):
                 wizard.set_theme(theme)
                 self.assertGreaterEqual(contrast(wizard.WARNING, wizard.PANEL), 4.5)
                 self.assertGreaterEqual(contrast(wizard.WARNING, wizard.BG), 4.5)
+
+
+    def test_accent_button_labels_are_readable_in_both_themes(self):
+        for theme in ('light', 'dark', 'light'):
+            with self.subTest(theme=theme):
+                wizard.set_theme(theme)
+                with patch.object(wizard.tk, 'Button') as button:
+                    wizard.Wizard.button(Mock(), 'Save plan', Mock(), accent=True)
+                    args = button.call_args.kwargs
+                    self.assertGreaterEqual(contrast(args['fg'], args['bg']), 4.5)
+                    self.assertGreaterEqual(
+                        contrast(args['activeforeground'], args['activebackground']), 4.5)
