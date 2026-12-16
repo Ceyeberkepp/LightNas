@@ -73,6 +73,7 @@ import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
 import { agentAuthorization, licenseStatus, verifyLicense } from './license.mjs';
 import { createControlCenterReporter } from './control-center-agent-lifecycle.mjs';
+import { agentEndpoint } from './control-center-agent.mjs';
 import { createEnterpriseAgent, entitled } from './enterprise-agent.mjs';
 import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
@@ -106,7 +107,15 @@ const novncRoot = process.env.LIGHTNAS_NOVNC_ROOT || '/usr/share/novnc';
 const xtermRoot = join(root, 'node_modules', '@xterm', 'xterm');
 const xtermFitRoot = join(root, 'node_modules', '@xterm', 'addon-fit');
 const store = new JsonStore();
-const reportsEnabled = process.env.LIGHTNAS_ENTERPRISE_REPORTING === '1';
+// A saved choice is authoritative, including an explicit opt-out on
+// appliances whose service environment previously opted in.
+const reportsEnabled = () => typeof store.state.config?.enterpriseReporting === 'boolean'
+  ? store.state.config.enterpriseReporting : process.env.LIGHTNAS_ENTERPRISE_REPORTING === '1';
+const enterpriseReportingStatus = license => ({
+  enabled: reportsEnabled(),
+  available: entitled(license) && !!agentEndpoint(),
+});
+const licenseWithReporting = license => ({...license, enterpriseReporting:enterpriseReportingStatus(license)});
 const readEnterpriseLicense = () => {
   const instanceId = store.state.config?.instanceId;
   return instanceId ? licenseStatus({instanceId, version:SOFTWARE_VERSION}) : Promise.resolve(null);
@@ -115,7 +124,7 @@ const enterpriseAgent = createEnterpriseAgent({getLicense:readEnterpriseLicense,
 const controlCenterReporter = createControlCenterReporter({
   agentVersion: SOFTWARE_VERSION,
   async getEnrollment() {
-    if (!reportsEnabled) return null;
+    if (!reportsEnabled()) return null;
     const license = await readEnterpriseLicense();
     if (!entitled(license)) return null;
     try {
@@ -2532,7 +2541,37 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
 
   if (req.method === 'GET' && url.pathname === '/api/license') {
     if (!isAdmin && !permissions.includes('system.view') && !hasPermission(permissions, 'settings.software.view') && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software settings permission is required.' });
-    return send(res, 200, await licenseStatus({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION }));
+    return send(res, 200, licenseWithReporting(await readEnterpriseLicense()));
+  }
+  if (req.method === 'POST' && url.pathname === '/api/license/enterprise-reporting') {
+    if (context.apiToken || (!isAdmin && !hasPermission(permissions,'settings.software.manage') && !hasPermission(permissions,'settings.manage'))) {
+      return send(res, 403, {error:'Enterprise reporting requires a signed-in software administrator.'});
+    }
+    const input = await bodyJson(req);
+    if (typeof input?.enabled !== 'boolean' || Object.keys(input).length !== 1) {
+      return send(res, 400, {error:'Set Enterprise reporting to enabled or disabled.'});
+    }
+    const license = await readEnterpriseLicense();
+    if (input.enabled && !enterpriseReportingStatus(license).available) {
+      return send(res, 409, {error:'A verified Enterprise license and HTTPS Control Center are required.'});
+    }
+    if (input.enabled && !await agentAuthorization({instanceId:license.instanceId}).catch(() => null)) {
+      return send(res, 409, {error:'Verify the Enterprise license before enabling reporting.'});
+    }
+    const previous = store.state.config.enterpriseReporting;
+    store.state.config.enterpriseReporting = input.enabled;
+    // Stop before saving an opt-out; do not start an opt-in until it is saved.
+    if (!input.enabled) controlCenterReporter.stop();
+    try { await store.save(); }
+    catch (error) {
+      if (store.state.config.enterpriseReporting === input.enabled) {
+        if (previous === undefined) delete store.state.config.enterpriseReporting;
+        else store.state.config.enterpriseReporting = previous;
+      }
+      throw error;
+    }
+    if (input.enabled && reportsEnabled()) controlCenterReporter.start();
+    return send(res, 200, licenseWithReporting(await readEnterpriseLicense()));
   }
   if (req.method === 'POST' && url.pathname === '/api/license/verify') {
     if (!isAdmin && !hasPermission(permissions, 'settings.software.manage') && !hasPermission(permissions, 'settings.manage')) return send(res, 403, { error: 'Software management permission is required.' });
@@ -2541,8 +2580,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     store.addActivity('license', `LightNAS ${result.edition} license was verified.`, 'success');
     await store.save();
     void refreshSignedUpdates().catch(() => {});
-    if (reportsEnabled) void controlCenterReporter.tick();
-    return send(res, 200, result);
+    if (reportsEnabled()) void controlCenterReporter.tick();
+    return send(res, 200, licenseWithReporting(result));
   }
 
   if (url.pathname.startsWith('/api/support/')) {
@@ -3397,7 +3436,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await recoverResumableImports();
   createServer({ tls }).listen(port, host, () => {
     console.log(`LightNAS is running at ${tls ? 'https' : 'http'}://${host}:${port}`);
-    if (reportsEnabled) controlCenterReporter.start();
+    if (reportsEnabled()) controlCenterReporter.start();
     // Prime the community App Store cache shortly after boot. Fresh installs
     // often reach the UI before WAN/DNS is fully ready, so retry quietly in
     // the background instead of making the operator press Refresh apps.
