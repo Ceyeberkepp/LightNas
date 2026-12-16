@@ -1,7 +1,7 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { atomic } from './storage-agent/persistence.js';
 import { dirname, resolve } from 'node:path';
-import { createPublicKey, verify as verifySignature } from 'node:crypto';
+import { createPublicKey, createHash, verify as verifySignature } from 'node:crypto';
 
 const receiptFile = resolve(process.env.LIGHTNAS_LICENSE_RECEIPT || '/var/lib/lightnas/license-receipt.json');
 const licenseServer = String(process.env.LIGHTNAS_LICENSE_SERVER_URL || '').trim();
@@ -98,6 +98,48 @@ async function readBoundedLicenseResponse(response, signal) {
   }
 }
 
+// Cache only a successful live check briefly. Persist confirmed revocation
+// against the exact signed receipt so a restart cannot restore it.
+const revocationFile = receiptFile + '.revoked';
+let lastLiveCheck = null;
+let liveCheck = null;
+async function checkLiveReceipt(receipt) {
+  const credential = receipt.payload + '.' + receipt.signature;
+  const fingerprint = createHash('sha256').update(credential).digest('hex');
+  let revoked;
+  try { revoked = (await readFile(revocationFile,'utf8')).trim(); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (revoked === fingerprint || deniedReceipts.has(fingerprint)) throw Error('License revoked.');
+  if (lastLiveCheck?.fingerprint === fingerprint && Date.now()-lastLiveCheck.at < 60000) return;
+  if (!liveCheck || liveCheck.fingerprint !== fingerprint) {
+    const promise = (async () => {
+      let url;
+      try { url = new URL(licenseServer); } catch { return; }
+      if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
+          url.pathname !== '/api/v1/license/verify') return;
+      let response;
+      try {
+        response = await fetch(new URL('/api/v1/license/status',url),{
+          method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
+          headers:{Authorization:'Bearer '+credential}
+        });
+      } catch { return; } // Existing signed receipt retains its normal expiry.
+      void response.body?.cancel().catch(()=>{});
+      if (response.status === 410) {
+        deniedReceipts.add(fingerprint);
+        await atomic(revocationFile,fingerprint+'\n');
+        throw Error('License revoked.');
+      }
+      if (response.status === 204) lastLiveCheck = {fingerprint,at:Date.now()};
+    })();
+    liveCheck = {fingerprint,promise};
+  }
+  const pending = liveCheck;
+  try { await pending.promise; } finally { if (liveCheck === pending) liveCheck = null; }
+  if (deniedReceipts.has(fingerprint)) throw Error('License revoked.');
+}
+const deniedReceipts = new Set();
+
 function hasPaidSupport(payload) {
   return Boolean(payload && payload.features?.support === true && payload.expiresAt &&
     Date.parse(payload.expiresAt) > Date.now());
@@ -109,6 +151,7 @@ export async function supportAuthorization({instanceId}) {
   try {
     const receipt=JSON.parse(await readFile(receiptFile,'utf8'));
     const payload=signedReceiptPayload(receipt,instanceId,await configuredPublicKey());
+    await checkLiveReceipt(receipt);
     if (!hasPaidSupport(payload)) throw Error('support not entitled');
     return receipt.payload+'.'+receipt.signature;
   } catch {
@@ -121,7 +164,9 @@ export async function licenseStatus({ instanceId, version }) {
   let payload = null;
   try {
     const receipt = JSON.parse(await readFile(receiptFile, 'utf8'));
-    payload = signedReceiptPayload(receipt, instanceId, verificationKey);
+    const verifiedPayload = signedReceiptPayload(receipt, instanceId, verificationKey);
+    await checkLiveReceipt(receipt);
+    payload = verifiedPayload;
   } catch {
     // Missing, legacy unsigned, malformed, expired or tampered receipts
     // are never evidence of production entitlement.
