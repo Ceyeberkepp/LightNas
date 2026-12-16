@@ -1,5 +1,6 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { atomic } from './storage-agent/persistence.js';
+import { licenseStatusProofHeaders } from './license-device-status-proof.mjs';
 import { dirname, resolve } from 'node:path';
 import { createHash, createPublicKey, randomBytes, verify as verifySignature } from 'node:crypto';
 
@@ -219,10 +220,12 @@ async function checkRevocation({ instanceId, version }) {
   const timer = setTimeout(() => controller.abort(), 15000);
   timer.unref?.();
   try {
+    const proof = await licenseStatusProofHeaders({ keyFile: process.env.LIGHTNAS_LICENSE_DEVICE_KEY_FILE,
+      licenseId: entitlement.licenseId, instanceId, credential, nonce });
     const response = await fetch(endpoint.href, {
       method: 'POST', redirect: 'error', signal: controller.signal,
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential,
-        'User-Agent': `LightNAS/${version}` },
+        'User-Agent': `LightNAS/${version}`, ...proof },
       body: JSON.stringify({ nonce }),
     });
     if (!response.ok) {
