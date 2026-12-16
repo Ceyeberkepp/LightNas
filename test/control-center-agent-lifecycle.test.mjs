@@ -96,3 +96,19 @@ test('transport errors stay local and do not stop the timer or expose the receip
   assert.deepEqual(await report.tick(),{state:'unavailable'});
   assert.deepEqual(await report.tick(),{state:'unavailable'});
 });
+
+test('queued callbacks and manual ticks cannot report after stop; explicit restart resumes',async()=>{
+  const f=fixture(), reporter=createControlCenterReporter(f.options);
+  reporter.start();
+  await reporter.tick();
+  const queued=[...f.handlers][0];
+  reporter.stop();
+  queued();
+  assert.deepEqual(await reporter.tick(),{state:'dormant'});
+  assert.equal(f.sent.length,1);
+  assert.equal(f.count,1);
+  reporter.start();
+  assert.deepEqual(await reporter.tick(),{state:'reported'});
+  assert.equal(f.sent.length,2);
+  reporter.stop();
+});
