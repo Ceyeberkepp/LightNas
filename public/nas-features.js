@@ -195,7 +195,7 @@ async function enhance(){
  if(backups && host && externalBackupVisible() && !q('[data-external-backup-card]',content)){
   host.insertAdjacentHTML('beforebegin',`<section class="panel" data-external-backup-card><div class="panel-head">
    <div><h2>External backups</h2><p class="muted">Check the contents of a sealed backup. This does not restore an application.</p></div>
-   ${button('Verify external backup','external-backup-verify')}</div></section>`);
+   ${button('Browse sealed backups','external-backup-browse')} ${button('Verify by ID','external-backup-verify')}</div></section>`);
  }
  if(!host||host.dataset.nfLoaded)return;host.dataset.nfLoaded='loading';
  try{const data=await load();if(!content.isConnected||!content.contains(host))return;
@@ -320,9 +320,34 @@ async function checkNativeS3(){
 }
 const externalBackupVisible=()=>window.LightNASOverview?.appliance?.role==='administrator' &&
  window.LightNASOverview.appliance.externalBackupRecovery===true;
-async function verifyExternalBackup(){
+const sealedBackupId=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+async function browseExternalBackups(){
  if(location.hash!=='#backups'||!externalBackupVisible())return;
- const selection=await fieldsForm('Verify external backup',[{
+ const response=await fetch('/api/backups/external/list',{method:'POST',headers:{'X-LightNAS-Request':'1'}});
+ const result=await response.json().catch(()=>({}));
+ if(!response.ok || !Array.isArray(result.entries))throw Error(result.error||'Could not load sealed backups.');
+ if(location.hash!=='#backups'||!externalBackupVisible())return;
+ const points=result.entries.slice(0,50).filter(entry=>typeof entry?.bundleId==='string' &&
+  sealedBackupId.test(entry.bundleId) && Number.isSafeInteger(entry.indexedAtMs) && Math.abs(entry.indexedAtMs)<=8640000000000000);
+ if(!points.length){
+  await nativeS3ReviewDialog('Sealed external backups',[['List',result.limited?
+    'No backups found in this limited list. Use Verify by ID.':'No indexed backups found.']]);
+  return;
+ }
+ const date=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+ const selection=await fieldsForm('Sealed external backups',[{
+  name:'bundleId',label:'Backup',required:true,options:[['','Choose a backup'],...points.map(entry=>
+    [entry.bundleId,date.format(entry.indexedAtMs)+' · '+entry.bundleId])],
+ }],{},{
+  description:'Listed by index time. Backup contents are not checked until you verify.'+
+   (result.limited?' List limited. Use Verify by ID if a backup is missing.':''),
+  submitLabel:'Verify backup',
+ });
+ if(selection && points.some(entry=>entry.bundleId===selection.bundleId))await verifyExternalBackup(selection.bundleId);
+}
+async function verifyExternalBackup(bundleId){
+ if(location.hash!=='#backups'||!externalBackupVisible())return;
+ const selection=bundleId?{bundleId}:await fieldsForm('Verify external backup',[{
    name:'bundleId',label:'Sealed backup bundle ID',required:true,maxLength:36,
    pattern:'[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}',
  }],{},{
@@ -351,6 +376,7 @@ async function action(kind,name){
  if(kind==='check-native-s3')return checkNativeS3();
  if(kind==='run-native-s3')return runNativeS3Backup();
  if(kind==='native-s3-recovery')return openNativeS3Recovery();
+ if(kind==='external-backup-browse')return browseExternalBackups();
  if(kind==='external-backup-verify')return verifyExternalBackup();
  if(kind==='pool-create')return createPool();
  if(kind==='share-add')return addShare();

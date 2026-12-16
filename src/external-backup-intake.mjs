@@ -216,6 +216,41 @@ export function createExternalBackupRecoveryCheck(config) {
   return createRecoveryCheck(config);
 }
 
+// List only operator-indexed receipt identifiers, not filenames or backup data.
+// The picker is not integrity evidence; selection still requires a full recheck.
+export async function listIndexedExternalBackups({storeRoot, sourceId, producerPublicKey}) {
+  createVerifier({root:storeRoot, sourceId, producerPublicKey});
+  let store, directory;
+  try {
+    store = await open(storeRoot, DIR);
+    const stat = await store.stat(big);
+    if (stat.uid !== BigInt(process.getuid()) || (stat.mode & 0o077n) !== 0n) throw invalid();
+    directory = await opendir(at(store));
+    const candidates = [];
+    const prefix = sourceId + '.';
+    let scanned = 0, limited = false;
+    for (;;) {
+      const entry = await directory.read();
+      if (!entry) break;
+      if (++scanned > 4096) { limited = true; break; }
+      if (!entry.isFile() || !entry.name.startsWith(prefix) || !entry.name.endsWith('.json')) continue;
+      const bundleId = entry.name.slice(prefix.length,-5);
+      if (!valid(UUID,bundleId)) continue;
+      try {
+        const info = await lstat(at(store,entry.name),big);
+        if (!info.isFile() || info.dev !== stat.dev || info.uid !== stat.uid ||
+            (info.mode & 0o077n) !== 0n || info.nlink !== 2n || info.size < 1n || info.size > 4096n) continue;
+        candidates.push({bundleId, indexedAtMs:Number(info.mtimeMs)});
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    candidates.sort((a,b)=>b.indexedAtMs-a.indexedAtMs || a.bundleId.localeCompare(b.bundleId));
+    return {entries:candidates.slice(0,50),limited:limited || candidates.length>50};
+  } finally {
+    await directory?.close().catch(()=>{});
+    await store?.close().catch(()=>{});
+  }
+}
+
 function createRecoveryCheck({ storeRoot, sourceId, producerPublicKey }, copyTo, includeProof = false) {
   const config = { root: storeRoot, sourceId, producerPublicKey };
   createVerifier(config);
