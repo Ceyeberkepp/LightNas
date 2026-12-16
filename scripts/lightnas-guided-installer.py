@@ -57,6 +57,13 @@ def fit_installer_to_display(root):
     root.minsize(min(760, width), min(540, height))
 
 
+def display_install_log_line(line):
+    """Keep stage/error output in the wizard; retain copy details on disk."""
+    # The native installer prints one line per file. Feeding every line to
+    # Tk can drown out the stage/completion event on low-memory machines.
+    return not line.startswith("Copying ") or line.startswith("Copying LightNAS system")
+
+
 class Wizard:
     def __init__(self, root, theme="light", initial=None):
         set_theme(theme)
@@ -619,8 +626,9 @@ class Wizard:
                 with open("/var/log/lightnas-native-install.log", "a", encoding="utf-8") as install_log:
                     for line in process.stdout:
                         install_log.write(line)
-                        install_log.flush()
-                        self.events.put(("line", line))
+                        if display_install_log_line(line):
+                            install_log.flush()
+                            self.events.put(("line", line))
                     code = process.wait()
                     install_log.write(f"LightNAS installer exit code: {code}\n")
                     install_log.flush()
