@@ -112,3 +112,20 @@ only the completed bundle contents to `ROOT/SOURCE_ID/BUNDLE_UUID/` by an
 approved method, and pass the `proof` object separately to the NAS operator
 command. Register the matching public key with the NAS in advance. Do not
 copy the private key or include any secrets in the artifact folder.
+
+## Export a verified recovery copy
+
+A version-1 operator config may also include `exportRoot`, a canonical,
+private directory owned by the operator that is separate from the incoming,
+sealed-store and rehearsal roots. The source machine can be offline.
+
+```sh
+node scripts/external-backup.mjs /absolute/operator.json export BUNDLE_UUID
+```
+
+This re-verifies the sealed bundle and writes a new recoverable copy, without
+unpacking the original archives or overwriting an older export. Use a
+directory only if it has its final `export.json`. It records the verified
+artifact subdirectory and the producer's proof for separate verification.
+An interrupted, unindexed directory is not a completed export. The application
+restore remains a distinct operation and is not run by this command.

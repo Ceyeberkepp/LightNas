@@ -216,7 +216,7 @@ export function createExternalBackupRecoveryCheck(config) {
   return createRecoveryCheck(config);
 }
 
-function createRecoveryCheck({ storeRoot, sourceId, producerPublicKey }, copyTo) {
+function createRecoveryCheck({ storeRoot, sourceId, producerPublicKey }, copyTo, includeProof = false) {
   const config = { root: storeRoot, sourceId, producerPublicKey };
   createVerifier(config);
   return async function checkSealedBundle(bundleId) {
@@ -249,7 +249,8 @@ function createRecoveryCheck({ storeRoot, sourceId, producerPublicKey }, copyTo)
       if (copy) {
         const copied = await createVerifier({ ...config, root: copy.stage })(receipt.proof);
         if (JSON.stringify(copied) !== JSON.stringify(evidence)) throw invalid();
-        return { ...evidence, state: 'artifact-recovery-rehearsal-passed', artifactCopyTested: true };
+        return { ...evidence, state: 'artifact-recovery-rehearsal-passed', artifactCopyTested: true,
+          ...(includeProof ? { proof:receipt.proof } : {}) };
       }
       return { ...evidence, state: 'sealed-copy-reverified' };
     } catch {
@@ -289,6 +290,79 @@ export function createExternalBackupRecoveryRehearsal({ rehearsalRoot, ...config
     } finally {
       try { if (stage) await rm(stage, { recursive: true, force: true }); }
       finally { await scratch.close(); }
+    }
+  };
+}
+
+// Export an already sealed, authenticated archive to an admin-selected
+// private directory without extracting it or overwriting an existing export.
+export function createExternalBackupRecoveryExport({ exportRoot, root, rehearsalRoot, ...config }) {
+  createRecoveryCheck(config);
+  if (![exportRoot, root, rehearsalRoot, config.storeRoot].every(localPath)) {
+    throw new TypeError('Use separate operator-controlled paths for backup exports.');
+  }
+  return async function exportSealedBundle(bundleId) {
+    if (!valid(UUID, bundleId)) throw invalid();
+    const destination = await realpath(exportRoot);
+    if (destination !== exportRoot) throw new Error('Use the canonical private backup export root.');
+    // The original incoming source may be offline. Use its configured
+    // canonical path if temporarily absent, while all present roots must
+    // resolve away from the export folder.
+    const separate = await Promise.all([root,rehearsalRoot,config.storeRoot].map(async path => {
+      try { return await realpath(path); }
+      catch (error) { if (error.code === 'ENOENT') return path; throw error; }
+    }));
+    if (separate.some(path => contained(path,destination) || contained(destination,path))) {
+      throw new Error('Keep backup exports separate from intake, store and rehearsal directories.');
+    }
+    const exportDir = await open(destination,DIR);
+    let stage, committed = false;
+    try {
+      const info = await exportDir.stat(big);
+      for (const path of separate) {
+        try {
+          const other = await lstat(path,big);
+          if (other.ino === info.ino && other.dev === info.dev) {
+            throw new Error('The export root aliases another backup directory.');
+          }
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+      }
+      if (info.uid !== BigInt(process.getuid()) || (info.mode & 0o077n) !== 0n) {
+        throw new Error('A private backup export root owned by the operator is required.');
+      }
+      let bundle, parent;
+      const {proof,...evidence} = await createRecoveryCheck(config, async id => {
+        stage = await mkdtemp(at(exportDir,'recovery-'));
+        parent = join(stage,config.sourceId);
+        bundle = join(parent,id);
+        await mkdir(parent,{mode:0o700});
+        await mkdir(bundle,{mode:0o700});
+        return {stage,bundle};
+      },true)(bundleId);
+      const receipt = {
+        ...evidence, state:'artifact-export-verified', restoreTested:false,
+        proof, artifactDirectory:config.sourceId+'/'+bundleId,
+      };
+      const draft = join(stage,'.export-pending');
+      const file = await open(draft,'wx',0o600);
+      try { await file.writeFile(JSON.stringify(receipt)+'\n'); await file.sync(); }
+      finally { await file.close(); }
+      await syncDirectory(bundle);
+      await syncDirectory(parent);
+      await syncDirectory(stage);
+      await syncDirectory(destination);
+      await link(draft,join(stage,'export.json'));
+      committed = true;
+      await rm(draft);
+      try { await syncDirectory(stage); await syncDirectory(destination); }
+      catch { throw new Error('The export was recorded, but its durability could not be confirmed.'); }
+      const {proof:_,...summary} = receipt;
+      return {...summary,exportDirectory:join(destination,basename(stage))};
+    } finally {
+      try { if (stage && !committed) await rm(stage,{recursive:true,force:true}); }
+      finally { await exportDir.close(); }
     }
   };
 }

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createExternalBackupIntake, createExternalBackupRecoveryCheck, createExternalBackupRecoveryRehearsal, createExternalBackupSealer } from '../src/external-backup-intake.mjs';
+import { createExternalBackupIntake, createExternalBackupRecoveryCheck, createExternalBackupRecoveryExport, createExternalBackupRecoveryRehearsal, createExternalBackupSealer } from '../src/external-backup-intake.mjs';
 
 const sourceId = 'external-system';
 const bundleId = '93cc1918-6748-44a7-8326-caf73da2bdb8';
@@ -349,4 +349,50 @@ test('producer command prepares a fresh signed export that the NAS can seal and 
   assert.equal((await createExternalBackupSealer(config)(proof)).state, 'sealed-and-verified');
   assert.equal((await createExternalBackupRecoveryRehearsal(config)(proof.bundleId)).artifactCopyTested, true);
   assert.deepEqual(await readdir(rehearsalRoot), []);
+});
+
+test('operator exports a verified recovery copy while the incoming machine is unavailable', async t => {
+  const { root, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const rehearsalRoot = await privateStore(t);
+  const exportRoot = await privateStore(t);
+  const configRoot = await privateStore(t);
+  const config = { version:1,root,storeRoot,rehearsalRoot,exportRoot,sourceId,producerPublicKey };
+  const configPath = join(configRoot,'operator.json');
+  await writeFile(configPath,JSON.stringify(config),{mode:0o600});
+  const proof = await saveManifest();
+  await createExternalBackupSealer(config)(proof);
+  await rm(root,{recursive:true,force:true});
+  const cli = fileURLToPath(new URL('../scripts/external-backup.mjs',import.meta.url));
+  const result = spawnSync(process.execPath,[cli,configPath,'export',bundleId],{encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  const exported = JSON.parse(result.stdout);
+  assert.equal(exported.state,'artifact-export-verified');
+  assert.equal(exported.restoreTested,false);
+  assert.equal(exported.proof,undefined);
+  const receipt = JSON.parse(await readFile(join(exported.exportDirectory,'export.json'),'utf8'));
+  assert.deepEqual(receipt.proof,proof);
+  const raw = await readFile(join(exported.exportDirectory,receipt.artifactDirectory,entry.name));
+  assert.deepEqual(raw,archive);
+  assert.equal((await createExternalBackupIntake({
+    root:exported.exportDirectory,sourceId,producerPublicKey,
+  })(receipt.proof)).manifestSha256,proof.manifestSha256);
+
+  const repeat = await createExternalBackupRecoveryExport(config)(bundleId);
+  assert.notEqual(repeat.exportDirectory,exported.exportDirectory);
+  assert.deepEqual(await readFile(join(exported.exportDirectory,receipt.artifactDirectory,entry.name)),archive);
+  assert.equal((await readdir(exportRoot)).length,2);
+});
+
+test('backup export refuses unsafe target overlap and removes an incomplete corrupt export', async t => {
+  const { root, saveManifest } = await fixture(t);
+  const storeRoot = await privateStore(t);
+  const rehearsalRoot = await privateStore(t);
+  const exportRoot = await privateStore(t);
+  const config = {root,storeRoot,rehearsalRoot,exportRoot,sourceId,producerPublicKey};
+  const receipt = await createExternalBackupSealer(config)(await saveManifest());
+  await assert.rejects(createExternalBackupRecoveryExport({...config,exportRoot:storeRoot})(bundleId),/separate/);
+  await writeFile(join(storeRoot,receipt.object,sourceId,bundleId,entry.name),'wrong sealed bytes');
+  await assert.rejects(createExternalBackupRecoveryExport(config)(bundleId),/did not pass recovery verification/);
+  assert.deepEqual(await readdir(exportRoot),[]);
 });
