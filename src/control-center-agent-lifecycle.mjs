@@ -72,11 +72,11 @@ export function createControlCenterReporter({
       trustedLicenseUrl:current.trustedLicenseUrl, proofHeaders:current.proofHeaders,
     });
     if (result.status === 401 || result.status === 403) {
-      denied = token;
+      if (epoch === epochAtStart) denied = token;
       return { state:'denied' };
     }
     if (result.sent === true) {
-      denied = null;
+      if (epoch === epochAtStart) denied = null;
       return { state:'reported' };
     }
     return { state:'unavailable' };
