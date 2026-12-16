@@ -50,6 +50,8 @@ const spanish = Object.freeze({
   'Close':'Cerrar',
   'Original request':'Solicitud original',
   'Conversation':'Conversación',
+  'Refresh conversation':'Actualizar conversación',
+  'Ticket status is unavailable. Refresh the ticket list.':'El estado de la solicitud no está disponible. Actualiza la lista de solicitudes.',
   'Reply':'Respuesta',
   'Send reply':'Enviar respuesta',
   'Confirm resolution':'Confirmar resolución',
@@ -61,6 +63,7 @@ const spanish = Object.freeze({
 });
 const statuses = new Map(Object.entries({
   new:'Nueva',open:'Abierta',in_progress:'En curso',pending_review:'Pendiente de revisión',
+  human_required:'Requiere atención técnica',awaiting_customer:'En espera del cliente',
   pending:'Pendiente',closed:'Cerrada',resolved:'Resuelta',solved:'Resuelta',
 }));
 export const supportText = language => text => language === 'es-MX' && Object.hasOwn(spanish,text) ? spanish[text] : text;
