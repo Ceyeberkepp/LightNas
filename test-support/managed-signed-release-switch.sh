@@ -22,6 +22,7 @@ cleanup() {
   trap - EXIT
   set +e
   if (( exit_code != 0 )); then sudo journalctl --no-pager -n 80 -u "$unit"; fi
+  if [[ -n ${fixture_pid:-} ]]; then kill "$fixture_pid" 2>/dev/null; wait "$fixture_pid" 2>/dev/null; fi
   sudo systemctl stop "$unit" >/dev/null 2>&1
   sudo rm -f -- "$definition"
   sudo systemctl daemon-reload
@@ -37,7 +38,6 @@ copy_release() {
   tar -C "$source" --exclude='./.git' -cf - . | tar -C "$target" -xf -
 }
 copy_release "$previous" "$root/slots/blue"
-copy_release "$candidate" "$root/slots/green"
 ln -s slots/blue "$root/active"
 port=$(python3 - <<'PY'
 import socket
@@ -48,6 +48,21 @@ PY
 )
 openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=LightNAS-fixture \
   -addext subjectAltName=IP:127.0.0.1 -keyout "$root/key.pem" -out "$root/cert.pem" >/dev/null 2>&1
+# Use actual bytes from the signed TLS feed, not a candidate checkout copy.
+git -C "$candidate" archive --format=tar.gz --prefix=candidate/ HEAD > "$root/fixture-package.tar.gz"
+fixture="$candidate/test-support/signed-service-fixture.mjs"
+node "$fixture" serve "$root" "$root/fixture-package.tar.gz" > "$root/fixture-feed.log" 2>&1 &
+fixture_pid=$!
+for ((attempt=0; attempt<80; attempt++)); do
+  [[ -s "$root/fixture-manifest-url" ]] && break
+  kill -0 "$fixture_pid" || { cat "$root/fixture-feed.log" >&2; exit 1; }
+  sleep .1
+done
+test -s "$root/fixture-manifest-url"
+NODE_EXTRA_CA_CERTS="$root/cert.pem" node "$fixture" stage "$root" "$root/slots/green" "${QA_TIER:-community}"
+cmp "$candidate/src/server.mjs" "$root/slots/green/src/server.mjs"
+cp -a -- "$candidate/node_modules" "$root/slots/green/node_modules"
+kill "$fixture_pid"; wait "$fixture_pid" || true; unset fixture_pid
 cat > "$root/runtime.env" <<ENV
 HOME=$root/data
 NAS_HOST=127.0.0.1
