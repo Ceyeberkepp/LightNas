@@ -1,0 +1,35 @@
+name: Interrupted LightNAS service update rehearsal
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/signed-release-switch-systemd.yml'
+      - 'test-support/managed-signed-release-switch.sh'
+      - 'test-support/signed_release_switch.py'
+      - 'test/signed_release_switch_test.py'
+permissions:
+  contents: read
+jobs:
+  recover-systemd:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+          ref: f8373bafcb4147a19652517ff8961d895fa2da22
+          path: previous
+      - name: Exercise durable crash recovery under the runner filesystem
+        run: TMPDIR="$RUNNER_TEMP" python3 candidate/test/signed_release_switch_test.py -v
+      - name: Prepare fixture application dependencies
+        run: |
+          npm --prefix candidate install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
+          npm --prefix previous install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
+      - name: Recover the actual NAS HTTPS process under systemd
+        run: bash candidate/test-support/managed-signed-release-switch.sh previous candidate
