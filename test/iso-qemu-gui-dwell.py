@@ -163,7 +163,8 @@ def gui_install(qemu, iso, work, evidence):
         display = None
         try:
             display = Display(vm, work / 'screen.sock', evidence)
-            display.wait('welcome', 'Welcome to LightNAS Installer', limit=420)
+            display.wait('welcome', 'Welcome to LightNAS Installer',
+                         'Set up your LightNAS appliance in a few guided steps', limit=420)
             display.next()
             display.wait('disk page', 'Available installation drives')
             display.dwell('disk page before confirmation', 'Available installation drives')
