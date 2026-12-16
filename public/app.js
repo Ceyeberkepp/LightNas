@@ -2,6 +2,7 @@ import {supportText} from './support-language.js';
 import {defaultRegional,regionalDate,regionalStrings} from './regional-preferences.js';
 import { bindTakeoutImport, takeoutImportMarkup } from './takeout-import-ui.js';
 import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
+import {supportThreadDialog} from './support-thread.js';
 import {makeComplianceDocumentation, makeComplianceAIBrief} from './compliance-documentation.js';
 import {dashboardComplianceSummary, workloadStatusRing} from './compliance-dashboard.js';
 import {complianceProfiles} from './compliance-profiles.js';
@@ -2938,7 +2939,12 @@ const supportQueues=new WeakMap();
 async function refreshSupportTickets(target,preferred){
   if(!target)return;
   let queue=supportQueues.get(target);
-  if(!queue){queue=createSupportQueue(target, value => formatAppDate(value,{dateOnly:true}),currentRegional().language);supportQueues.set(target,queue);}
+  if(!queue){
+    const language=currentRegional().language;
+    const openThread=supportThreadDialog(target,request,id=>refreshSupportTickets(target,id),language,value=>formatAppDate(value));
+    queue=createSupportQueue(target,value=>formatAppDate(value,{dateOnly:true}),language,openThread);
+    supportQueues.set(target,queue);
+  }
   await queue.refresh(()=>supportStatus?.configured
     ? request('/api/support/tickets')
     : Promise.reject(new Error(supportText(currentRegional().language)('Connect Control Center to load tickets.'))),preferred);

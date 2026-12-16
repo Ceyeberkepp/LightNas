@@ -21,3 +21,12 @@
 .ln-support-status[data-tone="done"],.ln-support-status[data-tone="active"] { border-color:var(--accent); }
 .ln-support-guides pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:28rem; overflow:auto; }
 @media (max-width:940px) { .ln-support-queue { grid-template-columns:minmax(0,1fr); } }
+
+.ln-ticket-subject { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; text-align: start; cursor: pointer; text-decoration: underline; text-underline-offset: .15em; }
+.ln-ticket-dialog { width: min(680px,calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; }
+.ln-ticket-dialog .dialog-body { display: grid; gap: 14px; }
+.ln-ticket-dialog [data-thread-reply][hidden], .ln-ticket-dialog [data-thread-resolve][hidden] { display: none; }
+.ln-ticket-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln-ticket-reply { padding: 10px 0; border-top: 1px solid var(--line); }
+.ln-ticket-reply small { margin-inline-start: .6em; color: var(--muted); }
+[data-thread-error]:empty { display: none; }

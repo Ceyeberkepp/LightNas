@@ -14,6 +14,7 @@ export function supportTicketDetails(ticket,formatDate=date,language) {
   const t=supportText(language);
   if (!ticket) return `<h3>${t('Ticket details')}</h3><p class="muted">${t('Select a ticket from the queue.')}</p>`;
   return `<p class="ln-support-kicker">${t('Ticket details')}</p><h3>${html(ticket.subject)}</h3>
+    ${ticket.description ? `<p class="ln-ticket-message">${html(ticket.description)}</p>` : ''}
     <dl><div><dt>${t('Status')}</dt><dd>${pill(ticket.status,language)}</dd></div>
       <div><dt>${t('Severity')}</dt><dd>${html(ticket.severity)} / 10</dd></div>
       <div><dt>${t('Created')}</dt><dd>${html(formatDate(ticket.createdAt))}</dd></div>
@@ -32,7 +33,7 @@ export function supportQueueMarkup(language) {
   </section>`;
 }
 
-export function createSupportQueue(root,formatDate=date,language) {
+export function createSupportQueue(root,formatDate=date,language,openThread) {
   const t=supportText(language);
   const search = root.querySelector('[data-ticket-search]');
   const status = root.querySelector('[data-ticket-status]');
@@ -44,7 +45,7 @@ export function createSupportQueue(root,formatDate=date,language) {
     const shown = filterSupportTickets(tickets,search.value,status.value,language);
     if (!shown.some(ticket => ticket.id === selected)) selected=shown[0]?.id ?? '';
     if (loaded) summary.textContent = tickets.length ? `${shown.length} ${t('of')} ${tickets.length} ${t('recent tickets')}` : t('No support tickets yet.');
-    rows.innerHTML = shown.map(ticket => `<tr data-ticket-row="${html(ticket.id)}"><td>${html(ticket.subject)}</td>
+    rows.innerHTML = shown.map(ticket => `<tr data-ticket-row="${html(ticket.id)}"><td><button class="ln-ticket-subject" type="button" data-ticket-id="${html(ticket.id)}">${html(ticket.subject)}</button></td>
       <td>${pill(ticket.status,language)}</td><td>${html(ticket.severity)} / 10</td><td>${html(formatDate(ticket.createdAt))}</td><td><button type="button" data-ticket-id="${html(ticket.id)}" aria-label="${t('Open ticket: ')}${html(ticket.subject)}" aria-pressed="${ticket.id===selected}">${t('Open')}</button></td></tr>`).join('');
     detail.innerHTML = supportTicketDetails(shown.find(ticket => ticket.id === selected),formatDate,language);
     if (moveFocus) {
@@ -60,7 +61,11 @@ export function createSupportQueue(root,formatDate=date,language) {
   rows.addEventListener('click',event=>{
     const control=event.target.closest('[data-ticket-id], [data-ticket-row]');
     if (!control || !rows.contains(control)) return;
-    selected=control.dataset.ticketId ?? control.dataset.ticketRow;paint({moveFocus:true});
+    selected=control.dataset.ticketId ?? control.dataset.ticketRow;
+    const ticket=tickets.find(item=>item.id===selected);
+    if (!ticket) return;
+    paint({moveFocus:!openThread});
+    openThread?.(ticket);
   });
   return {
     async refresh(requestTickets, preferred = '') {

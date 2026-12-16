@@ -47,6 +47,17 @@ const spanish = Object.freeze({
   'Open':'Abrir',
   'Unable to load tickets.':'No se pudieron cargar las solicitudes.',
   'Not provided':'Sin fecha',
+  'Close':'Cerrar',
+  'Original request':'Solicitud original',
+  'Conversation':'Conversación',
+  'Reply':'Respuesta',
+  'Send reply':'Enviar respuesta',
+  'Confirm resolution':'Confirmar resolución',
+  'No replies yet.':'Aún no hay respuestas.',
+  'Loading conversation…':'Cargando conversación…',
+  'Unable to load conversation.':'No se pudo cargar la conversación.',
+  'No description is available.':'No hay una descripción disponible.',
+  'You':'Tú',
 });
 const statuses = new Map(Object.entries({
   new:'Nueva',open:'Abierta',in_progress:'En curso',pending_review:'Pendiente de revisión',
