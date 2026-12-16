@@ -1,7 +1,7 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { atomic } from './storage-agent/persistence.js';
 import { dirname, resolve } from 'node:path';
-import { createPublicKey, verify as verifySignature } from 'node:crypto';
+import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto';
 
 const receiptFile = resolve(process.env.LIGHTNAS_LICENSE_RECEIPT || '/var/lib/lightnas/license-receipt.json');
 const licenseServer = String(process.env.LIGHTNAS_LICENSE_SERVER_URL || '').trim();
@@ -155,6 +155,44 @@ export async function licenseStatus({ instanceId, version }) {
   };
 }
 
+// All writers in the appliance service share this queue. A delayed status
+// response must not replace a different license activated in the meantime.
+let receiptWrites = Promise.resolve();
+function withReceiptWrite(operation) {
+  const result = receiptWrites.then(operation);
+  receiptWrites = result.catch(() => {});
+  return result;
+}
+
+function currentReceiptDigest(receipt) {
+  return createHash('sha256').update(receipt.payload + '.' + receipt.signature).digest('hex');
+}
+
+// Consumer for a signed Control Center revocation proof. The caller supplies
+// the one-use nonce it sent alongside the receipt to the configured manager.
+// A rejection HTTP code alone is never sufficient evidence for a downgrade.
+export async function applyVerifiedRevocation({ proof, instanceId, nonce }) {
+  if (typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) return false;
+  const verificationKey = await configuredPublicKey();
+  const replacement = { payload: proof?.payload, signature: proof?.signature };
+  return withReceiptWrite(async () => {
+    let original, previous, downgraded;
+    try {
+      original = JSON.parse(await readFile(receiptFile, 'utf8'));
+      previous = signedReceiptPayload(original, instanceId, verificationKey);
+      downgraded = signedReceiptPayload(replacement, instanceId, verificationKey);
+    } catch { return false; }
+    if (previous.edition !== 'enterprise' || !previous.licenseId ||
+        downgraded.edition !== 'community' || downgraded.reason !== 'revoked' ||
+        downgraded.licenseId !== previous.licenseId || downgraded.nonce !== nonce ||
+        downgraded.replaces !== currentReceiptDigest(original) ||
+        !downgraded.expiresAt || !downgraded.features ||
+        Object.keys(downgraded.features).length !== 0) return false;
+    await atomic(receiptFile, JSON.stringify({ ...replacement, verifiedAt: new Date().toISOString() }, null, 2));
+    return true;
+  });
+}
+
 export async function verifyLicense({ licenseKey, instanceId, version }) {
   const verificationKey = await configuredPublicKey();
   if (!licenseServer || !verificationKey) {
@@ -186,8 +224,10 @@ export async function verifyLicense({ licenseKey, instanceId, version }) {
   try { signedReceiptPayload(receipt, instanceId, verificationKey); }
   catch (error) { throw Object.assign(error, { status: 409 }); }
 
-  await mkdir(dirname(receiptFile), { recursive: true, mode: 0o700 });
-  // Preserve the previous signed entitlement if activation crashes before rename.
-  await atomic(receiptFile, JSON.stringify({ ...receipt, verifiedAt: new Date().toISOString() }, null, 2));
-  return await licenseStatus({ instanceId, version });
+  return withReceiptWrite(async () => {
+    await mkdir(dirname(receiptFile), { recursive: true, mode: 0o700 });
+    // Preserve the previous signed entitlement if activation crashes before rename.
+    await atomic(receiptFile, JSON.stringify({ ...receipt, verifiedAt: new Date().toISOString() }, null, 2));
+    return licenseStatus({ instanceId, version });
+  });
 }
