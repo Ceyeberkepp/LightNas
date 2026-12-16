@@ -464,7 +464,9 @@ async function showConsole() {
   clearInterval(overviewTimer);
   overviewTimer = setInterval(async () => {
     if ($('#console').classList.contains('hidden')) return;
-    syncEnterpriseNavigation();
+    const editionUnlocked=syncEnterpriseNavigation();
+    if (['lds','kubernetes'].includes(state.view) &&
+        $('#content')?.dataset.enterpriseManagement!==String(editionUnlocked)) render(state.view);
     const supportUnlocked=syncSupportNavigation();
     if (!supportUnlocked && state.view==='support' && $('[data-support-ticket]', $('#content'))) render('support');
     void loadSupportStatus();
@@ -1051,9 +1053,23 @@ function storageView() {
     ${spaces.length ? `<section class="ln-page-section storage-spaces-section"><div class="ln-section-title"><div><span class="eyebrow">FILE STORAGE</span><h2>Storage spaces</h2></div><span class="ln-section-caption">${spaces.length} available</span></div><div class="storage-list">${spaces.map(space => `<article class="storage-row"><div><h3>${escapeHtml(space.label)}</h3><p>Spaces/${escapeHtml(space.name)}</p></div><button class="secondary" data-open-space="${escapeHtml(space.name)}">Open</button></article>`).join('')}</div></section>` : ''}`;
 }
 
+function enterpriseManagementAvailable(){
+  return Date.parse(state.overview?.appliance?.enterpriseManagementExpiresAt)>Date.now();
+}
+function enterpriseFeatureLockPanel(name,details){
+  return `<section class="panel enterprise-feature-panel" aria-labelledby="enterprise-feature-title">
+    <div class="enterprise-feature-icon" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg></div>
+    <div class="enterprise-feature-detail"><div class="enterprise-feature-label"><span class="eyebrow">ENTERPRISE</span><span class="branding-lock-badge">Locked</span></div>
+      <h2 id="enterprise-feature-title">${escapeHtml(name)}</h2><p class="muted">${escapeHtml(details)}</p>
+      ${canView('settings',state.overview?.appliance)&&(settingsPermission('settings.software.manage')||settingsPermission('settings.software.view'))?'<a class="secondary enterprise-feature-link" href="#settings">Software updates &amp; licensing</a>':''}
+    </div></section>`;
+}
+
 function ldsView() {
   const admin = state.overview.appliance.role === 'administrator';
+  const unlocked = enterpriseManagementAvailable();
   return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
+    ${unlocked ? '' : enterpriseFeatureLockPanel('LightNAS Distributed Storage','Enterprise unlocks namespace setup and mount controls. You can still check storage health. Existing mounts keep running.')}
     ${admin ? '<section class="panel"><h2>Cluster setup &amp; health</h2><div id="lds-cluster" aria-live="polite">Checking cluster…</div></section>' : ''}
     ${admin ? '<section class="panel"><h2>Writable mount (experimental)</h2><div id="lds-live-mount" aria-live="polite"></div></section>' : ''}
     <section class="panel"><h2>Native filesystem</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>`;
@@ -1613,7 +1629,9 @@ function runtimeResourceSummary(items = [], label = 'guests') {
 }
 
 function kubernetesView(){
-  return `${pageHead('Kubernetes','Manage the built-in K3s cluster and its workloads.','<button class="secondary refresh-icon-button" type="button" data-k8s-refresh aria-label="Refresh" title="Refresh">↻</button>')}<section class="panel" id="kubernetes-panel"><p class="muted">Loading Kubernetes…</p></section>`;
+  const unlocked=enterpriseManagementAvailable();
+  return `${pageHead('Kubernetes','Manage the built-in K3s cluster and its workloads.',unlocked?'<button class="secondary refresh-icon-button" type="button" data-k8s-refresh aria-label="Refresh" title="Refresh">↻</button>':'')}
+    ${unlocked?'<section class="panel" id="kubernetes-panel"><p class="muted">Loading Kubernetes…</p></section>':enterpriseFeatureLockPanel('Kubernetes management','Enterprise unlocks cluster setup and workload controls. Existing Kubernetes workloads keep running.')}`;
 }
 
 function containersView() {
@@ -2705,7 +2723,7 @@ function supportAvailable(appliance=state.overview?.appliance){
   return supportPermission(appliance)&&supportStatus?.available===true&&Date.parse(supportStatus.expiresAt)>Date.now();
 }
 function syncEnterpriseNavigation(){
-  const unlocked=Date.parse(state.overview?.appliance?.enterpriseManagementExpiresAt)>Date.now();
+  const unlocked=enterpriseManagementAvailable();
   for(const [view,label] of [['lds','LDS'],['kubernetes','Kubernetes']]){
     const link=$('#nav [data-view="'+view+'"]');
     if(!link)continue;
@@ -2715,6 +2733,7 @@ function syncEnterpriseNavigation(){
     const lock=link.querySelector('[data-enterprise-lock]');
     if(lock)lock.hidden=unlocked;
   }
+  return unlocked;
 }
 function syncSupportNavigation(){
   const visible=supportPermission();
@@ -3348,6 +3367,7 @@ function render(view) {
     rendered = hypervisorSubViewShell(rendered, state.view);
   }
   content.dataset.currentView = state.view;
+  content.dataset.enterpriseManagement=String(enterpriseManagementAvailable());
   content.classList.toggle('ln-view-home', state.view === 'home');
   content.innerHTML = rendered;
   $$('[data-view]').forEach(link => {
