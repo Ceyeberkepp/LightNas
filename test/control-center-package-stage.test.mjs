@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,17 +11,25 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 const version = '0.12.1';
 const receipt = 'fixture-receipt';
-const data = Buffer.from('inert disposable package, never extracted');
-const hash = createHash('sha256').update(data).digest('hex');
+let data = Buffer.from('inert disposable package, never extracted');
+let hash = createHash('sha256').update(data).digest('hex');
 const entry = new URL('../src/control-center-package-stage.mjs', import.meta.url).href;
+const preparation = new URL('../src/control-center-release-preparation.mjs', import.meta.url).href;
 const child = `
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { withStagedControlCenterPackage } from ${JSON.stringify(entry)};
 import { createHash } from 'node:crypto';
+import { withPreparedControlCenterRelease } from ${JSON.stringify(preparation)};
 const opts = JSON.parse(process.env.PACKAGE_TEST_OPTIONS);
-const result = await withStagedControlCenterPackage(opts, async (stage) => {
+const stagePackage = process.env.PREPARE_PREFLIGHT ? withPreparedControlCenterRelease : withStagedControlCenterPackage;
+const result = await stagePackage(opts, async (stage) => {
+  if (process.env.PREPARE_PREFLIGHT) {
+    assert.equal((await stat(stage.directory)).mode & 0o777,0o700);
+    assert.equal(await readFile(stage.directory+'/src/server.mjs','utf8'),'// inert package source');
+    return stage.directory;
+  }
   assert.equal((await stat(dirname(stage.path))).mode & 0o777, 0o700);
   assert.equal((await stat(stage.path)).mode & 0o777, 0o600);
   const content = await readFile(stage.path);
@@ -79,13 +87,14 @@ test('stages signed Control Center downloads over real TLS without activating th
   t.after(() => new Promise(resolve=>server.close(resolve)));
   origin = 'https://127.0.0.1:'+server.address().port;
   const common = { currentVersion:'0.12.0', version };
-  const run = async (tier, { trust=true, fail=false, overrides={}, auth }={}) => {
+  const run = async (tier, { trust=true, fail=false, overrides={}, auth, prepare=false }={}) => {
     requests = [];
     const env = { ...process.env, TMPDIR:dir, TMP:dir, TEMP:dir,
       LIGHTNAS_UPDATE_MANIFEST_URL:origin+'/api/v1/updates/manifest',
       LIGHTNAS_UPDATE_PUBLIC_KEY_FILE:keyPath,
       PACKAGE_TEST_OPTIONS:JSON.stringify({...common,tier,receipt:auth,...overrides}),
       CONSUMER_FAIL:fail?'1':'',
+      PREPARE_PREFLIGHT:prepare?'1':'',
     };
     if (trust) env.NODE_EXTRA_CA_CERTS=tlsCert;
     else delete env.NODE_EXTRA_CA_CERTS;
@@ -94,7 +103,7 @@ test('stages signed Control Center downloads over real TLS without activating th
     } catch (error) {
       throw new Error(error.stderr||error.message);
     } finally {
-      assert.deepEqual((await readdir(dir)).filter(name=>name.startsWith('lightnas-signed-package-')), []);
+      assert.deepEqual((await readdir(dir)).filter(name=>name.startsWith('lightnas-signed-package-') || name.startsWith('lightnas-prepared-source-')), []);
     }
   };
 
@@ -137,5 +146,21 @@ test('stages signed Control Center downloads over real TLS without activating th
   await t.test('temporary copy also disappears when the caller fails',async()=>{
     scenario='normal';
     await assert.rejects(run('community',{fail:true}),/Fixture consumer failed/);
+  });
+  await t.test('version inside the NAS source tree must agree with signed metadata',async()=>{
+    const repo=join(dir,'source');
+    await mkdir(join(repo,'src'), {recursive:true});
+    await mkdir(join(repo,'public'));
+    await writeFile(join(repo,'src','server.mjs'),'// inert package source');
+    await writeFile(join(repo,'public','index.html'),'<title>LightNAS</title>');
+    for (const innerVersion of [version,'0.12.0']) {
+      await writeFile(join(repo,'package.json'),JSON.stringify({name:'lightweight-ai-nas-os',version:innerVersion}));
+      const archive=join(dir,'fixture-source.tar.gz');
+      execFileSync('tar',['-czf',archive,'-C',dir,'source']);
+      data=await readFile(archive);
+      hash=createHash('sha256').update(data).digest('hex');
+      if (innerVersion===version) assert.match((await run('community',{prepare:true})).stdout,/verified and cleaned/);
+      else await assert.rejects(run('community',{prepare:true}),/did not pass source package validation/);
+    }
   });
 });
