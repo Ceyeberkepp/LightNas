@@ -15,6 +15,7 @@ let data = Buffer.from('inert disposable package, never extracted');
 let hash = createHash('sha256').update(data).digest('hex');
 const entry = new URL('../src/control-center-package-stage.mjs', import.meta.url).href;
 const preparation = new URL('../src/control-center-release-preparation.mjs', import.meta.url).href;
+const durable = new URL('../src/control-center-ready-slot.mjs', import.meta.url).href;
 const child = `
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
@@ -22,7 +23,23 @@ import { dirname } from 'node:path';
 import { withStagedControlCenterPackage } from ${JSON.stringify(entry)};
 import { createHash } from 'node:crypto';
 import { withPreparedControlCenterRelease } from ${JSON.stringify(preparation)};
+import {stageControlCenterReleaseSlot,readControlCenterReleaseSlot} from ${JSON.stringify(durable)};
 const opts = JSON.parse(process.env.PACKAGE_TEST_OPTIONS);
+if (process.env.RELEASE_SLOT_ROOT) {
+  const directory = process.env.RELEASE_SLOT_ROOT;
+  const digest = process.env.RELEASE_SLOT_DIGEST;
+  if (!process.env.READ_RELEASE_SLOT) await stageControlCenterReleaseSlot(opts,directory);
+  const slot = await readControlCenterReleaseSlot(directory,opts.tier,digest);
+  if (process.env.READ_RELEASE_SLOT === 'missing') assert.equal(slot,null);
+  else {
+    assert.equal(slot.version,opts.version);
+    assert.equal(slot.sha256,digest);
+    assert.equal(slot.tier,opts.tier);
+    assert.equal(await readFile(directory+'/'+opts.tier+'-'+digest+'/source/src/server.mjs','utf8'),'// inert package source');
+  }
+  console.log('release slot verified');
+  process.exit(0);
+}
 const stagePackage = process.env.PREPARE_PREFLIGHT ? withPreparedControlCenterRelease : withStagedControlCenterPackage;
 const result = await stagePackage(opts, async (stage) => {
   if (process.env.PREPARE_PREFLIGHT) {
@@ -87,7 +104,7 @@ test('stages signed Control Center downloads over real TLS without activating th
   t.after(() => new Promise(resolve=>server.close(resolve)));
   origin = 'https://127.0.0.1:'+server.address().port;
   const common = { currentVersion:'0.12.0', version };
-  const run = async (tier, { trust=true, fail=false, overrides={}, auth, prepare=false }={}) => {
+  const run = async (tier, { trust=true, fail=false, overrides={}, auth, prepare=false, releaseSlot='', readSlot='' }={}) => {
     requests = [];
     const env = { ...process.env, TMPDIR:dir, TMP:dir, TEMP:dir,
       LIGHTNAS_UPDATE_MANIFEST_URL:origin+'/api/v1/updates/manifest',
@@ -95,6 +112,7 @@ test('stages signed Control Center downloads over real TLS without activating th
       PACKAGE_TEST_OPTIONS:JSON.stringify({...common,tier,receipt:auth,...overrides}),
       CONSUMER_FAIL:fail?'1':'',
       PREPARE_PREFLIGHT:prepare?'1':'',
+      RELEASE_SLOT_ROOT:releaseSlot, RELEASE_SLOT_DIGEST:hash, READ_RELEASE_SLOT:readSlot,
     };
     if (trust) env.NODE_EXTRA_CA_CERTS=tlsCert;
     else delete env.NODE_EXTRA_CA_CERTS;
@@ -159,8 +177,29 @@ test('stages signed Control Center downloads over real TLS without activating th
       execFileSync('tar',['-czf',archive,'-C',dir,'source']);
       data=await readFile(archive);
       hash=createHash('sha256').update(data).digest('hex');
-      if (innerVersion===version) assert.match((await run('community',{prepare:true})).stdout,/verified and cleaned/);
-      else await assert.rejects(run('community',{prepare:true}),/did not pass source package validation/);
+      if (innerVersion===version) {
+        assert.match((await run('community',{prepare:true})).stdout,/verified and cleaned/);
+        const releaseSlot=join(dir,'retained-releases');
+        await mkdir(releaseSlot,{mode:0o700});
+        await writeFile(join(releaseSlot,'active'),'old-source pointer');
+        // Run staging and status inspection from different Node processes.
+        assert.match((await run('community',{releaseSlot})).stdout,/release slot verified/);
+        assert.match((await run('community',{releaseSlot,readSlot:'ready'})).stdout,/release slot verified/);
+        assert.equal(requests.length,0);
+        assert.match((await run('enterprise',{releaseSlot,readSlot:'missing'})).stdout,/release slot verified/);
+        assert.match((await run('enterprise',{releaseSlot,auth:receipt})).stdout,/release slot verified/);
+        assert.equal(await readFile(join(releaseSlot,'active'),'utf8'),'old-source pointer');
+        await assert.rejects(run('community',{releaseSlot}),/already has a staged or incomplete slot/);
+        const incomplete=join(dir,'incomplete');
+        await mkdir(join(incomplete,'community-'+hash),{recursive:true,mode:0o700});
+        assert.match((await run('community',{releaseSlot:incomplete,readSlot:'missing'})).stdout,/release slot verified/);
+      } else {
+        await assert.rejects(run('community',{prepare:true}),/did not pass source package validation/);
+        const releaseSlot=join(dir,'failed-releases');
+        await mkdir(releaseSlot,{mode:0o700});
+        await assert.rejects(run('community',{releaseSlot}),/did not pass source package validation/);
+        assert.deepEqual(await readdir(releaseSlot),[]);
+      }
     }
   });
 });
