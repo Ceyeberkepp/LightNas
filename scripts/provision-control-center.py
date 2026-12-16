@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 from urllib.parse import urlsplit
 
@@ -59,12 +60,26 @@ def load_profile(path):
     return normalize_profile(json.loads(raw))
 
 
+def read_provisioned(path):
+    """Read a regular local provisioner file without following a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError("expected a regular Control Center provisioning file")
+        data = file.read(MAX_PROFILE + 1)
+    if len(data) > MAX_PROFILE:
+        raise ValueError("Control Center provisioning file exceeds size limit")
+    return data
+
+
 def write_new(path, text):
-    # Never replace a preexisting trust anchor or operator configuration.
-    if path.is_symlink():
-        raise ValueError("refusing symlink at " + str(path))
-    if path.exists():
-        if path.read_text() != text:
+    # A preflight and atomic create never replace operator trust material.
+    previous = read_provisioned(path)
+    if previous is not None:
+        if previous != text.encode("utf-8"):
             raise ValueError("existing trust anchor differs; rotate explicitly")
         return
     fd, temp = tempfile.mkstemp(prefix=".control-center-", dir=path.parent)
@@ -112,26 +127,44 @@ def migrate_legacy_license_defaults(config):
 
 
 def provision(profile, target):
-    config = target / "etc/lightnas"
-    if config.is_symlink():
+    etc = target / "etc"
+    config = etc / "lightnas"
+    if etc.is_symlink() or config.is_symlink():
         raise ValueError("refusing symlink configuration directory")
     defaults = config / "control-center-defaults.env"
-    if defaults.is_symlink():
-        raise ValueError("refusing symlink defaults file")
-    if defaults.exists():
-        migrate_legacy_license_defaults(config)
-        return "preserved existing Control Center defaults"
     origin, license_key, update_key = profile
-    config.mkdir(parents=True, exist_ok=True)
-    # Key material first; default environment last. No activation or network IO.
-    write_new(config / "publisher-license-public.pem", license_key)
-    write_new(config / "publisher-update-public.pem", update_key)
-    write_new(defaults,
+    expected = (
         "LIGHTNAS_LICENSE_SERVER_URL=" + origin + "/api/v1/license/verify\n"
         "LIGHTNAS_LICENSE_PUBLIC_KEY_FILE=/etc/lightnas/publisher-license-public.pem\n"
         "LIGHTNAS_UPDATE_MANIFEST_URL=" + origin + "/api/v1/updates/manifest\n"
-        "LIGHTNAS_UPDATE_PUBLIC_KEY_FILE=/etc/lightnas/publisher-update-public.pem\n")
+        "LIGHTNAS_UPDATE_PUBLIC_KEY_FILE=/etc/lightnas/publisher-update-public.pem\n"
+    )
+    previous = read_provisioned(defaults)
+    if previous is not None and previous != expected.encode("utf-8"):
+        # Do not migrate a local override or add new trust to a custom install.
+        return "preserved existing Control Center defaults"
+
+    anchors = {
+        config / "publisher-license-public.pem": license_key,
+        config / "publisher-update-public.pem": update_key,
+    }
+    missing = False
+    for path, material in anchors.items():
+        value = read_provisioned(path)
+        if value is None:
+            missing = True
+        elif value != material.encode("utf-8"):
+            raise ValueError("existing trust anchor differs; rotate explicitly")
+
+    config.mkdir(parents=True, exist_ok=True)
+    # Restore missing bundled public keys before enabling the bundled URLs.
+    for path, material in anchors.items():
+        write_new(path, material)
+    write_new(defaults, expected)
     migrate_legacy_license_defaults(config)
+    if previous is not None:
+        return ("repaired missing publisher Control Center trust anchors" if missing
+                else "verified existing publisher Control Center defaults")
     return "Control Center license and signed-update defaults provisioned"
 
 
