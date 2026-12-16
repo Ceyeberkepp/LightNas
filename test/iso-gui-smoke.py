@@ -58,6 +58,67 @@ try:
     click(wizard.next_btn)
     assert wizard.step == 1, "Next did not leave Welcome"
     wizard.disk.set("/dev/lightnas-TEST-ONLY")
+    # Verify the actual RAID modal with fixture inventory. Only the ISO's
+    # read-only inventory source is replaced; never invoke the disk installer.
+    planner_path = source.parent / "lightnas-install-storage-plan.py"
+    planner_spec = importlib.util.spec_from_file_location("raid_smoke_fixture", planner_path)
+    planner = importlib.util.module_from_spec(planner_spec)
+    planner_spec.loader.exec_module(planner)
+
+    def drive(path, serial, **extra):
+        return {"type": "disk", "path": path, "serial": serial, "size": 40 * 1024**3,
+                "read_only": False, "removable": False, "system": False, "partitions": [],
+                "mounts": [], "holders": [], "signatures": [], **extra}
+
+    def probe():
+        return [drive("/dev/lightnas-TEST-ONLY", "system"), drive("/dev/vdb", "mirror-b"),
+                drive("/dev/vdc", "mirror-c"), drive("/dev/vdd", "existing-zfs", system=True)]
+
+    make_spec = importlib.util.spec_from_file_location
+
+    def fixture_spec(name, path, *args, **kwargs):
+        spec = make_spec(name, path, *args, **kwargs)
+        if Path(path) == planner_path:
+            load = spec.loader.exec_module
+
+            def load_fixture(loaded):
+                load(loaded)
+                loaded.probe_data_inventory = probe
+
+            spec.loader.exec_module = load_fixture
+        return spec
+
+    def descendants(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from descendants(child)
+
+    button = next(w for w in descendants(wizard.content)
+                  if isinstance(w, tk.Button) and w.cget("text") == "Plan data RAID…")
+    importlib.util.spec_from_file_location = fixture_spec
+    try:
+        click(button)
+    finally:
+        importlib.util.spec_from_file_location = make_spec
+    dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+    disk_list = next(w for w in descendants(dialog) if isinstance(w, tk.Listbox))
+    deadline = time.monotonic() + 3
+    while disk_list.size() != 2 and time.monotonic() < deadline:
+        root.update()
+        time.sleep(.03)
+    assert disk_list.size() == 2, disk_list.get(0, "end")
+    assert all("TEST-ONLY" not in row and "/dev/vdd" not in row for row in disk_list.get(0, "end"))
+    for i in (0, 1):
+        disk_list.selection_set(i)
+    disk_list.event_generate("<<ListboxSelect>>")
+    root.update()
+    save = next(w for w in descendants(dialog)
+                if isinstance(w, tk.Button) and w.cget("text") == "Save plan")
+    click(save)
+    assert wizard.step == 1 and not wizard.install_running
+    assert wizard.data_pool_plan["profile"] == "raid1"
+    assert [d["serial"] for d in wizard.data_pool_plan["drives"]] == ["mirror-b", "mirror-c"]
+    assert wizard.pool_status.cget("text") == "RAID 1 · Mirror · 2 data drive(s)"
     click(wizard.next_btn)
     root.update()
     assert wizard.step == 2, "Next did not leave Storage"
@@ -84,6 +145,8 @@ try:
     root.update()
     assert wizard.step == 5, "Static IP settings did not advance to Summary"
     assert not wizard.install_running
+    assert any(w.cget("text") == "RAID 1 · Mirror · 2 data drive(s)" for w in descendants(wizard.content)
+               if isinstance(w, tk.Label)), "Selected RAID proposal did not reach summary"
     assert wizard.footer.winfo_rooty() + wizard.footer.winfo_height() <= root.winfo_screenheight()
     warning = next(child for child in wizard.content.winfo_children()[-1].winfo_children()
                    if isinstance(child, tk.Label) and child.cget("text").startswith("WARNING:"))
