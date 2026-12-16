@@ -34,18 +34,23 @@ dpkg-query() {
     else
       printf 'linux-image-%s (= 6.12.122-1)\n' "$current"
     fi
+  elif [[ "$1" == -W && "$2" == '-f=${db:Status-Status}' && "$3" == linux-headers-* ]]; then
+    [[ "$mode" == noheaders ]] && return 1
+    printf 'installed'
   elif [[ "$1" == -S && "$mode" != unowned ]]; then
     printf 'linux-image-%s: %s\n' "${2##*/vmlinuz-}" "$2"
   else
     return 1
   fi
 }
-apt-get() {
-  [[ "$1 $2 $3" == '-y --no-download purge' ]] || return 8
-  shift 3
+dpkg() {
+  [[ "$1" == '--purge' ]] || return 8
+  shift
+  if [[ "$mode" == dependency ]]; then return 10; fi
   for package; do
     echo "fixture purged $package" >&2
-    [[ "$mode" == stuck ]] || rm -- "$boot/vmlinuz-${package#linux-image-}" || return 9
+    [[ "$package" == linux-image-* && "$mode" != stuck ]] || continue
+    rm -- "$boot/vmlinuz-${package#linux-image-}" || return 9
   done
 }
 normalize_live_boot_kernel "$boot" "$modules"
@@ -65,7 +70,9 @@ normalize_live_boot_kernel "$boot" "$modules"
         self.assertEqual(run_result.returncode, 0)
         self.assertEqual(run_result.stdout.strip(), CURRENT)
         self.assertEqual(images, [f"vmlinuz-{CURRENT}"])
-        self.assertEqual(run_result.stderr.count("fixture purged"), 1)
+        self.assertEqual(run_result.stderr.count("fixture purged"), 2)
+        self.assertLess(run_result.stderr.index(f"fixture purged linux-headers-{OLD}"),
+                        run_result.stderr.index(f"fixture purged linux-image-{OLD}"))
         self.assertIn(f"fixture purged linux-image-{OLD}", run_result.stderr)
 
     def test_missing_current_or_unowned_obsolete_image_stops_before_cleanup(self):
@@ -74,6 +81,15 @@ normalize_live_boot_kernel "$boot" "$modules"
             self.assertNotEqual(run_result.returncode, 0)
             self.assertNotIn("fixture purged", run_result.stderr)
             self.assertEqual(len(images),len(versions))
+
+    def test_dependency_conflict_aborts_and_no_headers_is_supported(self):
+        refused, untouched = self.scenario([OLD,CURRENT], "dependency")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(len(untouched),2)
+        absent, cleaned = self.scenario([OLD,CURRENT], "noheaders")
+        self.assertEqual(absent.returncode, 0)
+        self.assertEqual(cleaned, [f"vmlinuz-{CURRENT}"])
+        self.assertNotIn("fixture purged linux-headers-",absent.stderr)
 
     def test_nonremoval_aborts_instead_of_building_ambiguous_image(self):
         run_result, images = self.scenario([OLD,CURRENT], "stuck")

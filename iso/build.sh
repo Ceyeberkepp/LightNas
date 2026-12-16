@@ -1050,7 +1050,7 @@ fi
 # live root *before* squashfs is created, never against an orphaned old kernel.
 # BEGIN LIGHTNAS BUILD-ONLY KERNEL SELECTION
 normalize_live_boot_kernel() {
-  local boot_dir="$1" modules_dir="$2" dependency selected image release owner expected meta
+  local boot_dir="$1" modules_dir="$2" dependency selected image release owner expected meta headers status
   local -a obsolete=()
   meta="$(dpkg-query -W -f='${Depends}' linux-image-amd64)" || return 1
   dependency="$(grep -oE 'linux-image-[0-9][A-Za-z0-9.+~-]*-amd64' <<<"$meta" | sort -u)" || return 1
@@ -1068,11 +1068,19 @@ normalize_live_boot_kernel() {
     [[ "$expected" =~ ^linux-image-[0-9][A-Za-z0-9.+~-]*-amd64$ ]] || return 1
     owner="$(dpkg-query -S "$image")" || return 1
     [[ "$owner" == "$expected: $image" || "$owner" == "$expected:amd64: $image" ]] || return 1
+    # The matching old headers can depend on the signed OR unsigned old
+    # image. Remove those exact headers first so cleanup cannot pull in
+    # their unsigned alternative. Never add packages in this step.
+    headers="linux-headers-$release"
+    status="$(dpkg-query -W -f='${db:Status-Status}' "$headers" 2>/dev/null || true)"
+    if [[ "$status" == installed ]]; then obsolete+=("$headers"); fi
     obsolete+=("$expected")
   done
   if (( ${#obsolete[@]} > 0 )); then
-    echo "Removing superseded kernel images from the ISO build root: ${obsolete[*]}" >&2
-    DEBIAN_FRONTEND=noninteractive apt-get -y --no-download purge "${obsolete[@]}" >&2 || return 1
+    echo "Removing superseded kernel packages from the ISO build root: ${obsolete[*]}" >&2
+    # dpkg operates only on these exact names. A dependency conflict
+    # aborts the build instead of resolving via a different kernel.
+    DEBIAN_FRONTEND=noninteractive dpkg --purge "${obsolete[@]}" >&2 || return 1
   fi
   local -a remaining=()
   for image in "$boot_dir"/vmlinuz-*; do [[ ! -f "$image" ]] || remaining+=("$image"); done
