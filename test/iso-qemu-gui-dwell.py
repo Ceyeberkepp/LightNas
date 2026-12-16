@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import socket
 import ssl
 import subprocess
@@ -365,19 +366,20 @@ def disk_only(qemu, evidence):
 def keyboard_boot_preview(qemu, iso, work, evidence):
     # Boot the ISO's real kernel/initrd with the keyboard menu parameters.
     # No keyboard input, disk selection, or erase authorization is sent.
-    live = work / 'live'
+    grub = work / 'boot/grub/grub.cfg'
+    grub.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(['xorriso', '-osirrox', 'on', '-indev', str(iso),
-                    '-extract', '/live', str(live)], check=True, capture_output=True)
-    kernels = sorted(live.glob('vmlinuz*'))
-    initrds = sorted(live.glob('initrd*'))
-    if len(kernels) != 1 or len(initrds) != 1:
-        raise RuntimeError('Expected one ISO kernel and initramfs')
+                    '-extract', '/live', str(work / 'live'),
+                    '-extract', '/boot/grub/grub.cfg', str(grub)],
+                   check=True, capture_output=True)
+    validator = runpy.run_path(str(Path(__file__).with_name('verify-iso-keyboard-menu.py')))
+    kernel, initrd, boot_args = validator['keyboard_boot_inputs'](work)
+    print(f'Keyboard preview from packaged GRUB entry: {kernel.name} and {initrd.name}', flush=True)
     endpoint = work / 'keyboard.sock'
     with (evidence / 'keyboard-qemu.log').open('wb') as log:
         vm = subprocess.Popen(qemu + [
-            '-cdrom', str(iso), '-kernel', str(kernels[0]), '-initrd', str(initrds[0]),
-            '-append', 'boot=live components nomodeset systemd.unit=multi-user.target '
-                       'lightnas.installer=1 lightnas.installer_ui=keyboard',
+            '-cdrom', str(iso), '-kernel', str(kernel), '-initrd', str(initrd),
+            '-append', ' '.join(boot_args),
             '-qmp', f'unix:{endpoint},server=on,wait=off',
             '-serial', f'file:{evidence / "keyboard-serial.log"}',
             '-netdev', 'user,id=lan,restrict=on', '-device', 'virtio-net-pci,netdev=lan',

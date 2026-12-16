@@ -56,6 +56,27 @@ def native_bios(text):
     return result
 
 
+
+def packaged_live_path(root, image):
+    need(image.startswith('/live/') and '..' not in Path(image).parts,
+         f'Expected a packaged live image: {image}')
+    root = root.resolve(strict=True)
+    path = (root / image.lstrip('/')).resolve()
+    need(path.is_relative_to(root) and path.is_file(), f'Boot image missing from ISO: {image}')
+    return path
+
+
+def keyboard_boot_inputs(root):
+    menu = native_grub((root / 'boot/grub/grub.cfg').read_text())
+    normal, keyboard = menu[NORMAL], menu[KEYBOARD]
+    need(normal[:2] == keyboard[:2], 'Graphical and keyboard boot artifacts differ')
+    kernel, initrd, args = keyboard
+    need('boot=live' in args and 'lightnas.installer=1' in args
+         and args.count(KEYBOARD_FLAG) == 1 and 'nomodeset' in args,
+         'Packaged keyboard entry does not invoke the native keyboard installer')
+    return packaged_live_path(root, kernel), packaged_live_path(root, initrd), args
+
+
 def verify(root):
     root = root.resolve(strict=True)
     grub = root / 'boot/grub/grub.cfg'
@@ -68,10 +89,7 @@ def verify(root):
         normal, keyboard = menu[NORMAL], menu[KEYBOARD]
         need(normal[:2] == keyboard[:2], 'Graphical and keyboard boot artifacts differ')
         for image in normal[:2]:
-            need(image.startswith('/live/') and '..' not in Path(image).parts,
-                 f'Expected a packaged live image: {image}')
-            path = (root / image.lstrip('/')).resolve()
-            need(path.is_relative_to(root) and path.is_file(), f'Boot image missing from ISO: {image}')
+            packaged_live_path(root, image)
         for args in (normal[2], keyboard[2]):
             need('boot=live' in args and 'lightnas.installer=1' in args, 'Native installer flags missing')
         need(not any(arg.startswith('lightnas.installer_ui=') for arg in normal[2]),
