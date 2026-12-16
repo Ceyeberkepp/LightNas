@@ -35,7 +35,9 @@ function allowed(enrollment) {
 }
 
 function fingerprint(enrollment) {
-  return createHash('sha256').update(enrollment.credential).digest('hex');
+  return createHash('sha256').update(JSON.stringify([
+    enrollment.instanceId, enrollment.trustedLicenseUrl, enrollment.credential,
+  ])).digest('hex');
 }
 
 /**
@@ -52,7 +54,7 @@ export function createControlCenterReporter({
     throw new Error('Expected a heartbeat interval from 60 seconds to 15 minutes.');
   }
   enterpriseHealthSnapshot(agentVersion);
-  let timer = null, epoch = 0, pending = null, denied = null;
+  let timer = null, epoch = 0, pending = null, denied = null, stopped = false;
 
   async function report(epochAtStart) {
     const before = await getEnrollment();
@@ -70,17 +72,18 @@ export function createControlCenterReporter({
       trustedLicenseUrl:current.trustedLicenseUrl, proofHeaders:current.proofHeaders,
     });
     if (result.status === 401 || result.status === 403) {
-      denied = token;
+      if (epoch === epochAtStart) denied = token;
       return { state:'denied' };
     }
     if (result.sent === true) {
-      denied = null;
+      if (epoch === epochAtStart) denied = null;
       return { state:'reported' };
     }
     return { state:'unavailable' };
   }
 
   function tick() {
+    if (stopped) return Promise.resolve({ state:'dormant' });
     if (!pending) pending = report(epoch).catch(() => ({ state:'unavailable' })).finally(() => { pending = null; });
     return pending;
   }
@@ -88,11 +91,13 @@ export function createControlCenterReporter({
     tick,
     start() {
       if (timer !== null) return;
+      stopped = false;
       timer = timers.setInterval(() => { void tick(); }, intervalMs);
       timer.unref?.();
       void tick();
     },
     stop() {
+      stopped = true;
       epoch += 1;
       if (timer !== null) timers.clearInterval(timer);
       timer = null;

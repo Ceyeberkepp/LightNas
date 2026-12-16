@@ -96,3 +96,52 @@ test('transport errors stay local and do not stop the timer or expose the receip
   assert.deepEqual(await report.tick(),{state:'unavailable'});
   assert.deepEqual(await report.tick(),{state:'unavailable'});
 });
+
+test('queued callbacks and manual ticks cannot report after stop; explicit restart resumes',async()=>{
+  const f=fixture(), reporter=createControlCenterReporter(f.options);
+  reporter.start();
+  await reporter.tick();
+  const queued=[...f.handlers][0];
+  reporter.stop();
+  queued();
+  assert.deepEqual(await reporter.tick(),{state:'dormant'});
+  assert.equal(f.sent.length,1);
+  assert.equal(f.count,1);
+  reporter.start();
+  assert.deepEqual(await reporter.tick(),{state:'reported'});
+  assert.equal(f.sent.length,2);
+  reporter.stop();
+});
+
+test('denial from an old manager does not suppress reporting to a newly trusted manager',async()=>{
+  const f=fixture(), reporter=createControlCenterReporter(f.options);
+  f.result={sent:false,status:403};
+  assert.deepEqual(await reporter.tick(),{state:'denied'});
+  assert.deepEqual(await reporter.tick(),{state:'denied'});
+  f.update({trustedLicenseUrl:'https://replacement.example.invalid/api/v1/license/verify'});
+  f.result={sent:true,status:200};
+  assert.deepEqual(await reporter.tick(),{state:'reported'});
+  assert.equal(f.sent.length,2);
+});
+
+test('denial from an in-flight report before stop does not poison a restarted reporter',async()=>{
+  const f=fixture();
+  let entered, release;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const response=new Promise(resolve=>{release=resolve;});
+  let calls=0;
+  const reporter=createControlCenterReporter({...f.options,send:async()=>{
+    if (++calls===1) {entered();return response;}
+    return {sent:true,status:200};
+  }});
+  reporter.start();
+  const pending=reporter.tick();
+  await started;
+  reporter.stop();
+  reporter.start();
+  release({sent:false,status:403});
+  await pending;
+  assert.deepEqual(await reporter.tick(),{state:'reported'});
+  assert.equal(calls,2);
+  reporter.stop();
+});

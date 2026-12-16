@@ -32,6 +32,7 @@ export async function sendAgentReport({snapshot, credential, proofHeaders = {}, 
     seen.add(normalized);
     headers.set(normalized, value);
   }
+  if (seen.size !== 0 && seen.size !== 3) throw Error('Incomplete device proof headers');
   headers.set('Authorization', 'Bearer '+credential);
   headers.set('Content-Type', 'application/json');
   if (Buffer.byteLength(body) > 65536) throw Error('Agent report exceeds size limit');

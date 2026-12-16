@@ -26,7 +26,7 @@ test('rejects unsafe destinations and credential-overriding proof before network
 });
 test('passes device proof and reports denied requests without reading response content',async()=>{
  const endpoint='https://manager.example/api/v1/agent/report';
- const result=await sendAgentReport({trustedLicenseUrl:'https://manager.example/api/v1/license/verify',snapshot:{agent_version:'0.1.0'},credential:'test',endpoint,proofHeaders:{'X-LightNAS-Device-Nonce':'nonce'},fetchImpl:async(url,options)=>{
+ const result=await sendAgentReport({trustedLicenseUrl:'https://manager.example/api/v1/license/verify',snapshot:{agent_version:'0.1.0'},credential:'test',endpoint,proofHeaders:{'X-LightNAS-Device-Nonce':'nonce','x-lightnas-device-time':'123','x-lightnas-device-signature':'signature'},fetchImpl:async(url,options)=>{
   assert.equal(options.headers.get('x-lightnas-device-nonce'),'nonce');
   assert.equal(options.headers.get('authorization'),'Bearer test');
   assert.equal(options.headers.get('content-type'),'application/json');
@@ -40,4 +40,10 @@ test('rejects ambiguous proof and serialized non-object telemetry before sending
  for(const proofHeaders of [{'X-LightNAS-Device-Nonce':'one','x-lightnas-device-nonce':'two'},{'x-lightnas-device-nonce':''},{'x-lightnas-device-time':123}])
   await assert.rejects(sendAgentReport({trustedLicenseUrl:'https://manager.example/api/v1/license/verify',...args,proofHeaders}),/Invalid device proof header/);
  await assert.rejects(sendAgentReport({trustedLicenseUrl:'https://manager.example/api/v1/license/verify',...args,snapshot:{toJSON:()=>[]}}),/must be an object/);
+});
+
+test('rejects incomplete device proof without contacting manager', async()=>{
+ const args={trustedLicenseUrl:'https://manager.example/api/v1/license/verify',snapshot:{agent_version:'0.1.0'},credential:'test',fetchImpl:async()=>assert.fail('unexpected network access')};
+ for(const proofHeaders of [{'x-lightnas-device-nonce':'nonce'},{'x-lightnas-device-time':'123','x-lightnas-device-signature':'signature'}])
+  await assert.rejects(sendAgentReport({...args,proofHeaders}),/Incomplete device proof headers/);
 });
