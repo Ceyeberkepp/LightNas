@@ -43,6 +43,65 @@ class GraphicalSessionTest(unittest.TestCase):
                     text=True)
                 self.assertEqual(result.strip(), action)
 
+    def test_default_and_explicit_keyboard_boot_mode_are_distinct(self):
+        shell = SCRIPTS / "lightnas-native-wizard.sh"
+        for args, expected in (("quiet lightnas.installer=1", "graphical"),
+                               ("lightnas.installer=1 lightnas.installer_ui=keyboard", "keyboard"),
+                               ("lightnas.installer_ui=keyboard-other", "graphical")):
+            answer = subprocess.check_output(
+                ["bash", "-c", 'source "$1"; installer_ui_from_cmdline "$2"', "test", shell, args],
+                text=True)
+            self.assertEqual(answer.strip(), expected)
+
+    def test_keyboard_install_requires_valid_identity_and_explicit_erase(self):
+        shell = SCRIPTS / "lightnas-native-wizard.sh"
+        fixture = r'''
+source "$1"
+stage=$2
+fixture=$3
+whiptail() {
+  case "$*" in
+    *"--inputbox Administrator username"*) printf "%s" 'fixtureuser' >&2 ;;
+    *"--inputbox Hostname"*) printf "%s" 'fixturebox' >&2 ;;
+    *"--passwordbox Password"*) printf "%s" 'fixture-only-password' >&2 ;;
+    *"--passwordbox Confirm password"*)
+      case "$stage" in invalid) printf "%s" 'mismatch' >&2 ;; *) printf "%s" 'fixture-only-password' >&2 ;; esac ;;
+    *"--yesno"*) test "$stage" != cancel ;;
+    *"--msgbox"*) return 0 ;;
+    *) return 99 ;;
+  esac
+}
+mktemp() { command mktemp "$fixture/password.XXXXXXXX"; }
+native_install_disk() {
+  test "$1" = /dev/disposable-fixture || return 91
+  test "$LIGHTNAS_ERASE_CONFIRM" = "CONFIRM_ERASE:$1" || return 92
+  test "$LIGHTNAS_INSTALL_ADMIN" = fixtureuser || return 93
+  test "$LIGHTNAS_INSTALL_HOSTNAME" = fixturebox || return 94
+  test "$(stat -c %a "$LIGHTNAS_INSTALL_PASSWORD_FILE")" = 600 || return 95
+  test "$(cat "$LIGHTNAS_INSTALL_PASSWORD_FILE")" = fixture-only-password || return 96
+  printenv pw >/dev/null && return 97
+  echo started >"$fixture/native-called"
+}
+run_keyboard_install /dev/disposable-fixture "$fixture/install.log"
+'''
+        for case, expected in (("invalid", 2), ("cancel", 2), ("accept", 0)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(["bash", "-c", fixture, "test", shell, case, tmp],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual((Path(tmp) / "native-called").exists(), case == "accept")
+                self.assertEqual(list(Path(tmp).glob("password.*")), [])
+                self.assertNotIn("fixture-only-password", result.stdout + result.stderr)
+
+    def test_graphical_page_evidence_never_stores_form_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "outcome"
+            with patch.dict(os.environ, {"LIGHTNAS_GUI_SESSION_STATE": str(marker)}):
+                GUIDED.record_gui_page("Administrator")
+                GUIDED.record_gui_page("not an installer page")
+                self.assertEqual(marker.with_name("page").read_text(), "Administrator\n")
+                self.assertFalse(marker.exists())
+
     def test_phase_marker_is_private_and_atomic(self):
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / "outcome"

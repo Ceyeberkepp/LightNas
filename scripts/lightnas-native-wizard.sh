@@ -10,11 +10,75 @@ classify_graphical_exit() {
     *) printf '%s\n' keyboard ;;
   esac
 }
+
+installer_ui_from_cmdline() {
+  local arg ui=graphical
+  local -a args
+  read -r -a args <<< "$1"
+  for arg in "${args[@]}"; do
+    case "$arg" in
+      lightnas.installer_ui=keyboard) ui=keyboard ;;
+    esac
+  done
+  printf '%s\n' "$ui"
+}
+
+keyboard_identity_valid() {
+  [[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ &&
+     $2 =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ &&
+     ${#3} -ge 6 && $3 == "$4" && $3 != *:* && $3 != *$'\n'* ]]
+}
+
+native_install_disk() {
+  /bin/bash /opt/lightnas/scripts/lightnas-native-install.sh "$1"
+}
+
+run_keyboard_install() (
+  # All prompts and the explicit erase review finish before starting the
+  # native installer. The local password never goes in argv or the environment.
+  set +x
+  local disk=$1 logfile=${2:-/run/lightnas-install.log} admin hostname pw repeat credential=''
+  export -n pw repeat
+  trap 'if [[ -n "$credential" ]]; then rm -f -- "$credential"; fi' EXIT
+  trap 'exit 2' INT TERM HUP
+  admin=$(whiptail --title 'Administrator account' --inputbox 'Administrator username' 10 60 admin 3>&1 1>&2 2>&3) || return 2
+  hostname=$(whiptail --title 'Appliance name' --inputbox 'Hostname' 10 60 lightnas 3>&1 1>&2 2>&3) || return 2
+  pw=$(whiptail --title 'Administrator account' --passwordbox 'Password (at least 6 characters)' 10 60 3>&1 1>&2 2>&3) || return 2
+  repeat=$(whiptail --title 'Administrator account' --passwordbox 'Confirm password' 10 60 3>&1 1>&2 2>&3) || return 2
+  if ! keyboard_identity_valid "$admin" "$hostname" "$pw" "$repeat"; then
+    whiptail --msgbox 'Check the username and hostname. Passwords must match, have at least 6 characters, and contain no colon or newline.' 12 72
+    return 2
+  fi
+  unset repeat
+  whiptail --title 'Confirm destructive installation' --defaultno --yesno \
+    "PERMANENTLY ERASE ALL DATA on $disk and install LightNAS as $hostname?" 12 76 || return 2
+  umask 077
+  credential=$(mktemp /run/lightnas-admin-keyboard.XXXXXXXX) || return 1
+  printf '%s' "$pw" >"$credential" || return 1
+  unset pw
+  LIGHTNAS_ERASE_CONFIRM="CONFIRM_ERASE:$disk" \
+    LIGHTNAS_INSTALL_ADMIN="$admin" \
+    LIGHTNAS_INSTALL_HOSTNAME="$hostname" \
+    LIGHTNAS_INSTALL_PASSWORD_FILE="$credential" \
+    native_install_disk "$disk" >"$logfile" 2>&1
+)
+
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
 set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [[ -e /etc/lightnas-installed ]] && exit 0
 [[ -e /run/live/medium || -e /lib/live/mount/medium ]] || exit 0
+if [[ "${1:-}" == --graphical-client ]]; then
+  # Do not let X's saver or DPMS blank a physical display mid-setup.
+  if command -v xset >/dev/null && command -v timeout >/dev/null; then
+    timeout 2s xset s off >/dev/null 2>&1 || true
+    timeout 2s xset s noblank >/dev/null 2>&1 || true
+    timeout 2s xset -dpms >/dev/null 2>&1 || true
+  fi
+  exec /usr/bin/python3 /opt/lightnas/scripts/lightnas-guided-installer.py
+fi
+installer_ui=$(installer_ui_from_cmdline "$(< /proc/cmdline)")
+
  # Keep routine kernel notices from drawing across the ncurses installer.
 # Errors are still available via dmesg and journalctl.
 if [[ -w /proc/sys/kernel/printk ]]; then
@@ -24,9 +88,11 @@ clear || true
 printf '\n       LightNAS Native Installer\n'
 printf '       Detecting storage, networking and graphics...\n\n'
 if command -v /opt/lightnas/scripts/lightnas-hardware-report.sh >/dev/null; then
-  /bin/bash /opt/lightnas/scripts/lightnas-hardware-report.sh > /run/lightnas-hardware-report.log 2>&1 || true
+  timeout 20s /bin/bash /opt/lightnas/scripts/lightnas-hardware-report.sh > /run/lightnas-hardware-report.log 2>&1 || true
 fi
-if [[ -n "${DISPLAY:-}" ]]; then
+if [[ "$installer_ui" == keyboard ]]; then
+  printf '\nLightNAS: keyboard installer selected. Graphics are not started.\n'
+elif [[ -n "${DISPLAY:-}" ]]; then
   :
 elif [[ -x /usr/bin/xinit && -f /opt/lightnas/scripts/lightnas-guided-installer.py ]]; then
   # Attempt software-friendly X first. If no graphics, fall back automatically
@@ -58,13 +124,16 @@ elif [[ -x /usr/bin/xinit && -f /opt/lightnas/scripts/lightnas-guided-installer.
   if state_dir=$(mktemp -d /run/lightnas-gui-session.XXXXXXXX); then
     export LIGHTNAS_GUI_SESSION_STATE="$state_dir/outcome"
     code=0
-    xinit /usr/bin/python3 /opt/lightnas/scripts/lightnas-guided-installer.py -- :0 vt1 -keeptty -nolisten tcp -logfile /var/log/lightnas-installer-xorg.log >/run/lightnas-installer-x.log 2>&1 || code=$?
+    xinit /bin/bash /opt/lightnas/scripts/lightnas-native-wizard.sh --graphical-client -- :0 vt1 -keeptty -nolisten tcp -logfile /var/log/lightnas-installer-xorg.log >/run/lightnas-installer-x.log 2>&1 || code=$?
     state=
     if [[ -f "$LIGHTNAS_GUI_SESSION_STATE" ]]; then
       read -r state < "$LIGHTNAS_GUI_SESSION_STATE" || true
     fi
     case "$state" in cancelled|completed|rescue|started|failed) ;; *) state=unrecorded ;; esac
-    printf 'Graphical session exited (xinit=%s, state=%s).\n' "$code" "$state" >>/run/lightnas-installer-x.log
+    last_page=unknown
+    if [[ -f "$state_dir/page" ]]; then read -r last_page <"$state_dir/page" || true; fi
+    case "$last_page" in Welcome|Storage|Locale|Administrator|Network|Summary|Install) ;; *) last_page=unknown ;; esac
+    printf 'Graphical session exited (xinit=%s, state=%s, last page=%s).\n' "$code" "$state" "$last_page" >>/run/lightnas-installer-x.log
     unset LIGHTNAS_GUI_SESSION_STATE
     case "$(classify_graphical_exit "$state")" in
       done) exit 0 ;;
@@ -79,7 +148,7 @@ elif [[ -x /usr/bin/xinit && -f /opt/lightnas/scripts/lightnas-guided-installer.
       keyboard) ;;
     esac
   fi
-  printf '\nLightNAS: graphical installer closed before disk work; using keyboard installer.\n'
+  printf '\nLightNAS: graphical installer closed before disk work (last page: %s). Using keyboard installer.\n' "${last_page:-unknown}"
   printf 'Graphics diagnostics: /run/lightnas-installer-x.log and /var/log/lightnas-installer-xorg.log.\n'
 fi
 if ! command -v whiptail >/dev/null; then
@@ -112,14 +181,12 @@ while true; do
         continue
       fi
       disk="$(whiptail --title 'Select LightNAS installation disk' --menu 'ALL DATA on the selected disk will be erased.' 22 85 12 "${choices[@]}" 3>&1 1>&2 2>&3)" || continue
-      if whiptail --title 'Confirm destructive installation' --yesno "PERMANENTLY ERASE ALL DATA on $disk and install LightNAS? This cannot be undone." 12 76; then
-        export LIGHTNAS_ERASE_CONFIRM="CONFIRM_ERASE:$disk"
-        if /bin/bash /opt/lightnas/scripts/lightnas-native-install.sh "$disk" >/run/lightnas-install.log 2>&1; then
-          whiptail --msgbox 'LightNAS installed. Remove the ISO before rebooting.' 10 70
-          exit 0
-        else
-          whiptail --textbox /run/lightnas-install.log 23 85 || true
-        fi
+      if run_keyboard_install "$disk"; then
+        whiptail --msgbox 'LightNAS installed. Remove the ISO before rebooting.' 10 70
+        exit 0
+      else
+        result=$?
+        [[ "$result" == 2 ]] || whiptail --textbox /run/lightnas-install.log 23 85 || true
       fi
       ;;
   esac

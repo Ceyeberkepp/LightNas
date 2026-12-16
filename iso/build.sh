@@ -1290,9 +1290,14 @@ for cfg in binary/boot/grub/grub.cfg binary/boot/grub/loopback.cfg; do
     tmp="$(mktemp)"
     cat >"$tmp" <<'NATIVE_GRUB'
 set default=0
-set timeout=2
+set timeout_style=menu
+set timeout=8
 menuentry "Install LightNAS" --id=lightnas-native-live {
   linux /live/vmlinuz boot=live components systemd.unit=multi-user.target quiet lightnas.installer=1
+  initrd /live/initrd.img
+}
+menuentry "Install LightNAS (Keyboard Mode)" --id=lightnas-native-keyboard {
+  linux /live/vmlinuz boot=live components nomodeset systemd.unit=multi-user.target lightnas.installer=1 lightnas.installer_ui=keyboard
   initrd /live/initrd.img
 }
 NATIVE_GRUB
@@ -1301,7 +1306,7 @@ NATIVE_GRUB
     initrd="$(find binary/live -maxdepth 1 -name 'initrd*' -printf '%f\n' | head -1)"
     [[ -n "$kernel" && -n "$initrd" ]] || exit 1
     sed -i "s|/live/vmlinuz |/live/$kernel |; s|/live/initrd.img|/live/$initrd|" "$tmp"
-    sed -E '/^set default=/d; /^set timeout=/d' "$cfg" >>"$tmp"
+    sed -E '/^set default=/d; /^set timeout=/d; /^set timeout_style=/d' "$cfg" >>"$tmp"
     mv "$tmp" "$cfg"
   }
 done
@@ -1314,13 +1319,17 @@ for cfg in binary/isolinux/isolinux.cfg binary/syslinux/syslinux.cfg; do
   cat >"$tmp" <<NATIVE_BIOS
 DEFAULT lightnas-native-live
 PROMPT 0
-TIMEOUT 20
+TIMEOUT 80
 LABEL lightnas-native-live
   MENU LABEL ^Install LightNAS
   KERNEL /live/$kernel
   APPEND initrd=/live/$initrd boot=live components systemd.unit=multi-user.target quiet lightnas.installer=1
+LABEL lightnas-native-keyboard
+  MENU LABEL Install LightNAS (Keyboard Mode)
+  KERNEL /live/$kernel
+  APPEND initrd=/live/$initrd boot=live components nomodeset systemd.unit=multi-user.target lightnas.installer=1 lightnas.installer_ui=keyboard
 NATIVE_BIOS
-  sed -E '/^[[:space:]]*(DEFAULT|default|menu default)[[:space:]]/Id' "$cfg" >>"$tmp"
+  sed -E '/^[[:space:]]*(default|menu default|timeout|prompt)[[:space:]]/Id' "$cfg" >>"$tmp"
   mv "$tmp" "$cfg"
 done
 if [[ -d binary/isolinux ]]; then

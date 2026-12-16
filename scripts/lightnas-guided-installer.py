@@ -8,6 +8,7 @@ import json
 import ipaddress
 import importlib.util
 import os
+from pathlib import Path
 import queue
 import re
 import subprocess
@@ -35,6 +36,18 @@ def record_gui_outcome(outcome):
     finally:
         if os.path.exists(staged):
             os.unlink(staged)
+
+
+
+def record_gui_page(page):
+    # Evidence is an allowlisted label only, never a form value.
+    path = os.environ.get("LIGHTNAS_GUI_SESSION_STATE")
+    if not path or page not in STEPS:
+        return
+    try:
+        Path(path).with_name("page").write_text(page + "\n", encoding="ascii")
+    except OSError:
+        pass
 
 
 def set_theme(theme):
@@ -349,6 +362,7 @@ class Wizard:
                                 "Finish" if self.step == 6 and self.install_done else
                                 "Next  →", state="disabled" if self.install_running else "normal")
         getattr(self, "page_" + str(self.step))()
+        record_gui_page(STEPS[self.step])
 
     def page_0(self):
         self.title("Welcome to LightNAS Installer", "Set up your LightNAS appliance in a few guided steps.")

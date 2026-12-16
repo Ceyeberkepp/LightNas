@@ -361,15 +361,55 @@ def disk_only(qemu, evidence):
                 vm.wait()
 
 
+
+def keyboard_boot_preview(qemu, iso, work, evidence):
+    # Boot the ISO's real kernel/initrd with the keyboard menu parameters.
+    # No keyboard input, disk selection, or erase authorization is sent.
+    live = work / 'live'
+    subprocess.run(['xorriso', '-osirrox', 'on', '-indev', str(iso),
+                    '-extract', '/live', str(live)], check=True, capture_output=True)
+    kernels = sorted(live.glob('vmlinuz*'))
+    initrds = sorted(live.glob('initrd*'))
+    if len(kernels) != 1 or len(initrds) != 1:
+        raise RuntimeError('Expected one ISO kernel and initramfs')
+    endpoint = work / 'keyboard.sock'
+    with (evidence / 'keyboard-qemu.log').open('wb') as log:
+        vm = subprocess.Popen(qemu + [
+            '-cdrom', str(iso), '-kernel', str(kernels[0]), '-initrd', str(initrds[0]),
+            '-append', 'boot=live components nomodeset systemd.unit=multi-user.target '
+                       'lightnas.installer=1 lightnas.installer_ui=keyboard',
+            '-qmp', f'unix:{endpoint},server=on,wait=off',
+            '-serial', f'file:{evidence / "keyboard-serial.log"}',
+            '-netdev', 'user,id=lan,restrict=on', '-device', 'virtio-net-pci,netdev=lan',
+        ], stdout=log, stderr=log)
+        display = None
+        try:
+            display = Display(vm, endpoint, evidence)
+            display.wait('native keyboard-only installer menu', 'Select next step', limit=360, scale=2)
+            display.wait('storage menu item', 'Select destination disk and install', scale=2)
+        finally:
+            try:
+                if display:
+                    display.close()
+            finally:
+                vm.terminate()
+                try:
+                    vm.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    vm.kill()
+                    vm.wait()
+
+
 def digest_of(path):
     with path.open('rb') as handle:
         return hashlib.file_digest(handle, 'sha256').hexdigest()
 
 
 def main():
-    raid_preview = len(sys.argv) == 5 and sys.argv[4] == '--raid-preview'
-    if len(sys.argv) != 4 and not raid_preview:
-        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY [--raid-preview]')
+    modes = {'--raid-preview', '--keyboard-preview'}
+    if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] not in modes):
+        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY [--raid-preview|--keyboard-preview]')
+    mode = sys.argv[4] if len(sys.argv) == 5 else None
     iso = Path(sys.argv[1]).resolve(strict=True)
     digest = sys.argv[2].lower()
     evidence = Path(sys.argv[3]).resolve()
@@ -387,7 +427,13 @@ def main():
                 '-display', 'none', '-monitor', 'none', '-no-reboot',
                 '-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0',
                 '-drive', f'file={disk},if=virtio,format=qcow2']
-        if raid_preview:
+        if mode == '--keyboard-preview':
+            original = digest_of(disk)
+            keyboard_boot_preview(qemu, iso, work, evidence)
+            if original != digest_of(disk):
+                raise RuntimeError('Disposable disk changed at keyboard installer preview')
+            print('PASS: keyboard installer reached its menu without writing to the disk', flush=True)
+        elif mode == '--raid-preview':
             images = [disk]
             for slot, size in enumerate(('8G', '12G'), start=1):
                 extra = work / f'BLANK-RAID-{slot}.qcow2'

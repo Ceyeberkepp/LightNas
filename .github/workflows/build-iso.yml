@@ -330,6 +330,20 @@ jobs:
           python3 -m unittest discover -s test -p 'test_iso_kernel_rollover.py'
           timeout 1800s python3 test/iso-qemu-install.py dist/LightNAS-amd64.iso
 
+      - name: Booted keyboard-only installer preview (no disk writes)
+        id: keyboard-preview
+        run: |
+          cd "${{ github.workspace }}"
+          digest="$(awk '{print $1}' dist/LightNAS-amd64.iso.sha256)"
+          timeout 450s /usr/bin/python3 test/iso-qemu-gui-dwell.py dist/LightNAS-amd64.iso "$digest" keyboard-evidence --keyboard-preview
+
+      - uses: actions/upload-artifact@v6
+        if: failure() && steps.keyboard-preview.outcome == 'failure'
+        with:
+          name: LightNAS-keyboard-installer-failure
+          path: keyboard-evidence/
+          retention-days: 3
+
       - name: Booted graphical multi-drive RAID preview (no disk writes)
         id: raid-gui
         run: |
