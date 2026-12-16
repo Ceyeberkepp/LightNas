@@ -4731,15 +4731,21 @@ $('#login-use-passkey')?.addEventListener('click', async () => {
 $('#node-shell-top')?.addEventListener('click', () => {
   window.open(`/node-shell.html?v=${Date.now()}`, '_blank', 'noopener,width=1200,height=800');
 });
-$('#logout').addEventListener('click', async () => {
+function finishProfileSignOut() {
   const key = mobileFilesCacheKey();
   if (key) sessionStorage.removeItem(key);
-  await request('/api/logout', { method: 'POST' });
   resetSupportStatus();
   state.files = null;
+  setMobileSidebar(false);
   setLoginMethods([]);
   showAuth('login');
-});
+}
+async function signOutFromProfileOrSidebar() {
+  await request('/api/logout', { method: 'POST' });
+  document.querySelector('#profile-dialog[open]')?.close();
+  finishProfileSignOut();
+}
+$('#logout').addEventListener('click', () => signOutFromProfileOrSidebar().catch(error => toast(error.message)));
 function setMobileSidebar(open) {
   const sidebar = $('.sidebar');
   const backdrop = $('#sidebar-backdrop');
@@ -4795,12 +4801,16 @@ function ensureProfileDialog() {
             <button class="secondary" type="button" data-profile-reset-photo>Reset position</button>
             <button class="secondary danger-button" type="button" data-profile-remove-photo>Remove picture</button>
           </div>
-          <label>Zoom<input data-profile-zoom type="range" min="1" max="3" step="0.01" value="1"></label>
-          <div class="form-grid profile-position-controls">
-            <label>Horizontal<input data-profile-x type="range" min="-100" max="100" step="1" value="0"></label>
-            <label>Vertical<input data-profile-y type="range" min="-100" max="100" step="1" value="0"></label>
-          </div>
-          <p class="muted">Drag the image inside the circle or use the sliders to position it.</p>
+          <details class="profile-disclosure" data-profile-crop-options>
+            <summary>Adjust crop</summary>
+            <div class="profile-disclosure-body">
+              <label>Zoom<input data-profile-zoom type="range" min="1" max="3" step="0.01" value="1"></label>
+              <div class="form-grid profile-position-controls">
+                <label>Horizontal<input data-profile-x type="range" min="-100" max="100" step="1" value="0"></label>
+                <label>Vertical<input data-profile-y type="range" min="-100" max="100" step="1" value="0"></label>
+              </div>
+            </div>
+          </details>
         </section>
         <section class="profile-account-fields">
           <div class="profile-section-head"><span class="eyebrow">ACCOUNT DETAILS</span><h3>Profile information</h3><p class="muted">These details are visible only inside this LightNAS appliance.</p></div>
@@ -4812,16 +4822,72 @@ function ensureProfileDialog() {
             <div><span>Created</span><b data-profile-created>Unknown</b></div>
           </div>
           <button class="secondary" type="button" data-open-regional lang="${currentRegional().language}">${regionalStrings(currentRegional().language).title}</button>
+          <details class="profile-disclosure" data-profile-password-options hidden>
+            <summary>Change password</summary>
+            <div class="profile-disclosure-body">
+              <label>Current password<input form="profile-password-form" name="currentPassword" type="password" autocomplete="current-password" required disabled></label>
+              <label>New password<input form="profile-password-form" name="newPassword" type="password" autocomplete="new-password" required minlength="4" maxlength="1024" disabled></label>
+              <label>Confirm new password<input form="profile-password-form" name="confirmPassword" type="password" autocomplete="new-password" required minlength="4" maxlength="1024" disabled></label>
+              <div class="form-error" data-profile-password-error role="alert"></div>
+              <button class="secondary" form="profile-password-form" type="submit" disabled>Update password</button>
+              <small>You’ll sign in again with your new password.</small>
+            </div>
+          </details>
           <p class="module-note">Changing your profile does not change your login username or permissions.</p>
         </section>
       </div>
       <div class="form-error" data-profile-error role="alert"></div>
       <div class="dialog-actions">
+        <button class="secondary" type="button" data-profile-signout>Sign out</button>
         <button class="secondary" type="button" data-profile-close>Cancel</button>
         <button class="primary" type="submit">Save profile</button>
       </div>
-    </form>`;
+    </form>
+    <form id="profile-password-form" method="dialog" aria-label="Change your password"></form>`;
   document.body.append(dialog);
+  const password = dialog.querySelector('[data-profile-password-options]');
+  const passwordForm = dialog.querySelector('#profile-password-form');
+  const passwordError = dialog.querySelector('[data-profile-password-error]');
+  const actions = [...password.querySelectorAll('input,button')];
+  let pending = false;
+  const syncPasswordFields = () => {
+    const enabled = !password.hidden && password.open && !pending;
+    for (const action of actions) action.disabled = !enabled;
+    if (!password.open) { passwordForm.reset(); passwordError.textContent = ''; }
+  };
+  password.addEventListener('toggle', syncPasswordFields);
+  dialog.addEventListener('close', () => {
+    dialog.querySelector('[data-profile-crop-options]').open = false;
+    password.open = false;
+    syncPasswordFields();
+  });
+  passwordForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (pending || password.hidden || !password.open) return;
+    const {currentPassword,newPassword,confirmPassword} = Object.fromEntries(new FormData(passwordForm));
+    passwordError.textContent = '';
+    if (newPassword !== confirmPassword) { passwordError.textContent = 'New passwords do not match.'; return; }
+    pending = true;
+    syncPasswordFields();
+    try {
+      await request('/api/security/password', {method:'POST',body:JSON.stringify({currentPassword,newPassword})});
+      dialog.close();
+      finishProfileSignOut();
+      toast('Password changed. Sign in with the new password.');
+    } catch (error) {
+      if (dialog.open) passwordError.textContent = error.message;
+    } finally {
+      pending = false;
+      syncPasswordFields();
+    }
+  });
+  const signOut = dialog.querySelector('[data-profile-signout]');
+  signOut.onclick = async () => {
+    signOut.disabled = true;
+    try { await signOutFromProfileOrSidebar(); }
+    catch (error) { dialog.querySelector('[data-profile-error]').textContent = error.message; }
+    finally { signOut.disabled = false; }
+  };
   return dialog;
 }
 
@@ -4850,6 +4916,8 @@ async function openProfileDialog() {
   regionButton.lang = currentRegional().language;
   regionButton.textContent = regionalStrings(currentRegional().language).title;
   const profile = await request('/api/profile');
+  const passwordOptions = dialog.querySelector('[data-profile-password-options]');
+  passwordOptions.hidden = !(profile.isAdmin || settingsPermission('settings.password.manage'));
   form.elements.username.value = profile.username || '';
   form.elements.displayName.value = profile.displayName || '';
   form.elements.email.value = profile.email || '';
@@ -4978,9 +5046,12 @@ async function openProfileDialog() {
   if (!dialog.open) dialog.showModal();
 }
 
-$('#avatar').addEventListener('click', () => {
-  openProfileDialog().catch(error => toast(error.message));
-});
+for (const selector of ['#avatar','#mobile-profile']) {
+  $(selector)?.addEventListener('click', () => {
+    setMobileSidebar(false);
+    openProfileDialog().catch(error => toast(error.message));
+  });
+}
 $('#mobile-more').addEventListener('click', () => setMobileSidebar(true));
 $('[data-files-nav-toggle]')?.addEventListener('click', event => {
   event.preventDefault();
