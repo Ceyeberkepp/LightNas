@@ -1251,6 +1251,7 @@ async function api(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/admin/compliance') {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
+    if(!(await enterpriseManagementUnlocked()))return rejectEnterpriseManagement(res,'Compliance');
     const report = complianceReadiness(url.searchParams.get('profile') || '', {
       ownerMfa: enabledMfaMethods(account).length > 0,
       directTls: req.socket.encrypted === true,

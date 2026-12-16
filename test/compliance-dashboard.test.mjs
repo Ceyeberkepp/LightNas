@@ -49,7 +49,9 @@ test('markup has a ring for each status and one workload color key',async()=>{
 test('Admin Center shows Compliance beside General for admins and opens its scan form', async () => {
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   const state = { overview: { appliance: { role: 'administrator' } }, adminSection: 'general' };
-  const ctx = vm.createContext({ state, canView: () => true, escapeHtml: String, complianceProfiles: {baseline:{label:'Baseline'}} });
+  let licensed=true;
+  const ctx = vm.createContext({ state, canView: () => true, escapeHtml: String, complianceProfiles: {baseline:{label:'Baseline'}},
+    enterpriseManagementAvailable:()=>licensed,enterpriseFeatureLockPanel:name=>'<section>'+name+' · Locked</section>' });
   vm.runInContext(app.slice(app.indexOf('const ADMIN_CENTER_SECTIONS'), app.indexOf('function appThumbnail')), ctx);
   const render = () => vm.runInContext('adminView()', ctx);
   const general = render();
@@ -57,6 +59,10 @@ test('Admin Center shows Compliance beside General for admins and opens its scan
   assert.match(general, /data-admin-section="compliance">Open compliance<\/button>/);
   state.adminSection = 'compliance';
   assert.match(render(), /data-admin-content="compliance"[\s\S]*data-compliance-scan/);
+  licensed=false;
+  assert.match(render(), /data-compliance-lock/);
+  assert.match(render(), /Compliance readiness · Locked/);
+  assert.doesNotMatch(render(), /data-compliance-scan/);
   state.overview.appliance.role = 'operator';
   assert.doesNotMatch(render(), /data-admin-section="compliance"|data-compliance-scan/);
 });

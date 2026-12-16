@@ -465,7 +465,7 @@ async function showConsole() {
   overviewTimer = setInterval(async () => {
     if ($('#console').classList.contains('hidden')) return;
     const editionUnlocked=syncEnterpriseNavigation();
-    if (['lds','kubernetes'].includes(state.view) &&
+    if ((['lds','kubernetes'].includes(state.view)||(state.view==='admin'&&state.adminSection==='compliance')) &&
         $('#content')?.dataset.enterpriseManagement!==String(editionUnlocked)) render(state.view);
     const supportUnlocked=syncSupportNavigation();
     if (!supportUnlocked && state.view==='support' && $('[data-support-ticket]', $('#content'))) render('support');
@@ -655,13 +655,14 @@ function dashboardComplianceContent(report, inventoryReady = true) {
 function dashboardCompliancePanel() {
   const {warnings} = guidedWorkflowModel({overview:state.overview,canView});
   const canReview = state.overview?.appliance?.role === 'administrator';
+  const unlocked = canReview && enterpriseManagementAvailable();
   if (!canReview && !warnings.length) return '';
   return `<section class="panel ln-guided-workflows ln-compliance-dashboard" aria-labelledby="ln-dashboard-readiness-title">
     <div class="panel-head"><div><h2 id="ln-dashboard-readiness-title">${canReview ? 'Compliance status' : 'Storage status'}</h2>
-    <p class="muted">${canReview ? 'Local evidence and workloads that still need assessment.' : 'Storage alerts for this appliance.'}</p></div>
-    ${canReview ? '<button class="panel-link" type="button" data-open-compliance-center>Open Compliance →</button>' : ''}</div>
+    <p class="muted">${unlocked ? 'Local evidence and workloads that still need assessment.' : canReview ? 'Enterprise readiness checks and evidence exports.' : 'Storage alerts for this appliance.'}</p></div>
+    ${canReview ? `<button class="panel-link" type="button" data-open-compliance-center>${unlocked?'Open Compliance →':'<small aria-hidden="true">🔒</small> Compliance · Locked'}</button>` : ''}</div>
     ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><a class="panel-link" href="#storage">Review storage →</a></div>` : ''}
-    ${canReview ? `<div data-dashboard-compliance aria-live="polite"><p class="muted">Checking local evidence…</p>${dashboardComplianceContent(null,false)}</div>` : ''}
+    ${unlocked ? `<div data-dashboard-compliance aria-live="polite"><p class="muted">Checking local evidence…</p>${dashboardComplianceContent(null,false)}</div>` : ''}
   </section>`;
 }
 
@@ -2837,7 +2838,8 @@ function adminCenterSectionAllowed(id) {
 
 function adminCenterSectionButton(id, label) {
   if (!adminCenterSectionAllowed(id)) return '';
-  return `<button class="admin-center-nav-item ${state.adminSection === id ? 'active' : ''}" type="button" data-admin-section="${id}">${escapeHtml(label)}</button>`;
+  const locked=id==='compliance'&&!enterpriseManagementAvailable();
+  return `<button class="admin-center-nav-item ${state.adminSection === id ? 'active' : ''}" type="button" data-admin-section="${id}"${locked?' aria-label="Compliance — Enterprise required" title="Enterprise required"':''}>${escapeHtml(label)}${locked?' <small aria-hidden="true" data-compliance-lock>🔒</small>':''}</button>`;
 }
 
 function adminCenterRow(title, description, actions = '') {
@@ -2878,7 +2880,7 @@ function adminGeneralPanel() {
 
       <div class="admin-center-section">
         <h3>Appliance and services</h3>
-        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', 'Run read-only checks and export local evidence.', adminAction('compliance','Open compliance')) : ''}
+        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', enterpriseManagementAvailable()?'Run read-only checks and export local evidence.':'Enterprise · Locked', adminAction('compliance','Open compliance')) : ''}
         ${adminCenterRow('Settings & security', `${appliance.deviceName || 'LightNAS'} · ${appliance.timezone || 'UTC'}`, adminAction('settings','Open settings'))}
         ${adminCenterRow('Email / SMTP', 'Configure outbound email delivery and notification relay settings.', adminAction('smtp','Configure SMTP'))}
         ${adminCenterRow('Integrations', 'Identity providers, API automation, webhooks, runtimes, and external services.', adminAction('integrations','Open integrations'))}
@@ -2911,6 +2913,7 @@ function adminGeneralPanel() {
 }
 
 function adminCompliancePanel() {
+  if(!enterpriseManagementAvailable())return enterpriseFeatureLockPanel('Compliance readiness','Enterprise unlocks readiness checks, profile selection, and evidence exports.');
   return `<section class="panel" aria-labelledby="ln-readiness-title">
     <div class="panel-head"><div><span class="eyebrow">LOCAL EVIDENCE</span><h2 id="ln-readiness-title">Compliance readiness</h2>
     <p class="muted">Check observable settings on this appliance. A result is not certification or a complete audit.</p></div></div>
