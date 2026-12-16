@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {normalize} from '../src/storage-agent/storage.js';
 import {reviewInstallerStoragePlan} from '../src/installer-storage-plan.mjs';
 
 const size=10*1024**3;
@@ -26,4 +29,44 @@ test('respects initialization policy and requires a separately created impact pr
  assert.equal(result.proposal.profile,'single');
  assert.equal(result.redundant,false);
  assert.equal('confirmation' in result,false);
+});
+
+test('graphical installer plans round-trip through the installed storage inventory and impact policy',()=>{
+ const boot={path:'/dev/vda',type:'disk',serial:'BOOT',size:25*1024**3};
+ const disks=[10,6,8,9].map((g,i)=>({path:'/dev/vd'+'bcde'[i],type:'disk',
+   size:g*1024**3,serial:'D'+i,wwn:i===1?'0x5000000000000001':null}));
+ const script=fileURLToPath(new URL('../scripts/lightnas-install-storage-plan.py',import.meta.url));
+ const plans=JSON.parse(execFileSync('python3',['-B','-c',`
+import json, runpy, sys
+plan = runpy.run_path(sys.argv[1])['plan_pool']
+drives = json.load(sys.stdin)
+inventory = [dict(d, read_only=False, removable=False, system=False,
+                  partitions=[], mounts=[], holders=[], signatures=[]) for d in drives]
+boot, *data = [d['path'] for d in inventory]
+print(json.dumps([plan(inventory, boot, data[:n], p)
+                  for n,p in [(1,'single'),(2,'single'),(2,'raid0'),(2,'raid1'),(4,'raid10')]]))
+`,script],{input:JSON.stringify([boot,...disks]),encoding:'utf8',timeout:5000}));
+ // Linux can enumerate devices differently after reboot. Use the real
+ // storage agent's lsblk normalization before adding its probe observations.
+ const hydrated=normalize([{...boot,path:'/dev/vde',mountpoints:['/']},
+   ...disks.map((d,i)=>({...d,path:'/dev/vd'+'fabc'[i],mountpoints:[null]}))]);
+ const live=hardware(hydrated.disks.map(d=>({...d,system:d.mounts.includes('/'),
+   holders:[],signatures:[]})).reverse(),{filesystems:hydrated.filesystems});
+ for(const plan of plans){
+  const reviewed=reviewInstallerStoragePlan(plan,live);
+  assert.equal(reviewed.status,'ready',plan.profile);
+  assert.equal(reviewed.proposal.type,plan.action);
+  assert.equal(reviewed.proposal.profile,plan.profile);
+  assert.deepEqual(reviewed.proposal.diskIds,
+   disks.slice(0,plan.drives.length).map(d=>d.wwn||d.serial));
+  assert.equal(reviewed.estimatedBytes,plan.capacity_estimate_bytes);
+  assert.equal(reviewed.redundant,['raid1','raid10'].includes(plan.profile));
+  assert.deepEqual(Object.keys(reviewed).sort(),['estimatedBytes','proposal','redundant','status']);
+  assert.deepEqual(Object.keys(reviewed.proposal).sort(),['diskIds','filesystem','label','profile','type']);
+ }
+ const mirror=plans.find(p=>p.profile==='raid1');
+ const claimed={...live,disks:live.disks.map(d=>d.wwn===disks[1].wwn?
+   {...d,signatures:[{type:'zfs_member'}]}:d)};
+ assert.equal(reviewInstallerStoragePlan(mirror,claimed).status,'changed');
+ assert.equal(reviewInstallerStoragePlan(mirror,{...live,initializationEnabled:false}).status,'disabled');
 });
