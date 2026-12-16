@@ -81,7 +81,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             debootstrap xorriso squashfs-tools debian-archive-keyring cpio curl \
-            qemu-system-x86 ovmf xvfb python3-tk xdotool dosfstools python3-pexpect tesseract-ocr tesseract-ocr-eng
+            qemu-system-x86 ovmf xvfb python3-tk xdotool dosfstools python3-pexpect python3-pil tesseract-ocr tesseract-ocr-eng
           curl -fsSLo /tmp/live-build.deb \
             https://deb.debian.org/debian/pool/main/l/live-build/live-build_20250505+deb13u1_all.deb
           echo "58e09779881cbcc631c49ceb703413e0247a87db01823e597b2a1c40a2afd8f4  /tmp/live-build.deb" | sha256sum -c -
@@ -330,7 +330,7 @@ jobs:
         id: live-gui
         run: |
           digest="$(cut -d ' ' -f 1 dist/LightNAS-amd64.iso.sha256)"
-          timeout 2400s python3 test/iso-qemu-gui-dwell.py dist/LightNAS-amd64.iso "$digest" gui-evidence
+          timeout 2400s /usr/bin/python3 test/iso-qemu-gui-dwell.py dist/LightNAS-amd64.iso "$digest" gui-evidence
 
       - uses: actions/upload-artifact@v6
         if: failure() && steps.live-gui.outcome == 'failure'

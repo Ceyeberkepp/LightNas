@@ -96,7 +96,7 @@ class Display:
         self.command('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': False}}])
         time.sleep(0.2)
 
-    def observe(self, ocr_timeout):
+    def observe(self, ocr_timeout, scale=1):
         if self.vm.poll() is not None:
             raise RuntimeError(f'QEMU exited ({self.vm.returncode})')
         ppm = self.evidence / 'last-screen.ppm'
@@ -104,13 +104,19 @@ class Display:
         with ppm.open('rb') as image:
             assert image.readline().strip() == b'P6'
             self.width, self.height = map(int, image.readline().split())
+        source = ppm
+        if scale == 2:
+            from PIL import Image
+            source = self.evidence / 'last-screen-ocr.png'
+            with Image.open(ppm) as image:
+                image.resize((self.width * scale, self.height * scale), Image.Resampling.BICUBIC).save(source)
         # Keep the most recent screenshot even if OCR runs out of time. Do
         # not leave a TSV from a different frame next to it.
         tsv_path = self.evidence / 'last-screen.tsv'
         tsv_path.unlink(missing_ok=True)
         try:
             result = subprocess.run(
-                ['tesseract', str(ppm), 'stdout', '--psm', '11', 'tsv'],
+                ['tesseract', str(source), 'stdout', '--psm', '11', 'tsv'],
                 check=True, capture_output=True, text=True, timeout=ocr_timeout,
                 env={**os.environ, 'OMP_THREAD_LIMIT': '1', 'OMP_NUM_THREADS': '1'},
             )
@@ -119,12 +125,13 @@ class Display:
                 log.write(f'Frame OCR exceeded {ocr_timeout:.2f}s; no GUI action taken.\n')
             return []
         tsv_path.write_text(result.stdout)
-        return parse_ocr(result.stdout)
+        return [[(word, x // scale, y // scale, x2 // scale, y2 // scale)
+                 for word, x, y, x2, y2 in line] for line in parse_ocr(result.stdout)]
 
-    def wait(self, label, *phrases, limit=40):
+    def wait(self, label, *phrases, limit=40, scale=1):
         until = time.monotonic() + limit
         while time.monotonic() < until:
-            lines = self.observe(min(12, max(0.1, until - time.monotonic())))
+            lines = self.observe(min(12, max(0.1, until - time.monotonic())), scale)
             for phrase in phrases:
                 if box := locate(lines, phrase):
                     print(f'Seen: {label}', flush=True)
@@ -168,7 +175,7 @@ def gui_install(qemu, iso, work, evidence):
             display.next()
             display.wait('disk page', 'Available installation drives')
             display.dwell('disk page before confirmation', 'Available installation drives')
-            x, y, x2, y2 = display.wait('disposable /dev/vda', '/dev/vda')
+            x, y, x2, y2 = display.wait('disposable /dev/vda', '/dev/vda', scale=2)
             display.click((x + x2) // 2, (y + y2) // 2)
             display.next()
             display.wait('regional page', 'Regional Settings')
@@ -184,7 +191,7 @@ def gui_install(qemu, iso, work, evidence):
             display.wait('network page', 'Network Configuration')
             display.next()
             display.wait('summary', 'Installation Summary')
-            display.wait('summary still targets /dev/vda', '/dev/vda')
+            display.wait('summary still targets /dev/vda', '/dev/vda', scale=2)
             display.next()
             display.wait('explicit disk erase prompt', 'Erase selected disk', 'ALL partitions and data')
             x, y, x2, y2 = display.wait('Yes confirmation button', 'Yes')
