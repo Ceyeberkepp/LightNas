@@ -111,18 +111,57 @@ def run_installer(child, log):
     time.sleep(4)
 
 
+BOOT_PROBE_CLASSIFIER = '''#!/usr/bin/python3
+"""Disposable CI boot probe: print fixed tags only, never journal lines."""
+import re
+import subprocess
+
+PATTERNS = {
+    "MODULE_NOT_FOUND": r"\\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\\b|Cannot find (?:package|module)",
+    "MISSING_FILE": r"\\bENOENT\\b",
+    "PERMISSION_DENIED": r"\\b(?:EACCES|EPERM)\\b|Permission denied",
+    "ADDRESS_IN_USE": r"\\bEADDRINUSE\\b",
+    "BIND_ADDRESS_UNAVAILABLE": r"\\bEADDRNOTAVAIL\\b",
+    "TLS_INITIALIZATION": r"\\bERR_(?:OSSL|SSL|TLS)_[A-Z0-9_]+",
+    "DATABASE_INITIALIZATION": r"\\bSQLITE_(?:CANTOPEN|CORRUPT|BUSY|READONLY|NOTADB)\\b",
+    "JS_STARTUP_ERROR": r"\\b(?:SyntaxError|ReferenceError|TypeError|RangeError)\\b",
+    "SYSTEMD_EXEC_ERROR": r"\\bstatus=203/EXEC\\b",
+    "SYSTEMD_START_LIMIT": r"\\bStart request repeated too quickly\\b",
+}
+
+def classify(journal):
+    return [tag for tag, pattern in PATTERNS.items() if re.search(pattern, journal)]
+
+def main():
+    try:
+        result = subprocess.run(
+            ["/usr/bin/journalctl", "--boot", "--unit=lightnas.service",
+             "--lines=80", "--no-pager", "--output=cat"],
+            capture_output=True, timeout=5, check=True,
+        )
+        tags = classify(result.stdout[-65536:].decode("utf-8", errors="replace"))
+    except (OSError, subprocess.SubprocessError):
+        tags = ["JOURNAL_UNAVAILABLE"]
+    print("CI_BOOT_ERROR_CLASSES=" + (",".join(tags) if tags else "UNCLASSIFIED"))
+
+if __name__ == "__main__":
+    main()
+'''
+
+
 BOOT_PROBE_SERVICE = r"""[Unit]
 Description=LightNAS CI read-only boot probe
 After=lightnas.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=20s
+TimeoutStartSec=25s
 TTYPath=/dev/ttyS0
 StandardOutput=tty
 StandardError=tty
 ExecStart=/usr/bin/echo LIGHTNAS_CI_BOOT_PROBE
 ExecStart=-/usr/bin/systemctl show lightnas.service -p ActiveState -p SubState -p Result -p ExecMainStatus
+ExecStart=-/usr/bin/python3 /etc/systemd/system/lightnas-ci-boot-probe.py
 ExecStart=-/usr/bin/ss -H -ltn sport = :3080
 ExecStart=-/usr/bin/curl --silent --show-error --insecure --max-time 4 --output /dev/null --write-out CI_LOOPBACK_HTTP=%%{http_code}\n https://127.0.0.1:3080/
 """
@@ -147,6 +186,7 @@ def stage_boot_probe(child):
     # disk. Check both the partition label and fixture hostname before writing.
     service = base64.b64encode(BOOT_PROBE_SERVICE.encode()).decode()
     timer = base64.b64encode(BOOT_PROBE_TIMER.encode()).decode()
+    classifier = base64.b64encode(BOOT_PROBE_CLASSIFIER.encode()).decode()
     cleanup = 'mountpoint -q "$root" && umount "$root"; rmdir "$root"'
     script = (
         '( set -e; root=$(mktemp -d /run/lightnas-ci-probe.XXXXXX); '
@@ -158,6 +198,7 @@ def stage_boot_probe(child):
         'mkdir -p "$units/timers.target.wants"; '
         f'printf %s {service} | base64 -d >"$units/lightnas-ci-boot-probe.service"; '
         f'printf %s {timer} | base64 -d >"$units/lightnas-ci-boot-probe.timer"; '
+        f'printf %s {classifier} | base64 -d >"$units/lightnas-ci-boot-probe.py"; '
         'ln -s ../lightnas-ci-boot-probe.timer "$units/timers.target.wants/lightnas-ci-boot-probe.timer"; '
         'sync; umount "$root"; '
         r'printf "\nLIGHTNAS_CI_PROBE_STAGE:%s\n" "$((19*7))" ); '

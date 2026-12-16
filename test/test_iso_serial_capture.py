@@ -98,13 +98,15 @@ class SerialCaptureTest(unittest.TestCase):
         self.assertIn('"$units/timers.target.wants/lightnas-ci-boot-probe.timer"', command)
         self.assertNotIn('LIGHTNAS_CI_PROBE_STAGE:133', command)
         self.assertNotIn('\n', command)
-        service, timer = [base64.b64decode(x).decode() for x in re.findall(
+        service, timer, classifier = [base64.b64decode(x).decode() for x in re.findall(
             r'printf %s (\S+) \| base64 -d', command)]
         self.assertIn('TTYPath=/dev/ttyS0', service)
         self.assertIn('https://127.0.0.1:3080/', service)
         self.assertNotIn('journalctl', service)
         self.assertNotIn('systemctl restart', service)
         self.assertIn('OnBootSec=90s', timer)
+        self.assertIn('lightnas-ci-boot-probe.py', service)
+        self.assertIn('--unit=lightnas.service', classifier)
 
     def test_fixture_boot_probe_rejects_success_without_the_computed_marker(self):
         from unittest.mock import Mock
@@ -113,3 +115,17 @@ class SerialCaptureTest(unittest.TestCase):
         child.before = 'fixture shell echoed the request'
         with self.assertRaisesRegex(RuntimeError, 'did not install'):
             MODULE['stage_boot_probe'](child)
+
+    def test_service_failure_tags_do_not_expose_journal_details(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import Mock
+        scope = {"__name__": "fixture"}
+        exec(MODULE["BOOT_PROBE_CLASSIFIER"], scope)
+        prompt = b"Error [ERR_MODULE_NOT_FOUND]: Cannot find package /fixture/private-name\nEACCES token=fixture-only\n"
+        out = StringIO()
+        with redirect_stdout(out), patch("subprocess.run", return_value=Mock(stdout=prompt)) as run:
+            scope["main"]()
+        self.assertEqual(out.getvalue(), "CI_BOOT_ERROR_CLASSES=MODULE_NOT_FOUND,PERMISSION_DENIED\n")
+        self.assertIn("--lines=80", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["timeout"], 5)
