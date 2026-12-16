@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('lightnasDesktop',Object.freeze({
   folder:()=>call('folder'),
   openFolder:()=>call('openFolder'),
   review:id=>call('review',id),
+  reviewLocal:id=>call('reviewLocal',id),
   start:()=>call('start'),
   stop:()=>call('stop'),
 }));

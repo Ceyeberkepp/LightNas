@@ -49,6 +49,10 @@ export function desktopCommands(controller,confirmUploads=async()=>false,
       if (typeof id!=='string' || !guid.test(id)) throw new Error('Choose a listed NAS version.');
       return controller.saveReviewCopy(id);
     }],
+    ['reviewLocal',id=>{
+      if (typeof id!=='string' || !guid.test(id)) throw new Error('Choose a listed computer version.');
+      return controller.saveReviewCopy(id,'computer');
+    }],
     ['start',()=>controller.start()],
     ['stop',()=>controller.stop()],
   ]);
@@ -78,7 +82,7 @@ export function registerDesktopBridge(ipc,window,page,controller,confirmUploads,
     }
     const run=commands.get(action);
     const validArgs=action==='begin'?args.length===1 && typeof args[0]==='boolean':
-      args.length===(['approve','review'].includes(action)?1:0);
+      args.length===(['approve','review','reviewLocal'].includes(action)?1:0);
     if (!run || !validArgs || (!controller && action!=='status')) {
       return {error:'Action unavailable.'};
     }
