@@ -4849,10 +4849,13 @@ function ensureProfileDialog() {
   const passwordForm = dialog.querySelector('#profile-password-form');
   const passwordError = dialog.querySelector('[data-profile-password-error]');
   const actions = [...password.querySelectorAll('input,button')];
+  const signOut = dialog.querySelector('[data-profile-signout]');
   let pending = false;
+  let signingOut = false;
   const syncPasswordFields = () => {
-    const enabled = !password.hidden && password.open && !pending;
+    const enabled = !password.hidden && password.open && !pending && !signingOut;
     for (const action of actions) action.disabled = !enabled;
+    signOut.disabled = pending || signingOut;
     if (!password.open) { passwordForm.reset(); passwordError.textContent = ''; }
   };
   password.addEventListener('toggle', syncPasswordFields);
@@ -4863,7 +4866,7 @@ function ensureProfileDialog() {
   });
   passwordForm.addEventListener('submit', async event => {
     event.preventDefault();
-    if (pending || password.hidden || !password.open) return;
+    if (pending || signingOut || password.hidden || !password.open) return;
     const {currentPassword,newPassword,confirmPassword} = Object.fromEntries(new FormData(passwordForm));
     passwordError.textContent = '';
     if (newPassword !== confirmPassword) { passwordError.textContent = 'New passwords do not match.'; return; }
@@ -4881,12 +4884,13 @@ function ensureProfileDialog() {
       syncPasswordFields();
     }
   });
-  const signOut = dialog.querySelector('[data-profile-signout]');
   signOut.onclick = async () => {
-    signOut.disabled = true;
+    if (pending || signingOut) return;
+    signingOut = true;
+    syncPasswordFields();
     try { await signOutFromProfileOrSidebar(); }
     catch (error) { dialog.querySelector('[data-profile-error]').textContent = error.message; }
-    finally { signOut.disabled = false; }
+    finally { signingOut = false; syncPasswordFields(); }
   };
   return dialog;
 }
