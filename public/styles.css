@@ -2558,3 +2558,24 @@ dialog:not(.embedded-terminal-dialog) {
   font-weight: 700;
   white-space: nowrap;
 }
+
+/* A compact Enterprise empty state, separate from the normal feature controls. */
+.enterprise-feature-panel {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+  padding: clamp(1rem, 4vw, 1.6rem);
+}
+.enterprise-feature-icon {
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: .85rem;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.enterprise-feature-label { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; margin-bottom: .5rem; }
+.enterprise-feature-detail h2 { margin: 0 0 .35rem; }
+.enterprise-feature-detail p { margin: 0; max-width: 58ch; }
+.enterprise-feature-link { display: inline-flex; margin-top: .85rem; text-decoration: none; }

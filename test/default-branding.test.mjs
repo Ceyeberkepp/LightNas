@@ -150,8 +150,10 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     await writeFile(process.env.LIGHTNAS_LICENSE_RECEIPT,JSON.stringify({payload:payload.toString('base64url'),signature:sign(null,payload,privateKey).toString('base64url')}));
   };
   const managementRoutes = [
+    ['/api/admin/compliance?profile=baseline'],
     ['/api/lds/cluster',{confirm:true,binding:'a'.repeat(64)}],
     ['/api/lds/mount',{operation:'mount',confirm:true,binding:'a'.repeat(64)}],
+    ['/api/lds/mount',{operation:'unmount',confirm:true}],
     ['/api/storage/agent/kubernetes'],
     ...['install','scale','restart','service'].map(action=>['/api/storage/agent/preview',{type:'kubernetes.'+action}])
   ];
@@ -169,7 +171,9 @@ test('branding is Enterprise-only and returns without data loss after a signed r
   const expectManagementLicensed=async()=>{
     const status=await (await apiFetch(base+'/api/lds/cluster',{headers})).json();
     assert.equal(status.enterpriseLocked,false);
-    const mount=await apiFetch(base+'/api/lds/mount',{method:'POST',headers,body:JSON.stringify(managementRoutes[1][1])});
+    const compliance=await apiFetch(base+'/api/admin/compliance?profile=baseline',{headers});
+    assert.equal(compliance.status,200);
+    const mount=await apiFetch(base+'/api/lds/mount',{method:'POST',headers,body:JSON.stringify({operation:'mount',confirm:true,binding:'a'.repeat(64)})});
     assert.equal(mount.status,409,'licensed requests proceed to the quorum/binding check without mounting');
   };
   const expectLocked=async()=>{

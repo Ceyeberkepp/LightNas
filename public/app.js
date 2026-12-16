@@ -458,12 +458,15 @@ async function showConsole() {
   });
   document.querySelectorAll('#nav a[data-view], .foot-admin[data-view]').forEach(link => {
     const label = link.textContent.replace(/\s+/g, ' ').trim();
-    if (label) link.title = label;
+    if (label && !link.querySelector('[data-enterprise-lock]')) link.title = label;
   });
   rememberStorageSignature();
   clearInterval(overviewTimer);
   overviewTimer = setInterval(async () => {
     if ($('#console').classList.contains('hidden')) return;
+    const editionUnlocked=syncEnterpriseNavigation();
+    if ((['lds','kubernetes'].includes(state.view)||(state.view==='admin'&&state.adminSection==='compliance')) &&
+        $('#content')?.dataset.enterpriseManagement!==String(editionUnlocked)) render(state.view);
     const supportUnlocked=syncSupportNavigation();
     if (!supportUnlocked && state.view==='support' && $('[data-support-ticket]', $('#content'))) render('support');
     void loadSupportStatus();
@@ -652,13 +655,14 @@ function dashboardComplianceContent(report, inventoryReady = true) {
 function dashboardCompliancePanel() {
   const {warnings} = guidedWorkflowModel({overview:state.overview,canView});
   const canReview = state.overview?.appliance?.role === 'administrator';
+  const unlocked = canReview && enterpriseManagementAvailable();
   if (!canReview && !warnings.length) return '';
   return `<section class="panel ln-guided-workflows ln-compliance-dashboard" aria-labelledby="ln-dashboard-readiness-title">
     <div class="panel-head"><div><h2 id="ln-dashboard-readiness-title">${canReview ? 'Compliance status' : 'Storage status'}</h2>
-    <p class="muted">${canReview ? 'Local evidence and workloads that still need assessment.' : 'Storage alerts for this appliance.'}</p></div>
-    ${canReview ? '<button class="panel-link" type="button" data-open-compliance-center>Open Compliance →</button>' : ''}</div>
+    <p class="muted">${unlocked ? 'Local evidence and workloads that still need assessment.' : canReview ? 'Enterprise readiness checks and evidence exports.' : 'Storage alerts for this appliance.'}</p></div>
+    ${canReview ? `<button class="panel-link" type="button" data-open-compliance-center>${unlocked?'Open Compliance →':'<small aria-hidden="true">🔒</small> Compliance · Locked'}</button>` : ''}</div>
     ${warnings.length ? `<div class="ln-guided-warning"><strong>Storage needs attention</strong><ul>${warnings.map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(item.reason)}</li>`).join('')}</ul><a class="panel-link" href="#storage">Review storage →</a></div>` : ''}
-    ${canReview ? `<div data-dashboard-compliance aria-live="polite"><p class="muted">Checking local evidence…</p>${dashboardComplianceContent(null,false)}</div>` : ''}
+    ${unlocked ? `<div data-dashboard-compliance aria-live="polite"><p class="muted">Checking local evidence…</p>${dashboardComplianceContent(null,false)}</div>` : ''}
   </section>`;
 }
 
@@ -1050,9 +1054,23 @@ function storageView() {
     ${spaces.length ? `<section class="ln-page-section storage-spaces-section"><div class="ln-section-title"><div><span class="eyebrow">FILE STORAGE</span><h2>Storage spaces</h2></div><span class="ln-section-caption">${spaces.length} available</span></div><div class="storage-list">${spaces.map(space => `<article class="storage-row"><div><h3>${escapeHtml(space.label)}</h3><p>Spaces/${escapeHtml(space.name)}</p></div><button class="secondary" data-open-space="${escapeHtml(space.name)}">Open</button></article>`).join('')}</div></section>` : ''}`;
 }
 
+function enterpriseManagementAvailable(){
+  return Date.parse(state.overview?.appliance?.enterpriseManagementExpiresAt)>Date.now();
+}
+function enterpriseFeatureLockPanel(name,details){
+  return `<section class="panel enterprise-feature-panel" aria-labelledby="enterprise-feature-title">
+    <div class="enterprise-feature-icon" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg></div>
+    <div class="enterprise-feature-detail"><div class="enterprise-feature-label"><span class="eyebrow">ENTERPRISE</span><span class="branding-lock-badge">Locked</span></div>
+      <h2 id="enterprise-feature-title">${escapeHtml(name)}</h2><p class="muted">${escapeHtml(details)}</p>
+      ${canView('settings',state.overview?.appliance)&&(settingsPermission('settings.software.manage')||settingsPermission('settings.software.view'))?'<a class="secondary enterprise-feature-link" href="#settings">Software updates &amp; licensing</a>':''}
+    </div></section>`;
+}
+
 function ldsView() {
   const admin = state.overview.appliance.role === 'administrator';
+  const unlocked = enterpriseManagementAvailable();
   return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
+    ${unlocked ? '' : enterpriseFeatureLockPanel('LightNAS Distributed Storage','Enterprise unlocks namespace setup and mount controls. You can still check storage health. Existing mounts keep running.')}
     ${admin ? '<section class="panel"><h2>Cluster setup &amp; health</h2><div id="lds-cluster" aria-live="polite">Checking cluster…</div></section>' : ''}
     ${admin ? '<section class="panel"><h2>Writable mount (experimental)</h2><div id="lds-live-mount" aria-live="polite"></div></section>' : ''}
     <section class="panel"><h2>Native filesystem</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>`;
@@ -1068,7 +1086,7 @@ async function loadLdsCluster(target, mountTarget) {
       'invalid-config': 'The LDS namespace configuration or certificate files could not be loaded. Check the directory, file ownership and permissions.',
       'binding-error': 'The LDS configuration no longer matches the saved namespace. No changes were made. Restore the matching configuration or plan a migration.'
     };
-    const lockNote=cluster.enterpriseLocked ? 'LDS setup and new mounts require a verified Enterprise license. ' : '';
+    const lockNote=cluster.enterpriseLocked ? 'LDS is locked. Setup, mount, and unmount require a verified Enterprise license. ' : '';
     if (messages[cluster.phase]) {
       target.textContent = lockNote + messages[cluster.phase];
       return;
@@ -1120,10 +1138,10 @@ async function loadLdsLiveMount(target) {
     const details = mounted ? 'Mounted at ' + mount.mountPoint
       : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
       : !mount.available ? (mount.reason || 'The native client, mount service, or Linux FUSE device is unavailable.')
-      : mount.enterpriseLocked ? 'New LDS mounts require a verified Enterprise license.'
+      : mount.enterpriseLocked ? 'Mount and unmount require a verified Enterprise license.'
       : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
       : 'Ready to mount the initialized namespace for testing.';
-    target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
+    target.innerHTML = `<p>${escapeHtml(details)}</p>${mount.enterpriseLocked && mounted ? '<p class="muted">Existing mount left running. Mount and unmount are locked.</p>' : ''}${!mount.enterpriseLocked && (mounted || mount.canMount)
       ? `<form id="lds-mount-action"><label><input type="checkbox" name="confirmed" required> ${mounted ? 'Files are closed and I want to unmount' : 'Use only disposable test data on this experimental mount'}</label> <button class="primary" type="submit">${mounted ? 'Unmount LDS' : 'Mount LDS'}</button></form>` : ''}`;
     const form = target.querySelector('#lds-mount-action');
     if (!form) return;
@@ -1612,7 +1630,9 @@ function runtimeResourceSummary(items = [], label = 'guests') {
 }
 
 function kubernetesView(){
-  return `${pageHead('Kubernetes','Manage the built-in K3s cluster and its workloads.','<button class="secondary refresh-icon-button" type="button" data-k8s-refresh aria-label="Refresh" title="Refresh">↻</button>')}<section class="panel" id="kubernetes-panel"><p class="muted">Loading Kubernetes…</p></section>`;
+  const unlocked=enterpriseManagementAvailable();
+  return `${pageHead('Kubernetes','Manage the built-in K3s cluster and its workloads.',unlocked?'<button class="secondary refresh-icon-button" type="button" data-k8s-refresh aria-label="Refresh" title="Refresh">↻</button>':'')}
+    ${unlocked?'<section class="panel" id="kubernetes-panel"><p class="muted">Loading Kubernetes…</p></section>':enterpriseFeatureLockPanel('Kubernetes management','Enterprise unlocks cluster setup and workload controls. Existing Kubernetes workloads keep running.')}`;
 }
 
 function containersView() {
@@ -2703,6 +2723,19 @@ function supportPermission(appliance=state.overview?.appliance){
 function supportAvailable(appliance=state.overview?.appliance){
   return supportPermission(appliance)&&supportStatus?.available===true&&Date.parse(supportStatus.expiresAt)>Date.now();
 }
+function syncEnterpriseNavigation(){
+  const unlocked=enterpriseManagementAvailable();
+  for(const [view,label] of [['lds','LDS'],['kubernetes','Kubernetes']]){
+    const link=$('#nav [data-view="'+view+'"]');
+    if(!link)continue;
+    link.dataset.locked=String(!unlocked);
+    link.title=unlocked?label:label+' — Enterprise required';
+    link.setAttribute('aria-label',link.title);
+    const lock=link.querySelector('[data-enterprise-lock]');
+    if(lock)lock.hidden=unlocked;
+  }
+  return unlocked;
+}
 function syncSupportNavigation(){
   const visible=supportPermission();
   const unlocked=supportAvailable();
@@ -2805,7 +2838,8 @@ function adminCenterSectionAllowed(id) {
 
 function adminCenterSectionButton(id, label) {
   if (!adminCenterSectionAllowed(id)) return '';
-  return `<button class="admin-center-nav-item ${state.adminSection === id ? 'active' : ''}" type="button" data-admin-section="${id}">${escapeHtml(label)}</button>`;
+  const locked=id==='compliance'&&!enterpriseManagementAvailable();
+  return `<button class="admin-center-nav-item ${state.adminSection === id ? 'active' : ''}" type="button" data-admin-section="${id}"${locked?' aria-label="Compliance — Enterprise required" title="Enterprise required"':''}>${escapeHtml(label)}${locked?' <small aria-hidden="true" data-compliance-lock>🔒</small>':''}</button>`;
 }
 
 function adminCenterRow(title, description, actions = '') {
@@ -2846,7 +2880,7 @@ function adminGeneralPanel() {
 
       <div class="admin-center-section">
         <h3>Appliance and services</h3>
-        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', 'Run read-only checks and export local evidence.', adminAction('compliance','Open compliance')) : ''}
+        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', enterpriseManagementAvailable()?'Run read-only checks and export local evidence.':'Enterprise · Locked', adminAction('compliance','Open compliance')) : ''}
         ${adminCenterRow('Settings & security', `${appliance.deviceName || 'LightNAS'} · ${appliance.timezone || 'UTC'}`, adminAction('settings','Open settings'))}
         ${adminCenterRow('Email / SMTP', 'Configure outbound email delivery and notification relay settings.', adminAction('smtp','Configure SMTP'))}
         ${adminCenterRow('Integrations', 'Identity providers, API automation, webhooks, runtimes, and external services.', adminAction('integrations','Open integrations'))}
@@ -2879,6 +2913,7 @@ function adminGeneralPanel() {
 }
 
 function adminCompliancePanel() {
+  if(!enterpriseManagementAvailable())return enterpriseFeatureLockPanel('Compliance readiness','Enterprise unlocks readiness checks, profile selection, and evidence exports.');
   return `<section class="panel" aria-labelledby="ln-readiness-title">
     <div class="panel-head"><div><span class="eyebrow">LOCAL EVIDENCE</span><h2 id="ln-readiness-title">Compliance readiness</h2>
     <p class="muted">Check observable settings on this appliance. A result is not certification or a complete audit.</p></div></div>
@@ -3335,6 +3370,7 @@ function render(view) {
     rendered = hypervisorSubViewShell(rendered, state.view);
   }
   content.dataset.currentView = state.view;
+  content.dataset.enterpriseManagement=String(enterpriseManagementAvailable());
   content.classList.toggle('ln-view-home', state.view === 'home');
   content.innerHTML = rendered;
   $$('[data-view]').forEach(link => {
@@ -3349,6 +3385,7 @@ function render(view) {
   content.focus({ preventScroll: true });
   applyWorkspaceMode();
   bindViewActions();
+  syncEnterpriseNavigation();
   syncSupportNavigation();
   void loadSupportStatus();
   if(state.view==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
@@ -3499,6 +3536,7 @@ function bindViewActions() {
       void request('/api/overview').then(overview => {
         state.overview = overview;
         applyApplianceBranding(overview.appliance);
+        syncEnterpriseNavigation();
         if (state.view === 'settings') render('settings');
       }).catch(() => {});
       toast(`LightNAS ${activatedEdition} edition verified.`);
