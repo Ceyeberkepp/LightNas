@@ -108,7 +108,7 @@ test('General settings owns exclusive text or picture branding', async () => {
   assert.match(app, /Brand name/);
   assert.match(app, /Upload logo picture/);
   assert.doesNotMatch(app, /<span class="eyebrow">BRANDING<\/span>/);
-  assert.match(server, /brandName: store\.state\.config\.brandName \|\| 'LightNAS'/);
+  assert.match(server, /brandName: config\.brandName \|\| 'LightNAS'/);
   assert.match(index, /data-brand-name>LightNAS/);
   assert.match(styles, /\.general-branding-row/);
 });
