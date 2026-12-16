@@ -2535,3 +2535,11 @@ dialog:not(.embedded-terminal-dialog) {
     backdrop-filter: none;
   }
 }
+
+.workload-name-button { appearance: none; display: inline; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.workload-name-button:hover, .workload-name-button:focus-visible { text-decoration: underline; text-underline-offset: .18em; }
+.workload-detail-dialog { width: min(42rem, calc(100vw - 2rem)); }
+.workload-detail-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr)); gap: .8rem; margin: 1rem 0; }
+.workload-detail-grid div { border: 1px solid color-mix(in srgb, currentColor 17%, transparent); border-radius: .65rem; padding: .6rem .75rem; }
+.workload-detail-grid dt { font-size: .8rem; opacity: .8; }
+.workload-detail-grid dd { margin: .22rem 0 0; overflow-wrap: anywhere; }

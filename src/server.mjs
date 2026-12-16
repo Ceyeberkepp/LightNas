@@ -1,3 +1,4 @@
+import {createObservedVmLookup} from './observed-vm-addresses.mjs';
 import {defaultRegional,validatedRegional} from '../public/regional-preferences.js';
 import {createTakeoutJob} from './google-photos-takeout-job.mjs';
 import {complianceReadiness} from './compliance-readiness.mjs';
@@ -385,6 +386,7 @@ let runtimeInventoryCacheAt = 0;
 let runtimeInventoryRefresh = null;
 const RUNTIME_INVENTORY_TTL_MS = 30000;
 
+const observeVmAddresses=createObservedVmLookup();
 function invalidateRuntimeInventory() {
   runtimeInventoryCache = null;
   runtimeInventoryCacheAt = 0;
@@ -2342,6 +2344,11 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
   if (req.method === 'GET' && url.pathname === '/api/vms/editor') {
     if (!requirePermission(res, permissions, 'vms.manage')) return;
     return send(res, 200, await vmEditorInventory(url.searchParams.get('id') || ''));
+  }
+  if(req.method==='GET'&&url.pathname==='/api/vms/observed-addresses'){
+    if(context.apiToken)return send(res,403,{error:'Browser session required.'});
+    if(!requireAnyPermission(res,permissions,['vms.view','vms.manage','vms.console']))return;
+    return send(res,200,{addresses:await observeVmAddresses()},{'Cache-Control':'no-store'});
   }
   if (req.method === 'GET' && url.pathname === '/api/runtimes') {
     if (!requireAnyPermission(res, permissions, ['apps.manage', 'containers.manage', 'vms.manage', 'storage.view', 'system.view'])) return;
