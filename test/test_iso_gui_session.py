@@ -2,6 +2,8 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
+from types import ModuleType, SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -9,7 +11,24 @@ from unittest.mock import Mock, patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 SPEC = importlib.util.spec_from_file_location("guided", SCRIPTS / "lightnas-guided-installer.py")
 GUIDED = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(GUIDED)
+try:
+    import tkinter
+except ModuleNotFoundError as exc:
+    if exc.name not in ("tkinter", "_tkinter"):
+        raise
+    # Core qualification has no Tk. These tests never create widgets; the
+    # only dialog methods used are patched per test. The ISO job still
+    # separately tests real Tk navigation with Xvfb.
+    tkinter = ModuleType("tkinter")
+    tkinter.ttk = SimpleNamespace()
+    tkinter.messagebox = SimpleNamespace(**{
+        name: Mock(side_effect=AssertionError("unexpected real dialog: " + name))
+        for name in ("askyesno", "showerror", "showwarning")
+    })
+    with patch.dict(sys.modules, {"tkinter": tkinter}):
+        SPEC.loader.exec_module(GUIDED)
+else:
+    SPEC.loader.exec_module(GUIDED)
 
 
 class GraphicalSessionTest(unittest.TestCase):
