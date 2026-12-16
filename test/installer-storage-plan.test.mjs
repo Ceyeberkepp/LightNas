@@ -70,3 +70,53 @@ print(json.dumps([plan(inventory, boot, data[:n], p)
  assert.equal(reviewInstallerStoragePlan(mirror,claimed).status,'changed');
  assert.equal(reviewInstallerStoragePlan(mirror,{...live,initializationEnabled:false}).status,'disabled');
 });
+
+test('first boot reads only the protected installer handoff and never authorizes disk writes', async () => {
+ const {readInstallerStoragePlan}=await import('../src/installer-storage-plan.mjs');
+ const {constants}=await import('node:fs');
+ const first=data('first','/dev/vdb',{wwn:null}), second=data('second','/dev/vdc',{wwn:null});
+ const intended=saved([first,second]);
+ const bytes=Buffer.from(JSON.stringify(intended));
+ const base={isFile:()=>true,uid:0,mode:0o100640,dev:1,ino:2,size:bytes.length,mtimeMs:3,ctimeMs:4};
+ function fixture(options={}){
+  let statCalls=0,readCalls=0,closeCalls=0;
+  const target=async (path,flags)=>{
+   assert.equal(path,'/etc/lightnas/data-pool-plan.json');
+   assert.equal(flags,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+   if(options.error)throw options.error;
+   return {
+    stat:async()=>({...base,...(statCalls++===0?options.before:options.after)}),
+    read:async(out,start,len,offset)=>{
+     readCalls++;
+     assert.equal(len,65537);
+     assert.equal(offset,0);
+     (options.bytes??bytes).copy(out,start);
+     return {bytesRead:options.count??bytes.length};
+    },
+    close:async()=>{closeCalls++;},
+   };
+  };
+  return {run:()=>readInstallerStoragePlan(target),counts:()=>[readCalls,closeCalls]};
+ }
+ const good=fixture();
+ const read=await good.run();
+ assert.deepEqual(read,intended);
+ assert.deepEqual(good.counts(),[1,1]);
+ const result=reviewInstallerStoragePlan(read,hardware([{...first,path:'/dev/vde'},{...second,path:'/dev/vdf'}]));
+ assert.equal(result.status,'ready');
+ assert.equal(result.proposal.profile,'raid1');
+ assert.deepEqual(result.proposal.diskIds,['first','second']);
+ assert.equal('confirmation' in result,false);
+ assert.equal('command' in result,false);
+ for(const before of [{uid:1000},{mode:0o100660},{mode:0o100644},{size:0},{size:65537},{isFile:()=>false}]){
+  const bad=fixture({before});
+  assert.equal(await bad.run(),null);
+  assert.deepEqual(bad.counts(),[0,1]);
+ }
+ for(const changed of [{count:1},{after:{mode:0o100644}},{after:{mtimeMs:95}},{after:{ino:991}},{bytes:Buffer.alloc(bytes.length,120)}]){
+  const bad=fixture(changed);
+  assert.equal(await bad.run(),null);
+  assert.deepEqual(bad.counts(),[1,1]);
+ }
+ assert.equal(await fixture({error:Object.assign(Error('not present'),{code:'ENOENT'})}).run(),null);
+});

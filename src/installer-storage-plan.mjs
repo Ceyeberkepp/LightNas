@@ -5,16 +5,21 @@ import { planVolume } from './storage-agent/volumes.js';
 const MAX_PLAN_BYTES = 64 * 1024;
 const path = '/etc/lightnas/data-pool-plan.json';
 
-export async function readInstallerStoragePlan() {
+// The source path is fixed; the opener is injectable for read-only qualification.
+export async function readInstallerStoragePlan(openPlan = open) {
   let fd;
   try {
-    fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    fd = await openPlan(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = await fd.stat();
     if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o037) !== 0 ||
         stat.size <= 0 || stat.size > MAX_PLAN_BYTES) return null;
     const buffer = Buffer.alloc(MAX_PLAN_BYTES + 1);
     const { bytesRead } = await fd.read(buffer, 0, buffer.length, 0);
     if (bytesRead !== stat.size) return null;
+    const after = await fd.stat();
+    if (after.dev !== stat.dev || after.ino !== stat.ino || after.uid !== stat.uid ||
+        after.mode !== stat.mode || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs ||
+        after.ctimeMs !== stat.ctimeMs) return null;
     return JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'));
   } catch {
     return null;

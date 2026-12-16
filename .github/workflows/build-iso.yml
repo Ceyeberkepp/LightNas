@@ -326,6 +326,8 @@ jobs:
 
       - name: Full native install, disk reboot and HTTPS qualification
         run: |
+          python3 -m unittest discover -s test -p 'test_iso_serial_capture.py'
+          python3 -m unittest discover -s test -p 'test_iso_kernel_rollover.py'
           timeout 1800s python3 test/iso-qemu-install.py dist/LightNAS-amd64.iso
 
       - name: Booted graphical multi-drive RAID preview (no disk writes)
