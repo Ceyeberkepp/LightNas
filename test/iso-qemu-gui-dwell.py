@@ -52,6 +52,28 @@ def locate(lines, phrase):
     return None
 
 
+def boot_row_in_raid_preview(lines):
+    # The native installer displays decimal GB. Only the 40 GiB QCOW2
+    # boot fixture is 42.9 GB; the data disks are 8 and 12 GiB. Linux
+    # enumeration order can be different with multiple PCI block devices.
+    words_on_screen = [entry for line in lines for entry in line]
+    hits = []
+    for word, x, y, x2, y2 in words_on_screen:
+        match = re.fullmatch(r'devi?(vd[a-z]+)', ''.join(words(word)))
+        if not match:
+            continue
+        # Tesseract's sparse-text mode often puts columns of the same
+        # drive row into separate OCR blocks. Require geometrically
+        # aligned size, unit and Disk columns in the same row.
+        neighbors = sorted(
+            (entry for entry in words_on_screen if entry[1] >= x2 and min(y2, entry[4]) > max(y, entry[2])),
+            key=lambda entry: entry[1],
+        )
+        if [words(entry[0]) for entry in neighbors[:3]] == [['42', '9'], ['gb'], ['disk']]:
+            hits.append((match.group(1), (x, y, x2, y2)))
+    return hits[0] if len(hits) == 1 else None
+
+
 class Display:
     def __init__(self, vm, endpoint, evidence):
         self.vm, self.evidence = vm, evidence
@@ -144,6 +166,18 @@ class Display:
             time.sleep(1.5)
         raise RuntimeError(f'Did not see {label}; inspect last-screen, OCR diagnostics and QEMU logs')
 
+    def wait_raid_boot_row(self, limit=40):
+        until = time.monotonic() + limit
+        while time.monotonic() < until:
+            lines = self.observe(min(12, max(0.1, until - time.monotonic())), scale=2)
+            if found := boot_row_in_raid_preview(lines):
+                device, (x, y, x2, y2) = found
+                print(f'Seen: 40 GiB disposable boot image at /dev/{device}', flush=True)
+                self.click((x + x2) // 2, (y + y2) // 2)
+                return device
+            time.sleep(1.5)
+        raise RuntimeError('Could not identify one disposable 40 GiB boot row; no disk selected')
+
     def wait_for_erase_confirmation(self, limit=40):
         # Tk's windowless dialog draws tiny buttons over the summary. Only
         # approve a frame that contains both the exact target warning and Yes.
@@ -191,8 +225,8 @@ def select_data_mirror(display):
     display.wait('RAID picker', 'Choose blank data drives')
     # Sizes disambiguate the real disk list rows from the underlying
     # boot-drive selector. A failure here never reaches the erase dialog.
-    click_phrase(display, 'first blank RAID disk', '/dev/vdb 8.0 GiB')
-    click_phrase(display, 'second blank RAID disk', '/dev/vdc 12.0 GiB')
+    click_phrase(display, 'first blank RAID disk', '8.0 GiB')
+    click_phrase(display, 'second blank RAID disk', '12.0 GiB')
     display.wait('RAID1 recommendation', 'Recommended RAID 1 Mirror', scale=2)
     click_phrase(display, 'save RAID proposal', 'Save plan')
     display.wait('saved RAID1 proposal with two disks', 'RAID 1 Mirror 2 data drive(s)', scale=2)
@@ -212,12 +246,13 @@ def gui_install(qemu, iso, work, evidence, raid_preview=False):
                          'Set up your LightNAS appliance in a few guided steps', limit=420)
             display.next()
             display.wait('disk page', 'Available installation drives')
-            if not raid_preview:
-                display.dwell('disk page before confirmation', 'Available installation drives')
-            x, y, x2, y2 = display.wait('disposable /dev/vda', '/dev/vda', scale=2)
-            display.click((x + x2) // 2, (y + y2) // 2)
             if raid_preview:
+                boot_device = display.wait_raid_boot_row()
                 select_data_mirror(display)
+            else:
+                boot_device = 'vda'
+                display.dwell('disk page before confirmation', 'Available installation drives')
+                click_phrase(display, 'disposable /dev/vda', '/dev/vda')
             display.next()
             display.wait('regional page', 'Regional Settings')
             display.next()
@@ -233,7 +268,8 @@ def gui_install(qemu, iso, work, evidence, raid_preview=False):
             display.wait('network page', 'Network Configuration')
             display.next()
             display.wait('summary', 'Installation Summary')
-            display.wait('summary still targets /dev/vda', '/dev/vda', scale=2)
+            display.wait(f'summary still targets /dev/{boot_device}', f'/dev/{boot_device}',
+                         f'/devi/{boot_device}', scale=2)
             if raid_preview:
                 display.wait('RAID1 plan in summary', 'RAID 1 Mirror 2 data drive(s)', scale=2)
                 return  # This qualification never advances to disk confirmation.
