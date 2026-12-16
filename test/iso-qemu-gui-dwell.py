@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boot a checksum-pinned ISO through its default GUI, not a serial shell.
 
-QEMU has exactly one newly created QCOW2 target and a read-only ISO.
+QEMU has a read-only ISO and newly created QCOW2 targets only.
 Only visually recognized pages can advance. No writes are retried on failure.
 """
 import csv
@@ -181,7 +181,24 @@ class Display:
         self.sock.close()
 
 
-def gui_install(qemu, iso, work, evidence):
+def click_phrase(display, label, phrase, scale=2):
+    x, y, x2, y2 = display.wait(label, phrase, scale=scale)
+    display.click((x + x2) // 2, (y + y2) // 2)
+
+
+def select_data_mirror(display):
+    click_phrase(display, 'RAID planning button', 'Plan data RAID')
+    display.wait('RAID picker', 'Choose blank data drives')
+    # Sizes disambiguate the real disk list rows from the underlying
+    # boot-drive selector. A failure here never reaches the erase dialog.
+    click_phrase(display, 'first blank RAID disk', '/dev/vdb 8.0 GiB')
+    click_phrase(display, 'second blank RAID disk', '/dev/vdc 12.0 GiB')
+    display.wait('RAID1 recommendation', 'Recommended RAID 1 Mirror', scale=2)
+    click_phrase(display, 'save RAID proposal', 'Save plan')
+    display.wait('saved RAID1 proposal with two disks', 'RAID 1 Mirror 2 data drive(s)', scale=2)
+
+
+def gui_install(qemu, iso, work, evidence, raid_preview=False):
     with (evidence / 'live-qemu.log').open('wb') as log:
         args = qemu + ['-cdrom', str(iso), '-boot', 'once=d',
                        '-qmp', f'unix:{work / "screen.sock"},server=on,wait=off',
@@ -195,15 +212,19 @@ def gui_install(qemu, iso, work, evidence):
                          'Set up your LightNAS appliance in a few guided steps', limit=420)
             display.next()
             display.wait('disk page', 'Available installation drives')
-            display.dwell('disk page before confirmation', 'Available installation drives')
+            if not raid_preview:
+                display.dwell('disk page before confirmation', 'Available installation drives')
             x, y, x2, y2 = display.wait('disposable /dev/vda', '/dev/vda', scale=2)
             display.click((x + x2) // 2, (y + y2) // 2)
+            if raid_preview:
+                select_data_mirror(display)
             display.next()
             display.wait('regional page', 'Regional Settings')
             display.next()
             display.wait('credential page', 'Administrator Account')
             display.field('Password 6 minimum', 'lightnasqaguest')
-            display.dwell('credential page before confirmation', 'Administrator Account')
+            if not raid_preview:
+                display.dwell('credential page before confirmation', 'Administrator Account')
             # Keyboard Tab from Password advances to Confirm password.
             display.key('tab')
             for character in 'lightnasqaguest':
@@ -213,6 +234,9 @@ def gui_install(qemu, iso, work, evidence):
             display.next()
             display.wait('summary', 'Installation Summary')
             display.wait('summary still targets /dev/vda', '/dev/vda', scale=2)
+            if raid_preview:
+                display.wait('RAID1 plan in summary', 'RAID 1 Mirror 2 data drive(s)', scale=2)
+                return  # This qualification never advances to disk confirmation.
             display.next()
             x, y, x2, y2 = display.wait_for_erase_confirmation()
             display.click((x + x2) // 2, (y + y2) // 2)
@@ -264,17 +288,22 @@ def disk_only(qemu, evidence):
                 vm.wait()
 
 
+def digest_of(path):
+    with path.open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
 def main():
-    if len(sys.argv) != 4:
-        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY')
+    raid_preview = len(sys.argv) == 5 and sys.argv[4] == '--raid-preview'
+    if len(sys.argv) != 4 and not raid_preview:
+        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY [--raid-preview]')
     iso = Path(sys.argv[1]).resolve(strict=True)
     digest = sys.argv[2].lower()
     evidence = Path(sys.argv[3]).resolve()
     if iso.suffix != '.iso' or not re.fullmatch('[0-9a-f]{64}', digest):
         raise ValueError('Expected a candidate ISO file and exact SHA-256')
-    with iso.open('rb') as handle:
-        if hashlib.file_digest(handle, 'sha256').hexdigest() != digest:
-            raise ValueError('ISO checksum differs from the pinned candidate')
+    if digest_of(iso) != digest:
+        raise ValueError('ISO checksum differs from the pinned candidate')
     print(f'Testing ISO SHA-256: {digest}', flush=True)
     evidence.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='lightnas-gui-') as folder:
@@ -285,8 +314,22 @@ def main():
                 '-display', 'none', '-monitor', 'none', '-no-reboot',
                 '-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0',
                 '-drive', f'file={disk},if=virtio,format=qcow2']
-        gui_install(qemu, iso, work, evidence)
-        disk_only(qemu, evidence)
+        if raid_preview:
+            images = [disk]
+            for slot, size in enumerate(('8G', '12G'), start=1):
+                extra = work / f'BLANK-RAID-{slot}.qcow2'
+                subprocess.run(['qemu-img', 'create', '-f', 'qcow2', str(extra), size], check=True)
+                images.append(extra)
+                qemu += ['-drive', f'file={extra},if=none,format=qcow2,id=data{slot}',
+                         '-device', f'virtio-blk-pci,drive=data{slot},serial=LIGHTNASRAID{slot}']
+            original = [digest_of(path) for path in images]
+            gui_install(qemu, iso, work, evidence, raid_preview=True)
+            if original != [digest_of(path) for path in images]:
+                raise RuntimeError('One or more disposable disks changed during RAID preview')
+            print('PASS: real multi-drive RAID preview left all three disks byte-for-byte unchanged', flush=True)
+        else:
+            gui_install(qemu, iso, work, evidence)
+            disk_only(qemu, evidence)
 
 
 if __name__ == '__main__':

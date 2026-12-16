@@ -326,6 +326,19 @@ jobs:
         run: |
           timeout 1800s python3 test/iso-qemu-install.py dist/LightNAS-amd64.iso
 
+      - name: Booted graphical multi-drive RAID preview (no disk writes)
+        id: raid-gui
+        run: |
+          digest="$(cut -d ' ' -f 1 dist/LightNAS-amd64.iso.sha256)"
+          timeout 650s /usr/bin/python3 test/iso-qemu-gui-dwell.py dist/LightNAS-amd64.iso "$digest" raid-gui-evidence --raid-preview
+
+      - uses: actions/upload-artifact@v6
+        if: failure() && steps.raid-gui.outcome == 'failure'
+        with:
+          name: LightNAS-multidrive-raid-preview-failure
+          retention-days: 3
+          path: raid-gui-evidence/
+
       - name: Booted graphical installer dwell, disk reboot and HTTPS
         id: live-gui
         run: |
