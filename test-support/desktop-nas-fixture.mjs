@@ -82,6 +82,16 @@ export async function setup(t, config = {}) {
     await new Promise((done,fail)=>{listener.once('error',fail);listener.listen(0,'127.0.0.1',done);});
     t.after(()=>new Promise(done=>listener.close(done)));
   }
+  const port=server.address().port;
+  const takeOffline=()=>new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+  const reconnect=()=>new Promise((resolve,reject)=>{
+    const onError=error=>reject(error);
+    server.once('error',onError);
+    server.listen(port,'127.0.0.1',()=>{
+      server.removeListener('error',onError);
+      resolve();
+    });
+  });
   function call({path=desktopInventoryPath, method='GET', bearer=secret, data, headers={}}={}) {
     return new Promise((done,fail)=>{
       const req=request({hostname:'127.0.0.1',port:server.address().port,path,method,ca:cert,
@@ -94,7 +104,7 @@ export async function setup(t, config = {}) {
       req.once('error',fail);req.end(data);
     });
   }
-  return {call,record,dir,root,writeGrant,desktopStore,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
+  return {call,takeOffline,reconnect,record,dir,root,writeGrant,desktopStore,httpPort:http.address().port,client:{origin:'https://127.0.0.1:'+server.address().port,identity:scope.identity,token:secret,ca:cert}};
 }
 
 export function pairCall(f,path,payload,headers={}) {
