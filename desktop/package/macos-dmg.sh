@@ -57,21 +57,25 @@ sign_private() {
   fi
 }
 frameworks="$product/Contents/Frameworks"
-# Enumerate by file format, not filename: Electron's framework can
-# contain extensionless helpers as well as libraries. Do not follow
-# framework symlinks or sign ordinary data files. Run deepest first.
+# Sign this nested helper before any enclosing framework executable.
+# A depth-first file listing alone does not order sibling entries.
+electron_framework="$frameworks/Electron Framework.framework"
+shim="$electron_framework/Versions/A/Helpers/app_shim_loader"
+if [[ -f "$shim" && ! -L "$shim" ]]; then
+  shim_archs=$(lipo -archs "$shim")
+  [[ " $shim_archs " == *" $machine "* ]]
+  sign_private "$shim"
+  codesign --verify --strict "$shim"
+fi
+# Only sign real Mach-O files. Leave the framework's principal executable
+# to the framework bundle step so codesign does not inspect unsigned children.
 find "$frameworks" -depth -type f -print0 > "$work/nested-files"
 while IFS= read -r -d '' item; do
+  case "$item" in
+    "$shim"|"$electron_framework"/Versions/*/"Electron Framework") continue ;;
+  esac
   kind=$(LC_ALL=C file -b "$item")
-  if [[ "${item##*/}" == app_shim_loader ]]; then
-    # Electron ships this extensionless executable inside the framework.
-    # Validate it with Apple's loader tooling even if file(1) classifies it differently.
-    lipo -verify_arch "$machine" "$item"
-    sign_private "$item"
-    codesign --verify --strict "$item"
-  elif [[ "$kind" == Mach-O* ]]; then
-    sign_private "$item"
-  fi
+  if [[ "$kind" == Mach-O* ]]; then sign_private "$item"; fi
 done < "$work/nested-files"
 find "$frameworks" -depth -type d \
   \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' \) \
