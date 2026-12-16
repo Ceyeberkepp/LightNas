@@ -3,6 +3,13 @@
 set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 die() { echo "LightNAS installer: $*" >&2; exit 1; }
+stage() {
+  if [[ "${LIGHTNAS_INSTALL_GUI_PROGRESS:-}" == 1 ]]; then
+    printf 'LIGHTNAS_STAGE:%s:%s\n' "$1" "$2"
+  elif [[ "${3:-}" == terminal ]]; then
+    printf 'LIGHTNAS_STAGE:%s\n' "$2"
+  fi
+}
 [[ $EUID == 0 ]] || die "Root privileges required"
 # A graphical Xorg crash must never allow a second installer to erase the disk
 # while the first installation continues in the background.
@@ -42,6 +49,7 @@ mkdir -p "$target"
 cleanup() { umount -R "$target" 2>/dev/null || true; }
 trap cleanup EXIT
 echo "Installing LightNAS to $disk. This disk will be erased."
+stage 1 "Preparing the selected disk..."
 wipefs -a "$disk"
 sgdisk --zap-all "$disk"
 sgdisk -n 1:1MiB:+4MiB -t 1:ef02 -c 1:"LightNAS BIOS" "$disk"
@@ -53,21 +61,21 @@ part() { if [[ "$disk" =~ [0-9]$ ]]; then echo "${disk}p$1"; else echo "${disk}$
 esp="$(part 2)"; root="$(part 3)"
 for i in {1..30}; do [[ -b "$esp" && -b "$root" ]] && break; sleep 1; done
 [[ -b "$esp" && -b "$root" ]] || die "Kernel did not detect partitions"
-echo "LIGHTNAS_STAGE:Formatting the EFI and system partitions..."
+stage 2 "Formatting the EFI and system partitions..." terminal
 mkfs.vfat -F32 -n LNAS_EFI "$esp"
 mkfs.ext4 -F -L LIGHTNAS_ROOT "$root"
-echo "LIGHTNAS_STAGE:Mounting the newly formatted partitions..."
+stage 2 "Mounting the newly formatted partitions..." terminal
 mount -t ext4 "$root" "$target" || die "Cannot mount new LightNAS root filesystem ($root)"
 mkdir -p "$target/boot/efi"
 mount -t vfat "$esp" "$target/boot/efi" || die "Cannot mount EFI system partition ($esp)"
-echo "LIGHTNAS_STAGE:Copying LightNAS system files (this can take several minutes)..."
+stage 3 "Copying LightNAS system files (this can take several minutes)..." terminal
 rsync -aHAX --numeric-ids --one-file-system --out-format="Copying %n" \
   --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' \
   --exclude='/run/*' --exclude='/tmp/*' --exclude='/mnt/*' \
   --exclude='/media/*' --exclude='/lost+found' \
   --exclude='/var/lib/lightnas/state.json*' --exclude='/var/lib/lightnas/license-receipt.json*' \
   / "$target/" || die "Copying the LightNAS system to $root failed"
-echo "LIGHTNAS_STAGE:Filesystem copy completed. Configuring the installed system..."
+stage 4 "Filesystem copy completed. Configuring the installed system..." terminal
 mkdir -p "$target"/{dev,proc,sys,run,tmp,mnt,media}
 chmod 1777 "$target/tmp"
 # Mount the essential kernel filesystems BEFORE any chroot operation. Linux
@@ -177,6 +185,7 @@ cat >"$target/etc/systemd/system/lightnas.service.d/20-iso-https.conf" <<'TLS_UN
 Environment=LIGHTNAS_TLS_CERT_FILE=/etc/lightnas/tls/nas.crt
 Environment=LIGHTNAS_TLS_KEY_FILE=/etc/lightnas/tls/nas.key
 TLS_UNIT
+stage 5 "Installing the bootloader and finalizing..."
 chroot "$target" grub-install --target=i386-pc --recheck "$disk"
 chroot "$target" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=LightNAS --removable --no-nvram
 chroot "$target" update-grub

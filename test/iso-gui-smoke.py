@@ -96,6 +96,39 @@ try:
         module.messagebox.askyesno = original_confirm
     assert captured == ["CONFIRM_ERASE:/dev/lightnas-TEST-ONLY"], captured
     assert wizard.step == 6, "Confirmation should open installation progress"
-    print("LightNAS GUI smoke PASS: real logo loaded; X11 mouse clicks, Next/Back, validation/navigation work")
+    # Real widgets, simulated installer events only. The destructive subprocess
+    # remains replaced by the spy above; no disk can be opened here.
+    root.update()
+    children = wizard.content.winfo_children()
+    assert len(children) == 2, "Only the logo and progress panel should be on the install page"
+    assert children[0].cget("image"), "The install header must be the real logo only"
+    assert not wizard.sidebar.winfo_ismapped(), "No sidebar on the install page"
+    assert wizard.progress_bar.winfo_ismapped() and int(wizard.progress_bar["value"]) == 0
+    assert children[0].winfo_rooty() < wizard.progress_bar.winfo_rooty()
+    wizard.install_running = True
+    wizard.events.put(("line", "LIGHTNAS_STAGE:1:Preparing the selected disk..."))
+    wizard.events.put(("line", "LIGHTNAS_STAGE:3:Copying LightNAS system files..."))
+    wizard.events.put(("line", "LIGHTNAS_STAGE:2:Stale stage"))
+    wizard.poll()
+    assert wizard.progress_count.cget("text") == "Stage 3 of 5"
+    assert int(wizard.progress_bar["value"]) == 2
+    wizard.events.put(("done", 1))
+    wizard.poll()
+    assert wizard.progress_count.cget("text") == "Stopped"
+    assert int(wizard.progress_bar["value"]) == 2
+    assert "failed" in wizard.progress_label.cget("text").lower()
+    wizard.events.put(("line", "LIGHTNAS_STAGE:5:Installing the bootloader and finalizing..."))
+    wizard.poll()
+    assert int(wizard.progress_bar["value"]) == 4, "Final stage is not completion"
+    original_info = module.messagebox.showinfo
+    module.messagebox.showinfo = lambda *a, **kw: None
+    try:
+        wizard.events.put(("done", 0))
+        wizard.poll()
+    finally:
+        module.messagebox.showinfo = original_info
+    assert wizard.progress_count.cget("text") == "Complete"
+    assert int(wizard.progress_bar["value"]) == 5
+    print("LightNAS GUI smoke PASS: logo-only installation header, stage bar, and success/failure states")
 finally:
     root.destroy()
