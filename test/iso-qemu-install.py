@@ -8,11 +8,13 @@ that disk without the ISO and verify HTTPS answers on the forwarded host port.
 Never pass a host disk or a pre-existing disk. Not run inside the shipped ISO.
 """
 from pathlib import Path
+import base64
 import json
 import os
 import pexpect
 import re
 import shutil
+import shlex
 import socket
 import ssl
 import subprocess
@@ -107,6 +109,64 @@ def run_installer(child, log):
         raise RuntimeError("Native installer exited unsuccessfully: " + tail(log))
     child.sendline("sync")
     time.sleep(4)
+
+
+BOOT_PROBE_SERVICE = r"""[Unit]
+Description=LightNAS CI read-only boot probe
+After=lightnas.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=20s
+TTYPath=/dev/ttyS0
+StandardOutput=tty
+StandardError=tty
+ExecStart=/usr/bin/echo LIGHTNAS_CI_BOOT_PROBE
+ExecStart=-/usr/bin/systemctl show lightnas.service -p ActiveState -p SubState -p Result -p ExecMainStatus
+ExecStart=-/usr/bin/ss -H -ltn sport = :3080
+ExecStart=-/usr/bin/curl --silent --show-error --insecure --max-time 4 --output /dev/null --write-out CI_LOOPBACK_HTTP=%%{http_code}\n https://127.0.0.1:3080/
+"""
+
+BOOT_PROBE_TIMER = """[Unit]
+Description=Periodically report LightNAS startup status in the disposable CI VM
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=120s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def stage_boot_probe(child):
+    """Install diagnostic-only systemd units in the newly created QEMU disk."""
+    # This is sent only to the trusted live shell on the known fixture VM.
+    # The installer put the root filesystem in partition 3 of the scratch
+    # disk. Check both the partition label and fixture hostname before writing.
+    service = base64.b64encode(BOOT_PROBE_SERVICE.encode()).decode()
+    timer = base64.b64encode(BOOT_PROBE_TIMER.encode()).decode()
+    cleanup = 'mountpoint -q "$root" && umount "$root"; rmdir "$root"'
+    script = (
+        '( set -e; root=$(mktemp -d /run/lightnas-ci-probe.XXXXXX); '
+        f"trap {shlex.quote(cleanup)} EXIT; "
+        'test "$(blkid -s PARTLABEL -o value /dev/vda3)" = "LightNAS System"; '
+        'mount -t ext4 -o nodev,nosuid,noexec /dev/vda3 "$root"; '
+        'test "$(cat "$root/etc/hostname")" = "lightnas-ci"; '
+        'units="$root/etc/systemd/system"; test -d "$units"; '
+        'mkdir -p "$units/timers.target.wants"; '
+        f'printf %s {service} | base64 -d >"$units/lightnas-ci-boot-probe.service"; '
+        f'printf %s {timer} | base64 -d >"$units/lightnas-ci-boot-probe.timer"; '
+        'ln -s ../lightnas-ci-boot-probe.timer "$units/timers.target.wants/lightnas-ci-boot-probe.timer"; '
+        'sync; umount "$root"; '
+        r'printf "\nLIGHTNAS_CI_PROBE_STAGE:%s\n" "$((19*7))" ); '
+        r'rc=$?; printf "\nLIGHTNAS_CI_PROBE_RC:%s\n" "$rc"'
+    )
+    child.sendline(script)
+    child.expect(r"LIGHTNAS_CI_PROBE_RC:([0-9]+)", timeout=30)
+    if int(child.match.group(1)) != 0 or "LIGHTNAS_CI_PROBE_STAGE:133" not in child.before:
+        raise RuntimeError("fixture boot probe did not install")
 
 
 def drain_installed_console(child, budget=65536):
@@ -209,6 +269,11 @@ def main():
             print("Booting real LightNAS ISO with disposable 40 GB QEMU disk...", flush=True)
             probe_live_shell(vm, live_log)
             run_installer(vm, live_log)
+            if os.environ.get("LIGHTNAS_ISO_BOOT_EVIDENCE"):
+                try:
+                    stage_boot_probe(vm)
+                except (RuntimeError, pexpect.TIMEOUT, pexpect.EOF) as exc:
+                    print(f"Optional guest boot probe not installed: {exc}", file=sys.stderr)
             print("Native disk install PASS. Booting installed disk without ISO...", flush=True)
         finally:
             vm.terminate(force=True)

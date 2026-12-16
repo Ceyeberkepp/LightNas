@@ -80,3 +80,36 @@ class SerialCaptureTest(unittest.TestCase):
                     MODULE["save_boot_evidence"](root / "monitor.sock", serial, evidence)
             self.assertEqual((evidence / "installed-boot-serial.log").read_text(), "fixture boot")
             self.assertFalse((evidence / "installed-boot.ppm").exists())
+
+
+    def test_fixture_boot_probe_is_syntactically_valid_and_scoped(self):
+        import base64
+        import re
+        import subprocess
+        from unittest.mock import Mock
+        child = Mock()
+        child.match.group.return_value = '0'
+        child.before = 'LIGHTNAS_CI_PROBE_STAGE:133'
+        MODULE['stage_boot_probe'](child)
+        command, = child.sendline.call_args.args
+        subprocess.run(['/bin/bash','-n'], input=command, text=True, check=True)
+        self.assertIn('PARTLABEL -o value /dev/vda3', command)
+        self.assertIn('= "lightnas-ci"', command)
+        self.assertIn('"$units/timers.target.wants/lightnas-ci-boot-probe.timer"', command)
+        self.assertNotIn('LIGHTNAS_CI_PROBE_STAGE:133', command)
+        self.assertNotIn('\n', command)
+        service, timer = [base64.b64decode(x).decode() for x in re.findall(
+            r'printf %s (\S+) \| base64 -d', command)]
+        self.assertIn('TTYPath=/dev/ttyS0', service)
+        self.assertIn('https://127.0.0.1:3080/', service)
+        self.assertNotIn('journalctl', service)
+        self.assertNotIn('systemctl restart', service)
+        self.assertIn('OnBootSec=90s', timer)
+
+    def test_fixture_boot_probe_rejects_success_without_the_computed_marker(self):
+        from unittest.mock import Mock
+        child = Mock()
+        child.match.group.return_value = '0'
+        child.before = 'fixture shell echoed the request'
+        with self.assertRaisesRegex(RuntimeError, 'did not install'):
+            MODULE['stage_boot_probe'](child)
