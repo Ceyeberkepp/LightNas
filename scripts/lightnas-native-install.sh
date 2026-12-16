@@ -189,5 +189,16 @@ stage 5 "Installing the bootloader and finalizing..."
 chroot "$target" grub-install --target=i386-pc --recheck "$disk"
 chroot "$target" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=LightNAS --removable --no-nvram
 chroot "$target" update-grub
+# Preserve an optional plan for review after first boot. This file never
+# authorizes disk writes; only the selected boot disk is modified here.
+storage_plan="${LIGHTNAS_INSTALL_STORAGE_PLAN:-}"
+if [[ "$storage_plan" == /run/lightnas-storage-plan-* && -f "$storage_plan" && ! -L "$storage_plan" &&
+      "$(stat -c '%u:%a' "$storage_plan")" == "0:600" && "$(stat -c '%s' "$storage_plan")" -le 65536 ]]; then
+  if install -D -m 0640 -o 0 -g "$lightnas_gid" "$storage_plan" "$target/etc/lightnas/data-pool-plan.json"; then
+    echo "Data RAID plan saved. Review it using Storage after first boot; no data drives were formatted."
+  else
+    echo "LightNAS: could not save the optional data RAID plan. Configure storage after first boot." >&2
+  fi
+fi
 sync
 echo "LightNAS installation complete. Remove ISO and reboot."

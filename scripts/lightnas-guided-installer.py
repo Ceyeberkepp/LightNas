@@ -6,6 +6,7 @@ existing native installer after two separate operator confirmations.
 """
 import json
 import ipaddress
+import importlib.util
 import os
 import queue
 import re
@@ -107,11 +108,14 @@ class Wizard:
         self.install_running = False
         self.install_done = False
         self.install_stage = 0
+        self.data_pool_plan = None
         self.disks = available_disks()
         if initial:
             for key, value in initial.items():
                 if key == "step":
                     self.step = value
+                elif key == "data_pool_plan":
+                    self.data_pool_plan = value
                 else:
                     field = getattr(self, key, None)
                     if isinstance(field, tk.StringVar):
@@ -206,6 +210,7 @@ class Wizard:
                 "static_address", "static_gateway", "static_dns")
         initial = {key: getattr(self, key).get() for key in keys}
         initial["step"] = self.step
+        initial["data_pool_plan"] = self.data_pool_plan
         for widget in self.root.winfo_children():
             widget.destroy()
         return Wizard(self.root, theme="light" if self.theme == "dark" else "dark",
@@ -367,9 +372,108 @@ class Wizard:
                            anchor="w", pady=10).pack(fill="x")
         self.label(frame, "Filesystem: ext4 (current native installer)", 12, True,
                    color=GREEN).pack(anchor="w", pady=(22, 7))
-        self.label(frame, "ZFS and Btrfs data pools can be configured in the management console "
-                   "after installation. Do not select a disk containing data you want to preserve.",
+        self.label(frame, "Use a separate drive for LightNAS. Only the chosen boot drive is erased here.",
                    color=MUTED, wraplength=650, justify="left").pack(anchor="w")
+        pool = tk.Frame(frame, bg=PANEL)
+        pool.pack(anchor="w", pady=(10, 0))
+        self.button(pool, "Plan data RAID…", self.open_data_pool_plan).pack(side="left")
+        self.pool_status = self.label(pool, self.pool_plan_label(), color=MUTED)
+        self.pool_status.pack(side="left", padx=9)
+
+    def pool_plan_label(self):
+        plan = self.data_pool_plan
+        if not plan or plan["boot_path"] != self.disk.get():
+            return "Optional · configure later"
+        return f'{plan["layout"]} · {len(plan["drives"])} data drive(s)'
+
+    def open_data_pool_plan(self):
+        boot = self.disk.get()
+        if not boot:
+            messagebox.showinfo("Data RAID", "Choose the separate LightNAS boot drive first.")
+            return
+        spec = importlib.util.spec_from_file_location(
+            "lightnas_install_storage_plan", os.path.join(HERE, "lightnas-install-storage-plan.py"))
+        planner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(planner)
+        inventory, eligible = [], []
+        results = queue.Queue()
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Plan data RAID")
+        dialog.transient(self.root)
+        dialog.configure(bg=PANEL, padx=17, pady=13)
+        dialog.grab_set()
+        self.label(dialog, "Choose blank data drives", 17, True).pack(anchor="w")
+        self.label(dialog, f"{boot} is protected. Nothing here formats a data drive.",
+                   color=MUTED).pack(anchor="w", pady=(4, 8))
+        drives = tk.Listbox(dialog, selectmode="multiple", exportselection=False,
+                            width=55, height=6)
+        drives.pack(fill="x")
+        select = tk.StringVar(value="")
+        modes = ttk.Combobox(dialog, textvariable=select, state="readonly", width=48)
+        modes.pack(fill="x", pady=(8, 4))
+        review = self.label(dialog, "Checking which data drives are blank…", wraplength=485,
+                            justify="left", color=MUTED)
+        review.pack(anchor="w", pady=(2, 6))
+        actions = tk.Frame(dialog, bg=PANEL)
+        actions.pack(fill="x")
+        chosen = None
+
+        def refresh(_event=None):
+            nonlocal chosen
+            chosen = None
+            paths = [eligible[i]["path"] for i in drives.curselection()]
+            profiles = planner.layouts_for(len(paths))
+            names = {planner.PROFILES[key][0]: key for key in profiles}
+            modes.configure(values=list(names))
+            if not profiles:
+                select.set("")
+                review.configure(text="Select eligible blank drives, or configure storage after setup."
+                                      if eligible else "No eligible blank data drives detected. You can still install LightNAS.")
+            else:
+                if select.get() not in names:
+                    select.set(next(iter(names)))
+                chosen = planner.plan_pool(inventory, boot, paths, names[select.get()])
+                capacity = chosen["capacity_estimate_bytes"] / 1024**3
+                review.configure(text=f'Btrfs · about {capacity:.1f} GiB before overhead. {chosen["protection"]}. '
+                                      f'Recommended: {planner.PROFILES[chosen["recommendation"]][0]}.')
+            use.configure(state="normal" if chosen else "disabled")
+
+        def finish(keep):
+            self.data_pool_plan = {**chosen, "boot_path": boot} if keep and chosen else None
+            self.pool_status.configure(text=self.pool_plan_label())
+            dialog.destroy()
+
+        use = self.button(actions, "Save plan", lambda: finish(True), accent=True)
+        use.configure(state="disabled")
+        use.pack(side="right")
+        self.button(actions, "Configure later", lambda: finish(False)).pack(side="left")
+        drives.bind("<<ListboxSelect>>", refresh)
+        modes.bind("<<ComboboxSelected>>", refresh)
+        initial = self.data_pool_plan if self.data_pool_plan and self.data_pool_plan["boot_path"] == boot else None
+        def load_inventory():
+            results.put(planner.probe_data_inventory())
+
+        def show_inventory():
+            if not dialog.winfo_exists():
+                return
+            try:
+                inventory[:] = results.get_nowait()
+            except queue.Empty:
+                dialog.after(100, show_inventory)
+                return
+            eligible[:] = planner.eligible_data_drives(inventory, boot)
+            for drive in eligible:
+                drives.insert("end", f'{drive["path"]}  ·  {drive["size"] / 1024**3:.1f} GiB')
+            if initial:
+                selected_paths = {d["path"] for d in initial["drives"]}
+                for i, drive in enumerate(eligible):
+                    if drive["path"] in selected_paths:
+                        drives.selection_set(i)
+                select.set(initial["layout"])
+            refresh()
+
+        threading.Thread(target=load_inventory, daemon=True).start()
+        dialog.after(100, show_inventory)
 
     def page_2(self):
         self.title("Regional Settings", "Choose your language, timezone, and keyboard preferences.")
@@ -459,6 +563,7 @@ class Wizard:
         values = [
             ("Target disk", self.disk.get() or "Not selected"),
             ("Filesystem", "ext4"),
+            ("Data RAID plan", self.pool_plan_label()),
             ("Timezone", self.timezone.get()),
             ("Administrator", self.username.get()),
             ("Hostname", self.hostname.get()),
@@ -610,6 +715,8 @@ class Wizard:
         fqdn_snapshot = self.fqdn.get()
         timezone_snapshot = self.timezone.get()
         target_snapshot = self.disk.get()
+        plan = self.data_pool_plan
+        plan_snapshot = plan if plan and plan["boot_path"] == target_snapshot else None
         self.install_running = True
         self.progress_label.configure(text="Installation started — checking the selected disk.")
         self.back_btn.configure(state="disabled")
@@ -620,6 +727,7 @@ class Wizard:
         def worker():
             credential_path = None
             network_path = None
+            pool_plan_path = None
             try:
                 fd, credential_path = tempfile.mkstemp(prefix="lightnas-admin-", dir="/run")
                 os.fchmod(fd, 0o600)
@@ -630,6 +738,12 @@ class Wizard:
                 with os.fdopen(network_fd, "w") as network_file:
                     json.dump(config_snapshot, network_file)
                 env = dict(os.environ)
+                env.pop("LIGHTNAS_INSTALL_STORAGE_PLAN", None)
+                if plan_snapshot:
+                    plan_fd, pool_plan_path = tempfile.mkstemp(prefix="lightnas-storage-plan-", dir="/run")
+                    with os.fdopen(plan_fd, "w", encoding="utf-8") as plan_file:
+                        json.dump(plan_snapshot, plan_file)
+                    env["LIGHTNAS_INSTALL_STORAGE_PLAN"] = pool_plan_path
                 env.update(LIGHTNAS_INSTALL_GUI_PROGRESS="1",
                            LIGHTNAS_INSTALL_NETWORK_CONFIG=network_path,
                            LIGHTNAS_ERASE_CONFIRM=confirmation,
@@ -656,7 +770,7 @@ class Wizard:
             except OSError as error:
                 self.events.put(("error", str(error)))
             finally:
-                for path in (credential_path, network_path):
+                for path in (credential_path, network_path, pool_plan_path):
                     if path:
                         try:
                             os.unlink(path)

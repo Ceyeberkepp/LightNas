@@ -37,6 +37,7 @@ import { supportedMigrationSources } from './migration-planner.mjs';
 import https from 'node:https';
 import {storageAgentRoute,forwardStorageAgent,classifyStorageMutation,storageAgentJson} from './storage-agent-client.mjs';
 import {reconcileAdvancedInventory,assertRawStorageOperationAllowed} from './storage-inventory-scope.mjs';
+import {readInstallerStoragePlan, reviewInstallerStoragePlan} from './installer-storage-plan.mjs';
 import {detectStorageEnvironment} from './storage-environment.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -1413,6 +1414,14 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
   // Root storage jobs expose exact device/configuration details and are owner-only.
   if(url.pathname.startsWith('/api/storage/agent/')) {
     if(!isAdmin || context.apiToken) return send(res,403,{error:'Storage operations require the appliance administrator session.'});
+    if(req.method==='GET'&&url.pathname==='/api/storage/agent/installation-plan') {
+      const plan=await readInstallerStoragePlan();
+      if(!plan)return send(res,200,{status:'absent'},{'Cache-Control':'no-store'});
+      let hardware;
+      try { hardware=await storageAgentJson('/v1/inventory'); }
+      catch { return send(res,200,{status:'unavailable'},{'Cache-Control':'no-store'}); }
+      return send(res,200,reviewInstallerStoragePlan(plan,hardware),{'Cache-Control':'no-store'});
+    }
     if(!storageAgentRoute(url.pathname,req.method)) return send(res,404,{error:'Unknown storage operation endpoint.'});
     if(req.method==='GET'&&url.pathname==='/api/storage/agent/inventory'){
       const dashboard=await getStorageInventory();
