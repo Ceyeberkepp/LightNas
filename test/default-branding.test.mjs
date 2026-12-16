@@ -149,6 +149,29 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     const payload=Buffer.from(JSON.stringify({edition,features,instanceId,expiresAt:new Date(Date.now()+delta).toISOString()}));
     await writeFile(process.env.LIGHTNAS_LICENSE_RECEIPT,JSON.stringify({payload:payload.toString('base64url'),signature:sign(null,payload,privateKey).toString('base64url')}));
   };
+  const managementRoutes = [
+    ['/api/lds/cluster',{confirm:true,binding:'a'.repeat(64)}],
+    ['/api/lds/mount',{operation:'mount',confirm:true,binding:'a'.repeat(64)}],
+    ['/api/storage/agent/kubernetes'],
+    ...['install','scale','restart','service'].map(action=>['/api/storage/agent/preview',{type:'kubernetes.'+action}])
+  ];
+  const expectManagementLocked=async()=>{
+    for(const [path,input] of managementRoutes){
+      const response=await apiFetch(base+path,input===undefined ? {headers} : {method:'POST',headers,body:JSON.stringify(input)});
+      assert.equal(response.status,403,path);
+      assert.equal((await response.json()).code,'FEATURE_LOCKED',path);
+    }
+    const status=await (await apiFetch(base+'/api/lds/cluster',{headers})).json();
+    assert.equal(status.enterpriseLocked,true);
+    assert.equal(status.canInitialize,false);
+    assert.equal(status.binding,undefined);
+  };
+  const expectManagementLicensed=async()=>{
+    const status=await (await apiFetch(base+'/api/lds/cluster',{headers})).json();
+    assert.equal(status.enterpriseLocked,false);
+    const mount=await apiFetch(base+'/api/lds/mount',{method:'POST',headers,body:JSON.stringify(managementRoutes[1][1])});
+    assert.equal(mount.status,409,'licensed requests proceed to the quorum/binding check without mounting');
+  };
   const expectLocked=async()=>{
     assert.equal((await writeLogo()).status,403);
     assert.equal((await writeFavicon()).status,403);
@@ -164,10 +187,13 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     }
   };
   await expectLocked();
-  await setReceipt('community',{support:true,branding:true});
+  await expectManagementLocked();
+  await setReceipt('community',{support:true,branding:true,lds:true,kubernetes:true});
   await expectLocked();
   assert.equal((await (await apiFetch(`${base}/api/support/status`,{headers})).json()).available,true);
+  await expectManagementLocked();
   await setReceipt('enterprise',{support:true});
+  await expectManagementLicensed();
   await expectLocked();
   await setReceipt('enterprise',{branding:true});
   assert.equal((await saveSettings({brandName:'Test custom',accentColor:'#123456'})).status,200);
@@ -178,6 +204,7 @@ test('branding is Enterprise-only and returns without data loss after a signed r
   assert.deepEqual(Buffer.from(await uploaded.arrayBuffer()), custom);
   await setReceipt('enterprise',{branding:true},-1000);
   await expectLocked();
+  await expectManagementLocked();
   await setReceipt('enterprise',{branding:true});
   assert.equal((await branding()).brandName,'Test custom');
   assert.equal((await branding()).accentColor,'#123456');
@@ -210,12 +237,14 @@ test('branding is Enterprise-only and returns without data loss after a signed r
     assert.notEqual(cache.latestVersion,'0.12.2','must not show cached Enterprise update');
     await updates('community','0.12.1');
     await expectLocked();
+    await expectManagementLocked();
     fixtureMode = 'enterprise';
     assert.equal((await verify()).status,200);
     assert.equal((await branding()).brandName,'Test custom');
     const logo = await apiFetch(`${base}/api/branding/logo`);
     assert.deepEqual(Buffer.from(await logo.arrayBuffer()),custom);
     await updates('enterprise','0.12.2');
+    await expectManagementLicensed();
     assert.ok(tiers.includes('community') && tiers.includes('enterprise'));
     assert.equal(verificationRequests,4);
   });

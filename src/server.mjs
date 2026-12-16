@@ -995,6 +995,14 @@ function usesDefaultBranding(config = {}) {
     .some(key => /^#[0-9a-f]{6}$/i.test(String(config[key] || '')));
 }
 
+async function enterpriseManagementUnlocked() {
+  if (!store.state.config?.instanceId) return false;
+  return (await licenseStatus({instanceId:store.state.config.instanceId,version:SOFTWARE_VERSION})).enterpriseUseAllowed === true;
+}
+const rejectEnterpriseManagement = (res, feature) =>
+  send(res,403,{error:feature+' requires a verified Enterprise license.',code:'FEATURE_LOCKED'});
+const kubernetesOperation = type => typeof type==='string' && type.startsWith('kubernetes.');
+
 async function brandingUnlocked() {
   if (!store.state.config?.instanceId) return false;
   const status = await licenseStatus({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION });
@@ -1412,6 +1420,8 @@ async function api(req, res, url) {
   if(url.pathname.startsWith('/api/storage/agent/')) {
     if(!isAdmin || context.apiToken) return send(res,403,{error:'Storage operations require the appliance administrator session.'});
     if(!storageAgentRoute(url.pathname,req.method)) return send(res,404,{error:'Unknown storage operation endpoint.'});
+    if(req.method==='GET'&&url.pathname==='/api/storage/agent/kubernetes'&&!(await enterpriseManagementUnlocked()))
+      return rejectEnterpriseManagement(res,'Kubernetes management');
     if(req.method==='GET'&&url.pathname==='/api/storage/agent/inventory'){
       const dashboard=await getStorageInventory();
       let agent;
@@ -1420,11 +1430,17 @@ async function api(req, res, url) {
     }
     const input=req.method==='POST'?await bodyJson(req):undefined;
     if(req.method==='POST') {
-      if(url.pathname.endsWith('/preview'))assertRawStorageOperationAllowed(input?.type,await detectStorageEnvironment());
-      const approval=url.pathname.match(/\/jobs\/([0-9a-f-]{36})\/approve$/);
+      if(url.pathname.endsWith('/preview')){
+        if(kubernetesOperation(input?.type)&&!(await enterpriseManagementUnlocked()))
+          return rejectEnterpriseManagement(res,'Kubernetes management');
+        assertRawStorageOperationAllowed(input?.type,await detectStorageEnvironment());
+      }
+      const approval=url.pathname.match(/\/jobs\/([0-9a-f-]{36})\/(approve|rollback-preview)$/);
       if(approval){
         const job=await storageAgentJson('/v1/jobs/'+approval[1]);
-        assertRawStorageOperationAllowed(job.impact?.type,await detectStorageEnvironment());
+        if(kubernetesOperation(job.impact?.type)&&!(await enterpriseManagementUnlocked()))
+          return rejectEnterpriseManagement(res,'Kubernetes management');
+        if(approval[2]==='approve')assertRawStorageOperationAllowed(job.impact?.type,await detectStorageEnvironment());
       }
       store.addActivity('storage-operation',`Administrator ${username} requested ${url.pathname.split('/').pop()}.`);
       await store.save();
@@ -2636,7 +2652,14 @@ async function api(req, res, url) {
   }
   if (url.pathname === '/api/lds/cluster' && ['GET', 'POST'].includes(req.method)) {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
-    if (req.method === 'GET') return send(res,200,await ldsManagement.status());
+    const enterpriseLocked = !(await enterpriseManagementUnlocked());
+    if (req.method === 'GET'){
+      const cluster = await ldsManagement.status();
+      return send(res,200,enterpriseLocked
+        ? {...cluster,enterpriseLocked:true,canInitialize:false,binding:undefined}
+        : {...cluster,enterpriseLocked:false});
+    }
+    if(enterpriseLocked)return rejectEnterpriseManagement(res,'LDS setup');
     const input = await bodyJson(req);
     if (input.confirm !== true || typeof input.binding !== 'string' || !/^[0-9a-f]{64}$/.test(input.binding))
       return send(res,400,{error:'Run the LDS setup checks and confirm initialization.'});
@@ -2646,15 +2669,16 @@ async function api(req, res, url) {
   if (url.pathname === '/api/lds/mount' && ['GET', 'POST'].includes(req.method)) {
     if (!isAdmin || context.apiToken) return send(res,403,{error:'Administrator session required.'});
     if (req.method === 'GET') {
-      const [mount, cluster] = await Promise.all([localLdsLiveMount(), ldsManagement.status()]);
-      const canMount = mount.available && mount.state === 'unmounted' &&
+      const [mount, cluster, unlocked] = await Promise.all([localLdsLiveMount(), ldsManagement.status(),enterpriseManagementUnlocked()]);
+      const canMount = unlocked && mount.available && mount.state === 'unmounted' &&
         cluster.phase === 'initialized' && cluster.reachable >= cluster.required;
-      return send(res,200,{...mount,canMount,binding:canMount ? cluster.binding : undefined});
+      return send(res,200,{...mount,enterpriseLocked:!unlocked,canMount,binding:canMount ? cluster.binding : undefined});
     }
     const input = await bodyJson(req);
     if (!['mount','unmount'].includes(input.operation) || input.confirm !== true)
       return send(res,400,{error:'Confirm the LDS mount operation.'});
     if (input.operation === 'mount') {
+      if(!(await enterpriseManagementUnlocked()))return rejectEnterpriseManagement(res,'LDS mounting');
       const cluster = await ldsManagement.status();
       if (cluster.phase !== 'initialized' || cluster.reachable < cluster.required || input.binding !== cluster.binding)
         return send(res,409,{error:'Refresh LDS: the initialized cluster and write quorum must be available.'});
