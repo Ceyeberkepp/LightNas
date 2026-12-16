@@ -71,6 +71,48 @@ class ProvisioningTest(unittest.TestCase):
         self.assertEqual(self.run_profile().returncode, 0)
         self.assertEqual(manual.read_bytes(), migrated)
 
+    def test_matching_defaults_repair_missing_keys_without_touching_local_override(self):
+        self.assertEqual(self.run_profile().returncode, 0)
+        defaults = self.config / "control-center-defaults.env"
+        original = defaults.read_bytes()
+        (self.config / "publisher-license-public.pem").unlink()
+        (self.config / "publisher-update-public.pem").unlink()
+        manual = self.config / "license.env"
+        manual.write_text("LIGHTNAS_LICENSE_SERVER_URL=https://private.example.org/api/v1/license/verify\n")
+        result = self.run_profile()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("repaired missing", result.stdout)
+        self.assertEqual(defaults.read_bytes(), original)
+        for kind in ("license", "update"):
+            self.assertEqual((self.config / f"publisher-{kind}-public.pem").read_text(), self.profile[f"{kind}PublicKeyPem"])
+        self.assertIn("private.example.org", manual.read_text())
+
+    def test_conflicting_key_stops_repair_before_writing_the_missing_key(self):
+        self.assertEqual(self.run_profile().returncode, 0)
+        conflicting = self.config / "publisher-update-public.pem"
+        conflicting.write_text(test_key(3))
+        missing = self.config / "publisher-license-public.pem"
+        missing.unlink()
+        self.assertNotEqual(self.run_profile().returncode, 0)
+        self.assertEqual(conflicting.read_text(), test_key(3))
+        self.assertFalse(missing.exists())
+
+    def test_custom_defaults_do_not_get_publisher_keys(self):
+        self.config.mkdir(parents=True)
+        custom = self.config / "control-center-defaults.env"
+        custom.write_text("LIGHTNAS_LICENSE_SERVER_URL=https://private.example.org/api/v1/license/verify\n")
+        self.assertEqual(self.run_profile().returncode, 0)
+        self.assertFalse((self.config / "publisher-update-public.pem").exists())
+        self.assertIn("private.example.org", custom.read_text())
+
+    def test_symlink_etc_is_rejected_without_writing(self):
+        self.target.mkdir()
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.target / "etc").symlink_to(outside, target_is_directory=True)
+        self.assertNotEqual(self.run_profile().returncode, 0)
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_missing_profile_is_allowed_only_for_development(self):
         self.assertEqual(self.run_profile(profile=False).returncode, 0)
         self.assertNotEqual(self.run_profile(profile=False, required=True).returncode, 0)
