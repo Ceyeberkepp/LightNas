@@ -2728,8 +2728,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     const input = await bodyJson(req);
     if (!['mount','unmount'].includes(input.operation) || input.confirm !== true)
       return send(res,400,{error:'Confirm the LDS mount operation.'});
+    if (!(await requirePremium(res, 'distributed_lds'))) return;
     if (input.operation === 'mount') {
-      if (!(await requirePremium(res, 'distributed_lds'))) return;
       const cluster = await ldsManagement.status();
       if (cluster.phase !== 'initialized' || cluster.reachable < cluster.required || input.binding !== cluster.binding)
         return send(res,409,{error:'Refresh LDS: the initialized cluster and write quorum must be available.'});

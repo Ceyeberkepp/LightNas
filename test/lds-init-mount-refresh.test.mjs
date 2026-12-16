@@ -7,7 +7,7 @@ import { renderLdsClusterOverview } from '../public/lds-workspace.js';
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const source = app.slice(app.indexOf('async function loadLdsCluster('), app.indexOf('function poolsView()'));
 
-function fixture({ fail = false, stale = false } = {}) {
+function fixture({ fail = false, stale = false, mountState } = {}) {
   let initialized = false;
   let settle;
   const calls = [];
@@ -33,7 +33,7 @@ function fixture({ fail = false, stale = false } = {}) {
         return { phase: initialized ? 'initialized' : 'ready-to-configure', canInitialize:!initialized, binding:'lab-binding' };
       }
       if (path === '/api/lds/mount' && stale && !initialized) return new Promise(resolve => { settle = resolve; });
-      return { available:true, state:'unmounted', canMount:initialized };
+      return mountState ?? { available:true, state:'unmounted', canMount:initialized };
     }
   });
   vm.runInContext(source, sandbox);
@@ -71,4 +71,16 @@ test('failed initialization preserves the unmounted state and reports the error'
   assert.deepEqual(lds.errors, ['Initialization rejected']);
   assert.doesNotMatch(lds.mount.innerHTML, /Mount LDS/);
   assert.equal(lds.calls.filter(([path]) => path === '/api/lds/mount').length, 1);
+});
+
+test('a mounted LDS remains visible after licensing locks both actions', async () => {
+  const locked = fixture({mountState:{locked:true,state:'mounted',mountPoint:'/mnt/fixture',canMount:true}});
+  await locked.start();
+  assert.match(locked.mount.innerHTML, /Mounted at \/mnt\/fixture/);
+  assert.match(locked.mount.innerHTML, /Mount and unmount require an Enterprise license/);
+  assert.doesNotMatch(locked.mount.innerHTML, /id="lds-mount-action"/);
+  assert.ok(locked.calls.every(([,method]) => method === 'GET'));
+  const licensed = fixture({mountState:{locked:false,state:'mounted',mountPoint:'/mnt/fixture'}});
+  await licensed.start();
+  assert.match(licensed.mount.innerHTML, /Unmount LDS/);
 });

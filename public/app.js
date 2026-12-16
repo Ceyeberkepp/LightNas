@@ -1125,10 +1125,11 @@ async function loadLdsLiveMount(target) {
     const mounted = mount.state === 'mounted';
     const details = mounted ? 'Mounted at ' + mount.mountPoint
       : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
+      : mount.locked ? 'Mount controls are locked.'
       : !mount.available ? (mount.reason || 'The native client, mount service, or Linux FUSE device is unavailable.')
       : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
       : 'Ready to mount the initialized namespace for testing.';
-    target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
+    target.innerHTML = `<p>${escapeHtml(details)}</p>${mount.locked ? '<p class="muted">Mount and unmount require an Enterprise license with Distributed Storage. Existing mounts keep running.</p>' : ''}${!mount.locked && (mounted || mount.canMount)
       ? `<form id="lds-mount-action"><label><input type="checkbox" name="confirmed" required> ${mounted ? 'Files are closed and I want to unmount' : 'Use only disposable test data on this experimental mount'}</label> <button class="primary" type="submit">${mounted ? 'Unmount LDS' : 'Mount LDS'}</button></form>` : ''}`;
     const form = target.querySelector('#lds-mount-action');
     if (!form) return;

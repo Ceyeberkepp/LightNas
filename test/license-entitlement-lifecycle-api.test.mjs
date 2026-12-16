@@ -80,6 +80,14 @@ test('signed Support and Enterprise entitlements remain distinct through expiry 
   const lds=await api('/api/lds/cluster',{});
   assert.equal(lds.status,enterprise&&features.distributed_lds===true?400:403);
   if(lds.status===403)assert.equal((await lds.json()).code,'FEATURE_LOCKED');
+  if (!(enterprise&&features.distributed_lds===true)) {
+   for(const operation of ['mount','unmount']) {
+    const action=await api('/api/lds/mount',{operation,confirm:true});
+    assert.equal(action.status,403,operation);
+    assert.equal((await action.json()).feature,'distributed_lds');
+   }
+  }
+
   if (!(enterprise&&features.advanced_kubernetes===true)) {
    for(const result of [
     await api('/api/storage/agent/kubernetes'),
