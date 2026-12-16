@@ -230,7 +230,16 @@ def select_data_mirror(display):
     # the unselected second row as 'T50 Gib'. The captured frame is
     # readable at 3x without relaxing the required size match.
     click_phrase(display, 'second blank RAID disk', '12.0 GiB', scale=3)
-    display.wait('RAID1 recommendation', 'Recommended RAID 1 Mirror', scale=2)
+    # The recommendation wraps and is not the actual selection. Single
+    # stays selected after adding drive two; choose Mirror explicitly.
+    display.wait('two-drive capacity observed', 'Btrfs about 20.0 GiB', scale=3)
+    click_phrase(display, 'current layout selector', 'Single JBOD', scale=3)
+    display.wait('layout menu opened', 'RAID 0 Stripe', scale=3)
+    # Tk's readonly combobox opens a Listbox; Ctrl+Home selects the
+    # top layout (RAID 1 for two drives), Return commits that selection.
+    display.key('ctrl', 'home')
+    display.key('ret')
+    display.wait('mirror selected', 'Can tolerate one disk failure', scale=3)
     click_phrase(display, 'save RAID proposal', 'Save plan')
     display.wait('saved RAID1 proposal with two disks', 'RAID 1 Mirror 2 data drive(s)', scale=2)
 
