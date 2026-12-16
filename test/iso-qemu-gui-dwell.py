@@ -9,6 +9,7 @@ import hashlib
 import http.client
 import io
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -95,7 +96,7 @@ class Display:
         self.command('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': False}}])
         time.sleep(0.2)
 
-    def observe(self):
+    def observe(self, ocr_timeout):
         if self.vm.poll() is not None:
             raise RuntimeError(f'QEMU exited ({self.vm.returncode})')
         ppm = self.evidence / 'last-screen.ppm'
@@ -103,21 +104,33 @@ class Display:
         with ppm.open('rb') as image:
             assert image.readline().strip() == b'P6'
             self.width, self.height = map(int, image.readline().split())
-        tsv = subprocess.run(['tesseract', str(ppm), 'stdout', '--psm', '11', 'tsv'],
-                             check=True, capture_output=True, text=True, timeout=15).stdout
-        (self.evidence / 'last-screen.tsv').write_text(tsv)
-        return parse_ocr(tsv)
+        # Keep the most recent screenshot even if OCR runs out of time. Do
+        # not leave a TSV from a different frame next to it.
+        tsv_path = self.evidence / 'last-screen.tsv'
+        tsv_path.unlink(missing_ok=True)
+        try:
+            result = subprocess.run(
+                ['tesseract', str(ppm), 'stdout', '--psm', '11', 'tsv'],
+                check=True, capture_output=True, text=True, timeout=ocr_timeout,
+                env={**os.environ, 'OMP_THREAD_LIMIT': '1', 'OMP_NUM_THREADS': '1'},
+            )
+        except subprocess.TimeoutExpired:
+            with (self.evidence / 'ocr-diagnostics.log').open('a') as log:
+                log.write(f'Frame OCR exceeded {ocr_timeout:.2f}s; no GUI action taken.\n')
+            return []
+        tsv_path.write_text(result.stdout)
+        return parse_ocr(result.stdout)
 
     def wait(self, label, *phrases, limit=40):
         until = time.monotonic() + limit
         while time.monotonic() < until:
-            lines = self.observe()
+            lines = self.observe(min(12, max(0.1, until - time.monotonic())))
             for phrase in phrases:
                 if box := locate(lines, phrase):
                     print(f'Seen: {label}', flush=True)
                     return box
             time.sleep(1.5)
-        raise RuntimeError(f'Did not see {label}; inspect last-screen and QEMU logs')
+        raise RuntimeError(f'Did not see {label}; inspect last-screen, OCR diagnostics and QEMU logs')
 
     def dwell(self, label, phrase, seconds=100):
         started = time.monotonic()
