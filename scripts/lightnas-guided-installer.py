@@ -18,17 +18,17 @@ from tkinter import ttk, messagebox
 HERE = os.path.dirname(os.path.abspath(__file__))
 STEPS = ("Welcome", "Storage", "Locale", "Administrator", "Network", "Summary", "Install")
 BG, PANEL, PANEL2 = "#07131c", "#10252b", "#172b33"
-GREEN, LIGHT, MUTED, BORDER = "#83f36b", "#f5f9fc", "#aec0c8", "#31565a"
+GREEN, LIGHT, MUTED, BORDER, WARNING = "#83f36b", "#f5f9fc", "#aec0c8", "#31565a", "#ffb46d"
 
 def set_theme(theme):
     """Set shared Tk color tokens before constructing the current wizard."""
-    global BG, PANEL, PANEL2, GREEN, LIGHT, MUTED, BORDER
+    global BG, PANEL, PANEL2, GREEN, LIGHT, MUTED, BORDER, WARNING
     if theme == "light":
         BG, PANEL, PANEL2 = "#f4f8f6", "#ffffff", "#e7f0ec"
-        GREEN, LIGHT, MUTED, BORDER = "#16834b", "#142c30", "#45606a", "#b7d0c6"
+        GREEN, LIGHT, MUTED, BORDER, WARNING = "#16834b", "#142c30", "#45606a", "#b7d0c6", "#8e3c13"
     else:
         BG, PANEL, PANEL2 = "#07131c", "#10252b", "#172b33"
-        GREEN, LIGHT, MUTED, BORDER = "#83f36b", "#f5f9fc", "#aec0c8", "#31565a"
+        GREEN, LIGHT, MUTED, BORDER, WARNING = "#83f36b", "#f5f9fc", "#aec0c8", "#31565a", "#ffb46d"
 
 
 
@@ -55,6 +55,13 @@ def fit_installer_to_display(root):
     width, height = root.winfo_screenwidth(), root.winfo_screenheight()
     root.geometry(f"{width}x{height}+0+0")
     root.minsize(min(760, width), min(540, height))
+
+
+def display_install_log_line(line):
+    """Keep stage/error output in the wizard; retain copy details on disk."""
+    # The native installer prints one line per file. Feeding every line to
+    # Tk can drown out the stage/completion event on low-memory machines.
+    return not line.startswith("Copying ") or line.startswith("Copying LightNAS system")
 
 
 class Wizard:
@@ -242,8 +249,9 @@ class Wizard:
                          activebackground="#b2ff91" if accent else BORDER)
 
     @staticmethod
-    def label(parent, text, size=11, bold=False, color=LIGHT, **kwargs):
-        return tk.Label(parent, text=text, bg=parent.cget("bg"), fg=color,
+    def label(parent, text, size=11, bold=False, color=None, **kwargs):
+        # Resolve the default after set_theme(), not when Python imports this method.
+        return tk.Label(parent, text=text, bg=parent.cget("bg"), fg=LIGHT if color is None else color,
                         font=("DejaVu Sans", size, "bold" if bold else "normal"), **kwargs)
 
     def title(self, name, hint):
@@ -339,7 +347,7 @@ class Wizard:
         self.label(frame, "Available installation drives", 17, True).pack(anchor="w", pady=(0, 10))
         if not self.disks:
             self.label(frame, "No writable non-removable disk of at least 35 GiB was detected.",
-                       color="#ffd36f").pack(anchor="w")
+                       color=WARNING).pack(anchor="w")
         for device in self.disks:
             path = device.get("path") or "/dev/" + device["name"]
             size = int(device.get("size") or 0) / 10**9
@@ -412,7 +420,7 @@ class Wizard:
                            color=GREEN).pack(anchor="w", pady=5)
         else:
             self.label(frame, "No Ethernet adapter detected. Check NIC drivers or use Wi-Fi setup.",
-                       color="#ffd36f").pack(anchor="w", pady=5)
+                       color=WARNING).pack(anchor="w", pady=5)
         self.selection(frame, "IPv4 assignment", self.network_mode,
                        ["DHCP", "Static IPv4"]).bind(
                            "<<ComboboxSelected>>", lambda _event: self.toggle_static())
@@ -462,7 +470,7 @@ class Wizard:
             self.label(line, name, 11, True, color=MUTED).pack(side="left")
             self.label(line, value, 11, color=LIGHT).pack(side="right")
         self.label(frame, "WARNING: The selected installation disk will be permanently erased.",
-                   12, True, color="#ffd36f").pack(anchor="w", pady=25)
+                   12, True, color=WARNING).pack(anchor="w", pady=25)
 
     def page_6(self):
         self.title("Install LightNAS", "Installation progress and the final reboot.")
@@ -618,8 +626,9 @@ class Wizard:
                 with open("/var/log/lightnas-native-install.log", "a", encoding="utf-8") as install_log:
                     for line in process.stdout:
                         install_log.write(line)
-                        install_log.flush()
-                        self.events.put(("line", line))
+                        if display_install_log_line(line):
+                            install_log.flush()
+                            self.events.put(("line", line))
                     code = process.wait()
                     install_log.write(f"LightNAS installer exit code: {code}\n")
                     install_log.flush()
@@ -658,7 +667,7 @@ class Wizard:
                 self.progress_label.configure(
                     text="Installation complete. Remove ISO and reboot." if self.install_done
                          else "Installation failed. Review the log before rebooting.",
-                    fg=GREEN if self.install_done else "#ffb46d")
+                    fg=GREEN if self.install_done else WARNING)
                 self.next_btn.configure(state="normal" if self.install_done else "disabled",
                                         text="Finish" if self.install_done else "Failed")
                 if self.install_done:
