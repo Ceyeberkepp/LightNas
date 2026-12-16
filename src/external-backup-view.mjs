@@ -1,4 +1,4 @@
-import { createExternalBackupRecoveryCheck } from './external-backup-intake.mjs';
+import { createExternalBackupRecoveryCheck, listIndexedExternalBackups } from './external-backup-intake.mjs';
 import { readExternalBackupOperatorConfig } from './external-backup-operator-config.mjs';
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -9,7 +9,17 @@ export function createExternalBackupView(path = process.env.LIGHTNAS_EXTERNAL_BA
   if (process.platform !== 'linux' || typeof path !== 'string' || !path) return null;
   let checking = false;
   let availableAgainAt = 0;
+  let listing = false;
   return {
+    async list() {
+      if (listing) return {status:429,body:{error:'The backup list is being loaded. Try again.'}};
+      listing = true;
+      try {
+        return {status:200,body:await listIndexedExternalBackups(await readExternalBackupOperatorConfig(path))};
+      } catch {
+        return {status:409,body:{error:'The external backup list is unavailable on this appliance.'}};
+      } finally { listing = false; }
+    },
     async verify(input) {
       if (!input || typeof input !== 'object' || Array.isArray(input) ||
           Object.keys(input).length !== 1 || typeof input.bundleId !== 'string' || !uuid.test(input.bundleId)) {

@@ -2557,10 +2557,12 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     return send(res, 202, result);
   }
 
-  if (req.method === 'POST' && url.pathname === '/api/backups/external/verify') {
+  if (req.method === 'POST' && ['/api/backups/external/list', '/api/backups/external/verify'].includes(url.pathname)) {
     if (!isAdmin || context.apiToken || !context.session) return send(res, 403, { error:'Administrator session required.' });
     if (!externalBackupView || PRODUCT_MODE === 'hypervisor') return send(res, 409, { error:'External backup verification is not configured on this appliance.' });
-    const result = await externalBackupView.verify(await bodyJson(req));
+    const result = url.pathname.endsWith('/list')
+      ? await externalBackupView.list()
+      : await externalBackupView.verify(await bodyJson(req));
     return send(res,result.status,result.body);
   }
 
