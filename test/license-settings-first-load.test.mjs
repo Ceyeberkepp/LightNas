@@ -75,13 +75,14 @@ test('background settings lookup does not erase a key being typed',async()=>{
 test('submitting a license keeps Settings selected and blocks duplicate verification across remounts', async () => {
   const state={view:'admin',adminSection:'settings',software:{version:'test'}};
   const rendered=[], messages=[], supportRefresh=[], fields={};
+  const premium={support:true,features:{distributed_lds:true,branding:true,advanced_kubernetes:true,compliance_assessments:true}};
   const makeForm=(key)=>({error:{textContent:'old error'},button:{disabled:false},isConnected:true,elements:{licenseKey:{value:key}},
     reset(){this.elements.licenseKey.value='';},
     addEventListener(kind,fn){assert.equal(kind,'submit');this.submit=fn;}});
   const target=makeForm('fixture-key');
   let visible=target, finishVerification, posts=0;
   const context=vm.createContext({
-    state,
+    state, escapeHtml:value=>String(value),
     $:(selector,root)=>selector==='[data-license-form]' ? visible
       : selector==='.form-error' ? root.error
       : selector==='button[type="submit"]' ? root.button : fields[selector] ||= {},
@@ -91,7 +92,7 @@ test('submitting a license keeps Settings selected and blocks duplicate verifica
         posts++;
         return new Promise(resolve=>{finishVerification=resolve;});
       }
-      if (path === '/api/license') return {edition:'enterprise',verified:true,instanceId:'test-instance'};
+      if (path === '/api/license') return {edition:'enterprise',verified:true,instanceId:'test-instance',premium};
       assert.equal(path,'/api/software');
       return {version:'0.12.0'};
 
@@ -113,7 +114,7 @@ test('submitting a license keeps Settings selected and blocks duplicate verifica
   await visible.submit({currentTarget:visible,preventDefault(){}});
   assert.equal(posts,1);
   visible.button.disabled=true;
-  finishVerification({edition:'enterprise',verified:true});
+  finishVerification({edition:'enterprise',verified:true,premium});
   await submission;
   assert.equal(visible.button.disabled,false);
   assert.equal(visible.elements.licenseKey.value,'next-key');
@@ -124,6 +125,10 @@ test('submitting a license keeps Settings selected and blocks duplicate verifica
   assert.equal(fields['[data-license-status="verification"]'].textContent,'Verified');
   assert.equal(fields['[data-license-status="instance"]'].textContent,'test-instance');
   assert.equal(state.license.verified,true);
+  assert.match(fields['[data-license-entitlements]'].innerHTML,/Distributed lds <strong>Included/);
+  assert.match(fields['[data-license-entitlements]'].innerHTML,/Advanced kubernetes <strong>Included/);
+  assert.match(fields['[data-license-entitlements]'].innerHTML,/Compliance assessments <strong>Included/);
+  assert.match(fields['[data-license-entitlements]'].innerHTML,/Branding <strong>Included/);
   assert.equal(target.elements.licenseKey.value,'');
   assert.match(messages[0],/verified/);
 });

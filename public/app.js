@@ -516,6 +516,8 @@ async function autoDetectStorage() {
 setInterval(autoDetectStorage, 12000);
 addEventListener('focus', () => { if (['home', 'storage', 'pools'].includes(state.view)) autoDetectStorage(); });
 
+const enterpriseDiamond = '<small class="ln-enterprise-diamond" role="img" aria-label="Enterprise feature" title="Enterprise feature">◆</small>';
+
 const LIGHTNAS_WORKSPACE_LINKS = {
   storage:[['storage','Inventory'],['pools','Pools & datasets'],['lds','LDS'],['files','Files'],['shares','Shares'],['backups','Backups']],
   apps:[['apps','App Store'],['ai','AI'],['containers','Containers'],['vms','Virtual machines'],['kubernetes','Kubernetes']],
@@ -534,7 +536,7 @@ function workspaceNavigation() {
   const options = LIGHTNAS_WORKSPACE_LINKS[family].filter(([id]) => canView(id));
   if (options.length < 2) return '';
   return `<nav class="ln-workspace-nav" aria-label="${family === 'apps' ? 'Apps and compute' : family === 'admin' ? 'Administration' : family === 'network' ? 'Connectivity' : 'Storage'} sections">${options.map(([id,label]) =>
-    `<button type="button" data-view-link="${id}" class="ln-workspace-nav-item ${view === id ? 'active' : ''}" ${view === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}</nav>`;
+    `<button type="button" data-view-link="${id}" class="ln-workspace-nav-item ${view === id ? 'active' : ''}" ${view === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}${['lds','kubernetes'].includes(id) ? enterpriseDiamond : ''}</button>`).join('')}</nav>`;
 }
 
 function pageHead(title, description, action = '') {
@@ -1077,6 +1079,14 @@ async function loadLdsCluster(target, mountTarget) {
       return;
     }
     target.innerHTML = renderLdsClusterOverview(cluster);
+    if (cluster.locked) {
+      target.querySelector('#lds-initialize')?.remove();
+      const notice = document.createElement('p');
+      notice.className = 'module-note';
+      notice.textContent = 'LDS setup is locked. Activate an Enterprise license with Distributed Storage.';
+      target.append(notice);
+      return;
+    }
     const form = target.querySelector('#lds-initialize');
     if (form) form.onsubmit = async event => {
       event.preventDefault();
@@ -1115,10 +1125,11 @@ async function loadLdsLiveMount(target) {
     const mounted = mount.state === 'mounted';
     const details = mounted ? 'Mounted at ' + mount.mountPoint
       : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
+      : mount.locked ? 'Mount controls are locked.'
       : !mount.available ? (mount.reason || 'The native client, mount service, or Linux FUSE device is unavailable.')
       : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
       : 'Ready to mount the initialized namespace for testing.';
-    target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
+    target.innerHTML = `<p>${escapeHtml(details)}</p>${mount.locked ? '<p class="muted">Mount and unmount require an Enterprise license with Distributed Storage. Existing mounts keep running.</p>' : ''}${!mount.locked && (mounted || mount.canMount)
       ? `<form id="lds-mount-action"><label><input type="checkbox" name="confirmed" required> ${mounted ? 'Files are closed and I want to unmount' : 'Use only disposable test data on this experimental mount'}</label> <button class="primary" type="submit">${mounted ? 'Unmount LDS' : 'Mount LDS'}</button></form>` : ''}`;
     const form = target.querySelector('#lds-mount-action');
     if (!form) return;
@@ -2577,6 +2588,16 @@ function licenseSummary(license) {
   };
 }
 
+function premiumLicenseMarkup(license) {
+  const premium = license?.premium;
+  if (!premium || !premium.features) return 'License entitlements are not available.';
+  const entries = [['Support', premium.support], ...Object.entries(premium.features).map(([key,value]) => [
+    key.replaceAll('_',' ').replace(/^./, first => first.toUpperCase()), value
+  ])];
+  return '<ul>' + entries.map(([label,available]) => '<li>' + escapeHtml(label) +
+    ' <strong>' + (available === true ? 'Included' : 'Not included') + '</strong></li>').join('') + '</ul>';
+}
+
 function refreshVisibleLicenseSummary() {
   if (!softwareSettingsVisible()) return;
   const summary = licenseSummary(state.license);
@@ -2584,6 +2605,8 @@ function refreshVisibleLicenseSummary() {
     const field = $(`[data-license-status="${key}"]`);
     if (field) field.textContent = value;
   }
+  const entitlements = $('[data-license-entitlements]');
+  if (entitlements) entitlements.innerHTML = premiumLicenseMarkup(state.license);
 }
 
 function softwareSummary(software) {
@@ -2789,7 +2812,7 @@ function settingsView() {
           <label>Performance tabs color<div class="accent-color-control"><input name="performanceTabsColor" type="color" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}"><input name="performanceTabsHex" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Background behind CPU, Load, Memory, Storage, and Network tabs.</small></label>
           <label>Active performance tab<div class="accent-color-control"><input name="performanceTabsActiveColor" type="color" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}"><input name="performanceTabsActiveHex" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Selected performance tab background.</small></label>
           <label>Performance tab text<div class="accent-color-control"><input name="performanceTabsTextColor" type="color" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}"><input name="performanceTabsTextHex" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Text on unselected performance tabs.</small></label>
-          ` : '<p class="muted">Custom logos, favicons and brand colors require an active Enterprise license with branding.</p>'}
+          ` : `<p class="muted">${enterpriseDiamond} Custom logos, favicons and brand colors require an active Enterprise license with branding.</p>`}
           <label>Appliance time zone<select name="timezone">${zones.map(([value, label]) => `<option value="${value}" ${appliance.timezone === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
         </div>
         ${appliance.brandingUnlocked ? `<div class="general-branding-row branding-card">
@@ -2836,6 +2859,7 @@ function settingsView() {
           <div><span>License verification</span><b data-license-status="verification">${escapeHtml(displayedLicense.verification)}</b></div>
           <div><span>Instance ID</span><b class="mono" data-license-status="instance">${escapeHtml(displayedLicense.instance)}</b></div>
         </div>
+        <details><summary>License entitlements</summary><div data-license-entitlements>${premiumLicenseMarkup(state.license)}</div></details>
         <div class="head-actions software-actions">
           <button class="secondary" type="button" data-software-check>Check for updates</button>
           ${canSoftwareManage ? `<button class="primary" type="button" data-software-update ${state.software?.updateAvailable && state.software?.updateEnabled ? '' : 'disabled'}>Install update</button>` : ''}
@@ -2969,9 +2993,9 @@ function adminCenterSectionButton(id, label) {
   return `<button class="admin-center-nav-item ${state.adminSection === id ? 'active' : ''}" type="button" data-admin-section="${id}">${escapeHtml(label)}</button>`;
 }
 
-function adminCenterRow(title, description, actions = '') {
+function adminCenterRow(title, description, actions = '', enterprise = false) {
   return `<div class="admin-center-row">
-    <div><b>${escapeHtml(title)}</b><p>${escapeHtml(description)}</p></div>
+    <div><b>${escapeHtml(title)}${enterprise ? enterpriseDiamond : ''}</b><p>${escapeHtml(description)}</p></div>
     <div class="admin-center-row-actions">${actions}</div>
   </div>`;
 }
@@ -3007,7 +3031,7 @@ function adminGeneralPanel() {
 
       <div class="admin-center-section">
         <h3>Appliance and services</h3>
-        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', 'Run read-only checks and export local evidence.', adminAction('compliance','Open compliance')) : ''}
+        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', 'Run read-only checks and export local evidence.', adminAction('compliance','Open compliance'), true) : ''}
         ${adminCenterRow('Settings & security', `${appliance.deviceName || 'LightNAS'} · ${appliance.timezone || 'UTC'}`, adminAction('settings','Open settings'))}
         ${adminCenterRow('Email / SMTP', 'Configure outbound email delivery and notification relay settings.', adminAction('smtp','Configure SMTP'))}
         ${adminCenterRow('Integrations', 'Identity providers, API automation, webhooks, runtimes, and external services.', adminAction('integrations','Open integrations'))}
