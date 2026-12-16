@@ -112,3 +112,14 @@ test('queued callbacks and manual ticks cannot report after stop; explicit resta
   assert.equal(f.sent.length,2);
   reporter.stop();
 });
+
+test('denial from an old manager does not suppress reporting to a newly trusted manager',async()=>{
+  const f=fixture(), reporter=createControlCenterReporter(f.options);
+  f.result={sent:false,status:403};
+  assert.deepEqual(await reporter.tick(),{state:'denied'});
+  assert.deepEqual(await reporter.tick(),{state:'denied'});
+  f.update({trustedLicenseUrl:'https://replacement.example.invalid/api/v1/license/verify'});
+  f.result={sent:true,status:200};
+  assert.deepEqual(await reporter.tick(),{state:'reported'});
+  assert.equal(f.sent.length,2);
+});
