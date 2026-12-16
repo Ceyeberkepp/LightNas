@@ -253,6 +253,7 @@ jobs:
             cmp /tmp/lightnas-iso/isolinux/splash.png .iso-build/lightnas-splash.png
           fi
           echo "Graphical installer is the configured first boot entry."
+          python3 test/verify-iso-keyboard-menu.py /tmp/lightnas-iso
           echo "All universal LightNAS installer modes are present."
 
       - name: UEFI boot smoke test
