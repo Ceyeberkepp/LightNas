@@ -458,12 +458,13 @@ async function showConsole() {
   });
   document.querySelectorAll('#nav a[data-view], .foot-admin[data-view]').forEach(link => {
     const label = link.textContent.replace(/\s+/g, ' ').trim();
-    if (label) link.title = label;
+    if (label && !link.querySelector('[data-enterprise-lock]')) link.title = label;
   });
   rememberStorageSignature();
   clearInterval(overviewTimer);
   overviewTimer = setInterval(async () => {
     if ($('#console').classList.contains('hidden')) return;
+    syncEnterpriseNavigation();
     const supportUnlocked=syncSupportNavigation();
     if (!supportUnlocked && state.view==='support' && $('[data-support-ticket]', $('#content'))) render('support');
     void loadSupportStatus();
@@ -1068,7 +1069,7 @@ async function loadLdsCluster(target, mountTarget) {
       'invalid-config': 'The LDS namespace configuration or certificate files could not be loaded. Check the directory, file ownership and permissions.',
       'binding-error': 'The LDS configuration no longer matches the saved namespace. No changes were made. Restore the matching configuration or plan a migration.'
     };
-    const lockNote=cluster.enterpriseLocked ? 'LDS setup and new mounts require a verified Enterprise license. ' : '';
+    const lockNote=cluster.enterpriseLocked ? 'LDS is locked. Setup, mount, and unmount require a verified Enterprise license. ' : '';
     if (messages[cluster.phase]) {
       target.textContent = lockNote + messages[cluster.phase];
       return;
@@ -1120,10 +1121,10 @@ async function loadLdsLiveMount(target) {
     const details = mounted ? 'Mounted at ' + mount.mountPoint
       : mount.state === 'occupied' ? 'Another filesystem is using the LDS mount point.'
       : !mount.available ? (mount.reason || 'The native client, mount service, or Linux FUSE device is unavailable.')
-      : mount.enterpriseLocked ? 'New LDS mounts require a verified Enterprise license.'
+      : mount.enterpriseLocked ? 'Mount and unmount require a verified Enterprise license.'
       : !mount.canMount ? 'Initialize the namespace and restore the replica write quorum first.'
       : 'Ready to mount the initialized namespace for testing.';
-    target.innerHTML = `<p>${escapeHtml(details)}</p>${mounted || mount.canMount
+    target.innerHTML = `<p>${escapeHtml(details)}</p>${mount.enterpriseLocked && mounted ? '<p class="muted">Existing mount left running. Mount and unmount are locked.</p>' : ''}${!mount.enterpriseLocked && (mounted || mount.canMount)
       ? `<form id="lds-mount-action"><label><input type="checkbox" name="confirmed" required> ${mounted ? 'Files are closed and I want to unmount' : 'Use only disposable test data on this experimental mount'}</label> <button class="primary" type="submit">${mounted ? 'Unmount LDS' : 'Mount LDS'}</button></form>` : ''}`;
     const form = target.querySelector('#lds-mount-action');
     if (!form) return;
@@ -2703,6 +2704,18 @@ function supportPermission(appliance=state.overview?.appliance){
 function supportAvailable(appliance=state.overview?.appliance){
   return supportPermission(appliance)&&supportStatus?.available===true&&Date.parse(supportStatus.expiresAt)>Date.now();
 }
+function syncEnterpriseNavigation(){
+  const unlocked=Date.parse(state.overview?.appliance?.enterpriseManagementExpiresAt)>Date.now();
+  for(const [view,label] of [['lds','LDS'],['kubernetes','Kubernetes']]){
+    const link=$('#nav [data-view="'+view+'"]');
+    if(!link)continue;
+    link.dataset.locked=String(!unlocked);
+    link.title=unlocked?label:label+' — Enterprise required';
+    link.setAttribute('aria-label',link.title);
+    const lock=link.querySelector('[data-enterprise-lock]');
+    if(lock)lock.hidden=unlocked;
+  }
+}
 function syncSupportNavigation(){
   const visible=supportPermission();
   const unlocked=supportAvailable();
@@ -3349,6 +3362,7 @@ function render(view) {
   content.focus({ preventScroll: true });
   applyWorkspaceMode();
   bindViewActions();
+  syncEnterpriseNavigation();
   syncSupportNavigation();
   void loadSupportStatus();
   if(state.view==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
@@ -3499,6 +3513,7 @@ function bindViewActions() {
       void request('/api/overview').then(overview => {
         state.overview = overview;
         applyApplianceBranding(overview.appliance);
+        syncEnterpriseNavigation();
         if (state.view === 'settings') render('settings');
       }).catch(() => {});
       toast(`LightNAS ${activatedEdition} edition verified.`);

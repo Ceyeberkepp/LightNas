@@ -152,6 +152,7 @@ test('branding is Enterprise-only and returns without data loss after a signed r
   const managementRoutes = [
     ['/api/lds/cluster',{confirm:true,binding:'a'.repeat(64)}],
     ['/api/lds/mount',{operation:'mount',confirm:true,binding:'a'.repeat(64)}],
+    ['/api/lds/mount',{operation:'unmount',confirm:true}],
     ['/api/storage/agent/kubernetes'],
     ...['install','scale','restart','service'].map(action=>['/api/storage/agent/preview',{type:'kubernetes.'+action}])
   ];

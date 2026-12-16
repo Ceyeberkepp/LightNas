@@ -2625,7 +2625,8 @@ async function api(req, res, url) {
     // disconnected storage. Serve the last warm storage inventory immediately
     // and refresh it in the background instead of blocking the whole UI.
     const [system, filesystems] = await Promise.all([getSystemSnapshot(), getFilesystems()]);
-    const canBrand = await brandingUnlocked();
+    const entitlement = await licenseStatus({instanceId:store.state.config.instanceId,version:SOFTWARE_VERSION});
+    const canBrand = entitlement.enterpriseUseAllowed && entitlement.features.branding === true;
     const storage = overviewStorageCache || quickStorageSummary(filesystems);
     if (!overviewStorageCache || Date.now() - overviewStorageCacheAt >= OVERVIEW_STORAGE_TTL_MS) warmOverviewStorage();
     return send(res, 200, {
@@ -2635,6 +2636,7 @@ async function api(req, res, url) {
         online: true,
         ...publicBranding(canBrand ? store.state.config : undefined),
         brandingUnlocked: canBrand,
+        enterpriseManagementExpiresAt: entitlement.enterpriseUseAllowed ? entitlement.expiresAt : null,
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
         permissions,
@@ -2677,8 +2679,8 @@ async function api(req, res, url) {
     const input = await bodyJson(req);
     if (!['mount','unmount'].includes(input.operation) || input.confirm !== true)
       return send(res,400,{error:'Confirm the LDS mount operation.'});
+    if(!(await enterpriseManagementUnlocked()))return rejectEnterpriseManagement(res,'LDS mount management');
     if (input.operation === 'mount') {
-      if(!(await enterpriseManagementUnlocked()))return rejectEnterpriseManagement(res,'LDS mounting');
       const cluster = await ldsManagement.status();
       if (cluster.phase !== 'initialized' || cluster.reachable < cluster.required || input.binding !== cluster.binding)
         return send(res,409,{error:'Refresh LDS: the initialized cluster and write quorum must be available.'});
