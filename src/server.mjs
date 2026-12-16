@@ -2531,9 +2531,16 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     if (!status.supportAvailable) return send(res,403,{error:'A valid support entitlement is required.'});
     if (req.method==='GET' && url.pathname.startsWith('/api/support/guides/'))
       return send(res,200,await supportGuide(url.pathname.slice('/api/support/guides/'.length)));
+    res.setHeader('Cache-Control','no-store');
     if (url.pathname==='/api/support/tickets' && ['GET','POST'].includes(req.method))
       return send(res,req.method==='POST'?201:200,await supportTickets({instanceId,
         input:req.method==='POST'?await bodyJson(req):undefined}));
+    const ticketPath=url.pathname.match(/^\/api\/support\/tickets\/([0-9a-f-]{36})\/(messages|resolve)$/i);
+    if (ticketPath && (req.method==='POST'||(req.method==='GET'&&ticketPath[2]==='messages'))) {
+      const action=ticketPath[2]==='resolve'?'resolve':req.method==='POST'?'reply':'messages';
+      return send(res,action==='reply'?201:200,await supportTickets({instanceId,ticketId:ticketPath[1],action,
+        input:action==='reply'?await bodyJson(req):undefined}));
+    }
     return send(res,404,{error:'Support endpoint not found.'});
   }
 
