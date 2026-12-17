@@ -15,6 +15,18 @@ disk="$(readlink -f "$1")"
 [[ "$(lsblk -dn -o RO "$disk" | xargs)" == 0 ]] || die "Read-only disk"
 (( $(blockdev --getsize64 "$disk") >= 37580963840 )) || die "At least 35 GiB is required"
 [[ "${LIGHTNAS_ERASE_CONFIRM:-}" == "CONFIRM_ERASE:$disk" || "${LIGHTNAS_ERASE_CONFIRM:-}" == "ERASE:$disk" ]] || die "Explicit erase confirmation missing"
+# Confirm the explicit fresh administrator before any disk changes.
+admin_name="${LIGHTNAS_INSTALL_ADMIN:-}"
+hostname_value="${LIGHTNAS_INSTALL_HOSTNAME:-lightnas}"
+if [[ -n "$admin_name" ]]; then
+  credential="${LIGHTNAS_INSTALL_PASSWORD_FILE:-}"
+  [[ -n "$credential" && -f "$credential" && ! -L "$credential" ]] || die "Administrator password file missing"
+  [[ "$(stat -c '%a' "$credential")" == 600 && "$(stat -c '%u' "$credential")" == 0 ]] || die "Password file must be root-owned mode 0600"
+  getent passwd "$admin_name" >/dev/null && die "Administrator name already belongs to a system account"
+  web_name="${hostname_value:0:32}"
+  [[ ${#web_name} -ge 2 ]] || web_name="LightNAS"
+  NODE_OPTIONS= node /opt/lightnas/scripts/lightnas-seed-installer-admin.mjs --check "$admin_name" "$web_name" "${LIGHTNAS_INSTALL_TIMEZONE:-UTC}" < "$credential" || die "Choose a new administrator (3–31 characters) and valid password"
+fi
 # Validate network configuration before any destructive operation.
 network_config="${LIGHTNAS_INSTALL_NETWORK_CONFIG:-}"
 if [[ -n "$network_config" ]]; then
@@ -98,18 +110,15 @@ if [[ -n "${LIGHTNAS_INSTALL_TIMEZONE:-}" ]]; then
   ln -sfn "/usr/share/zoneinfo/$tz" "$target/etc/localtime"
   printf '%s\n' "$tz" >"$target/etc/timezone"
 fi
-if [[ -n "${LIGHTNAS_INSTALL_ADMIN:-}" ]]; then
-  [[ "${LIGHTNAS_INSTALL_ADMIN}" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "Invalid administrator username"
-  credential="${LIGHTNAS_INSTALL_PASSWORD_FILE:-}"
-  [[ -n "$credential" && -f "$credential" && ! -L "$credential" ]] || die "Administrator password file missing"
-  [[ "$(stat -c '%a' "$credential")" == 600 && "$(stat -c '%u' "$credential")" == 0 ]] || die "Password file must be root-owned mode 0600"
-  admin_name="$LIGHTNAS_INSTALL_ADMIN"
-  if ! chroot "$target" id "$admin_name" >/dev/null 2>&1; then
-    chroot "$target" useradd -m -s /bin/bash -G sudo "$admin_name"
-  fi
-  # Never pass passwords in command arguments, logs, or environment variables.
+if [[ -n "$admin_name" ]]; then
+  [[ ! -e "$target/var/lib/lightnas/state.json" && ! -L "$target/var/lib/lightnas/state.json" ]] || die "Existing appliance setup cannot be replaced"
+  if chroot "$target" id "$admin_name" >/dev/null 2>&1; then die "Administrator name already exists in target"; fi
+  chroot "$target" useradd -m -s /bin/bash -G sudo "$admin_name"
+  # Both consumers receive the same validated protected file via stdin.
   { printf '%s:' "$admin_name"; cat "$credential"; printf '\n'; } | chroot "$target" chpasswd
+  NODE_OPTIONS= chroot "$target" runuser -u lightnas -- /usr/bin/env node /opt/lightnas/scripts/lightnas-seed-installer-admin.mjs --seed "$admin_name" "$web_name" "${LIGHTNAS_INSTALL_TIMEZONE:-UTC}" < "$credential" || die "Cannot initialize fresh web administrator"
 fi
+chroot "$target" passwd -l root >/dev/null
 # The installed appliance is headless. The installer UI belongs only to
 # the live ISO, not the installed boot target.
 chroot "$target" systemctl disable lightnas-display-console.service 2>/dev/null || true
