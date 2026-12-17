@@ -1,0 +1,38 @@
+name: Disposable LDS license mount continuity
+on:
+  push:
+    branches: [dot/verify-lds-mounted-license-continuity]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-mount:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile and test Rust client
+        run: |
+          cargo test --locked --manifest-path native/lds-mount/Cargo.toml
+          cargo build --release --locked --manifest-path native/lds-mount/Cargo.toml
+      - name: Linux FUSE mount, read and write protection
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          sudo modprobe fuse || true
+          if [ ! -c /dev/fuse ]; then
+            echo "::error::Linux FUSE device unavailable; kernel mount not qualified"
+            exit 1
+          fi
+      - name: Exercise one-click client with the real appliance mount unit
+        run: |
+          ! getent passwd lightnas
+          sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin lightnas
+          stage="$(sudo mktemp -d /opt/lightnas-lds-smoke.XXXXXX)"
+          trap 'sudo rm -rf -- "$stage"' EXIT
+          sudo chmod 0755 "$stage"
+          sudo cp -a install.sh package.json scripts src test native "$stage/"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /usr/bin/python3 "$stage/test/lds-license-mount-continuity.py" "$(command -v node)"
