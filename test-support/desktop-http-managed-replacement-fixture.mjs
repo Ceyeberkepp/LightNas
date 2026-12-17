@@ -139,6 +139,116 @@ test('managed HTTP fixture rejects stale writes and revoked grant receipt replay
     assert.equal(await readFile(join(localRoot,file),'utf8'),offline);
     assert.equal(observed().bytes,newer);
   });
+
+  await t.test('opt-in local review receipt survives restart and fails closed', async sub=>{
+    const base=await realpath(await mkdtemp(join(tmpdir(),'ln-desktop-review-receipt-')));
+    sub.after(()=>rm(base,{recursive:true,force:true}));
+    const [localRoot,stateDirectory,stagingDirectory,reviewDirectory,otherRoot]=
+      ['local','state','staging','review','other'].map(x=>join(base,x));
+    await Promise.all([localRoot,stateDirectory,stagingDirectory,reviewDirectory,otherRoot].map(x=>mkdir(x,{mode:0o700})));
+    const file='note.txt', output='Computer copy - note.txt', expectedLocal=hash(reviewBytes);
+    await writeFile(join(localRoot,file),reviewBytes,{flag:'wx',mode:0o600});
+    const args={localRoot,stateDirectory,stagingDirectory,reviewDirectory,file,expectedLocal,
+      authority:{profile:'fixture-profile',share:'verified-share',grantEpoch:'fixture-grant-1'}};
+    const saved=await (await import('../desktop/sync-review-copy.mjs')).exportDesktopLocalReviewCopy(args);
+    assert.deepEqual(saved,{status:'copied',sha256:expectedLocal});
+    const reviewPath=join(reviewDirectory,output);
+    const receiptPath=join(stateDirectory,'fixture-review-1.json');
+    const stateUrl=new URL('../desktop/sync-state.mjs',import.meta.url).href;
+    const synced=await (await import(stateUrl)).createDesktopSyncState({stateDirectory,syncRoot:localRoot,remoteIdentity:args.authority.share});
+    const side={complete:true,files:new Map([['note.txt',hash('previous synchronized bytes')]])};
+    await synced.commitVerified({expectedRevision:null,local:side,remote:side});
+    const beforeBaseline=await readFile(join(stateDirectory,'baseline.json'),'utf8');
+    const scanUrl=new URL('../desktop/sync-scan.mjs',import.meta.url).href;
+    // Dormant proof, never imported by the Desktop app. Injects an already
+    // authenticated authority supplied by the caller, never by the receipt.
+    const run=(verb,overrides={})=>{
+      const child=spawnSync(process.execPath,['--input-type=module','-e',`
+      import {createHash} from 'node:crypto';
+      import {constants} from 'node:fs';
+      import {lstat,open,realpath} from 'node:fs/promises';
+      import {join} from 'node:path';
+      import {createDesktopSyncState} from ${JSON.stringify(stateUrl)};
+      import {fingerprintDesktopRoot} from ${JSON.stringify(scanUrl)};
+      let raw='';
+      for await(const chunk of process.stdin) raw+=chunk;
+      const {verb,enabled,localRoot,stateDirectory,reviewDirectory,authority,output,expectedLocal}=JSON.parse(raw);
+      const h=x=>createHash('sha256').update(x).digest('hex');
+      const receiptPath=join(stateDirectory,'fixture-review-1.json');
+      async function verified(path,limit) {
+        const before=await lstat(path);
+        if(!before.isFile() || before.size>limit) throw Error('unavailable');
+        const fd=await open(path,constants.O_RDONLY | (constants.O_NOFOLLOW??0) | (constants.O_NONBLOCK??0));
+        try {
+          const actual=await fd.stat();
+          if(!actual.isFile() || actual.ino!==before.ino || actual.dev!==before.dev || actual.size>limit) throw Error('unavailable');
+          const data=Buffer.alloc(actual.size+1);
+          const {bytesRead}=await fd.read(data,0,data.length,0);
+          if(bytesRead!==actual.size) throw Error('unavailable');
+          return data.subarray(0,bytesRead);
+        } finally {await fd.close();}
+      }
+      async function act(){
+        if(!enabled || !authority?.profile || !authority?.share || !authority?.grantEpoch)return 'unavailable';
+        const dirs=[reviewDirectory,stateDirectory,localRoot];
+        if(!dirs.every(x=>typeof x==='string') || !(await Promise.all(dirs.map(x=>realpath(x)))).every((x,i)=>x===dirs[i]))return 'unavailable';
+        // Existing v1 sync state remains authoritative for the root/share;
+        // this independent receipt never updates its agreed file baseline.
+        await (await createDesktopSyncState({stateDirectory,syncRoot:localRoot,remoteIdentity:authority.share})).load();
+        const scope=h(JSON.stringify([authority.profile,authority.share,authority.grantEpoch,
+          localRoot,await fingerprintDesktopRoot(localRoot),reviewDirectory,await fingerprintDesktopRoot(reviewDirectory)]));
+        let record;
+        if(verb==='record'){
+          record={version:1,scope,name:output,sha256:expectedLocal};
+        } else {
+          record=JSON.parse(await verified(receiptPath,2048));
+          if(!record || Object.keys(record).length!==4 || record.version!==1 || record.scope!==scope)return 'unavailable';
+        }
+        if(typeof record.name!=='string'||!/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$/.test(record.name)||
+           typeof record.sha256!=='string'||!/^[a-f0-9]{64}$/.test(record.sha256))return 'unavailable';
+        if(h(await verified(join(reviewDirectory,record.name),16*1024*1024))!==record.sha256)return 'unavailable';
+        if(verb==='record'){
+          const fd=await open(receiptPath,'wx',0o600);
+          try {await fd.writeFile(JSON.stringify(record));await fd.sync();}
+          finally {await fd.close();}
+        }
+        return verb==='record'?'recorded':'review-copy-available';
+      }
+      console.log(await act().catch(()=> 'unavailable'));
+      `],{input:JSON.stringify({...args,verb,output,enabled:true,...overrides}),encoding:'utf8',timeout:8000});
+      assert.equal(child.status,0,child.stderr);
+      return child.stdout.trim();
+    };
+    assert.equal(run('record',{enabled:false}),'unavailable');
+    await assert.rejects(readFile(receiptPath),{code:'ENOENT'});
+    assert.equal(run('record'),'recorded');
+    assert.equal(run('record'),'unavailable','exclusive receipt cannot overwrite');
+    assert.equal(run('recover'),'review-copy-available');
+    const receipt=await readFile(receiptPath,'utf8');
+    assert.ok(!receipt.includes(reviewBytes.toString()) && !receipt.includes(base) && !receipt.includes(args.authority.share));
+    for(const [name,value] of Object.entries({profile:'other-user',share:'other-share',grantEpoch:'renewed-grant'})) {
+      assert.equal(run('recover',{authority:{...args.authority,[name]:value}}),'unavailable');
+    }
+    assert.equal(run('recover',{authority:null}),'unavailable');
+    await writeFile(join(otherRoot,output),reviewBytes,{flag:'wx',mode:0o600});
+    assert.equal(run('recover',{reviewDirectory:otherRoot}),'unavailable');
+    for(const altered of ['{invalid json',JSON.stringify({...JSON.parse(receipt),name:'../other/'+output})]){
+      await writeFile(receiptPath,altered);
+      assert.equal(run('recover'),'unavailable');
+    }
+    await writeFile(receiptPath,receipt);
+    await rm(reviewPath);
+    assert.equal(run('recover'),'unavailable');
+    const {symlink}=await import('node:fs/promises');
+    await symlink(join(otherRoot,output),reviewPath);
+    assert.equal(run('recover'),'unavailable');
+    await rm(reviewPath);
+    await writeFile(reviewPath,'changed review copy',{flag:'wx',mode:0o600});
+    assert.equal(run('recover'),'unavailable');
+    assert.equal(await readFile(join(localRoot,file),'utf8'),reviewBytes.toString());
+    assert.equal(await readFile(join(stateDirectory,'baseline.json'),'utf8'),beforeBaseline);
+    assert.equal(observed().bytes,newer);
+  });
   active=false;
   assert.equal((await send(...winner)).status,403);
   assert.equal(observed().bytes,newer);
