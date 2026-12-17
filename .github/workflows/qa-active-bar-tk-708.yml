@@ -1,0 +1,20 @@
+name: Exact active installer bar Tk smoke
+on:
+  push:
+    branches: [dot/qa-active-bar-tk-708]
+    paths: [.github/workflows/qa-active-bar-tk-708.yml]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk xdotool
+      - run: |
+          git diff --exit-code HEAD^ -- scripts test
+          python3 -m unittest discover -s test -p test_iso_gui_theme.py
+          for size in 800x600 1280x800 3840x2160; do
+            timeout 55s xvfb-run -a -s "-screen 0 ${size}x24" python3 test/iso-gui-smoke.py
+          done
