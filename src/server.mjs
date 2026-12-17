@@ -3396,5 +3396,23 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const poll = () => void refreshSignedUpdates().catch(() => {});
     setTimeout(poll, 1000).unref();
     setInterval(poll, UPDATE_CHECK_INTERVAL_MS).unref();
+    // Revalidate even with no browser session. Refresh the update feed on a
+    // tier change; never automatically install or interrupt existing workloads.
+    let lastLicenseEdition;
+    let checkingLicense = false;
+    const pollLicense = async () => {
+      if (checkingLicense || !store.state.config?.instanceId) return;
+      checkingLicense = true;
+      try {
+        const status = await licenseStatus({instanceId:store.state.config.instanceId,version:SOFTWARE_VERSION});
+        if (lastLicenseEdition !== undefined && lastLicenseEdition !== status.edition) {
+          await refreshSignedUpdates();
+        }
+        lastLicenseEdition = status.edition;
+      } finally { checkingLicense = false; }
+    };
+    const checkLicense = () => void pollLicense().catch(() => {});
+    setTimeout(checkLicense, 1000).unref();
+    setInterval(checkLicense, 30000).unref();
   });
 }

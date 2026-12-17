@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { generateKeyPairSync, createHash, sign } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 let caseNumber = 0;
-async function fixture(run) {
+async function fixture(run, live = false) {
   const dir = await mkdtemp(join(tmpdir(), 'lightnas-license-receipt-'));
   const receiptFile = join(dir, 'receipt.json');
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -14,16 +14,21 @@ async function fixture(run) {
   const saved = Object.fromEntries(['LIGHTNAS_LICENSE_RECEIPT','LIGHTNAS_LICENSE_SERVER_URL','LIGHTNAS_LICENSE_PUBLIC_KEY_PEM','LIGHTNAS_LICENSE_PUBLIC_KEY_FILE'].map(k=>[k,process.env[k]]));
   const originalFetch = globalThis.fetch;
   process.env.LIGHTNAS_LICENSE_RECEIPT = receiptFile;
-  process.env.LIGHTNAS_LICENSE_SERVER_URL = 'https://license.example.invalid/verify';
+  process.env.LIGHTNAS_LICENSE_SERVER_URL = live ? 'https://license.example.invalid/api/v1/license/verify' : 'https://license.example.invalid/verify';
   process.env.LIGHTNAS_LICENSE_PUBLIC_KEY_PEM = pem;
   process.env.LIGHTNAS_LICENSE_PUBLIC_KEY_FILE = join(dir,'nonexistent.pem');
   const module = await import(`../src/license.mjs?case=${++caseNumber}`);
   const makeReceipt = (overrides = {}) => {
-    const payload = { instanceId: 'appliance-a', edition: 'pro', expiresAt: new Date(Date.now()+60000).toISOString(), ...overrides };
+    const payload = { instanceId: 'appliance-a', licenseId:'fixture-license', edition: 'pro', expiresAt: new Date(Date.now()+60000).toISOString(), ...overrides };
     const bytes = Buffer.from(JSON.stringify(payload));
     return { payload: bytes.toString('base64url'), signature: sign(null,bytes,privateKey).toString('base64url') };
   };
-  try { await run({ ...module, receiptFile, makeReceipt }); }
+  const makeProof=(receipt,nonce,overrides={})=>{
+    const p=JSON.parse(Buffer.from(receipt.payload,'base64url').toString('utf8'));
+    const bytes=Buffer.from(JSON.stringify({instanceId:p.instanceId,licenseId:p.licenseId,edition:'community',features:{},reason:'revoked',nonce,replaces:createHash('sha256').update(receipt.payload+'.'+receipt.signature).digest('hex'),expiresAt:new Date(Date.now()+300000).toISOString(),...overrides}));
+    return {payload:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')};
+  };
+  try { await run({ ...module, receiptFile, makeReceipt, makeProof }); }
   finally {
     globalThis.fetch = originalFetch;
     for (const [k,v] of Object.entries(saved)) if(v===undefined) delete process.env[k]; else process.env[k]=v;
@@ -134,3 +139,56 @@ test('deadline remains active while the license response body stalls', async () 
     assert.equal((await status(ctx)).productionAllowed, false);
   } finally { globalThis.setTimeout = originalSetTimeout; }
 }));
+
+test('confirmed revocation downgrades Enterprise and persists across restart', async () => fixture(async ctx => {
+  const receipt = ctx.makeReceipt({edition:'enterprise',features:{support:true,distributed_lds:true}});
+  await writeFile(ctx.receiptFile,JSON.stringify(receipt));
+  let calls=0;
+  globalThis.fetch=async(url,options)=>{
+    calls++;
+    assert.equal(String(url),'https://license.example.invalid/api/v1/license/status');
+    assert.equal(options.headers.Authorization, 'Bearer '+receipt.payload+'.'+receipt.signature);
+    assert.equal(options.redirect,'error');
+    return Response.json({status:'revoked',proof:ctx.makeProof(receipt,JSON.parse(options.body).nonce)});
+  };
+  const result=await status(ctx);
+  assert.equal(result.edition,'community');
+  assert.equal(result.enterpriseUseAllowed,false);
+  assert.equal(result.supportAvailable,false);
+  assert.deepEqual(result.features,{});
+  await assert.rejects(ctx.supportAuthorization({instanceId:'appliance-a'}),/entitlement/);
+  const restarted=await import('../src/license.mjs?case='+ ++caseNumber);
+  assert.equal((await status(restarted)).edition,'community');
+  assert.equal(calls,1);
+},true));
+
+test('outage, server error and missing status route are not revocation', async () => fixture(async ctx => {
+  await writeFile(ctx.receiptFile,JSON.stringify(ctx.makeReceipt({edition:'enterprise'})));
+  for (const response of [503,404,401,410]) {
+    globalThis.fetch=async()=>new Response(null,{status:response});
+    assert.equal((await status(ctx)).edition,'enterprise');
+  }
+  globalThis.fetch=async()=>{throw Error('offline');};
+  assert.equal((await status(ctx)).edition,'enterprise');
+  await assert.rejects(readFile(ctx.receiptFile+'.revoked'),{code:'ENOENT'});
+},true));
+
+test('successful status is cached and a replacement receipt is checked independently', async () => fixture(async ctx => {
+  await writeFile(ctx.receiptFile,JSON.stringify(ctx.makeReceipt({edition:'enterprise'})));
+  let calls=0;
+  globalThis.fetch=async()=>{calls++;return Response.json({status:'active'});};
+  assert.equal((await status(ctx)).edition,'enterprise');
+  assert.equal((await status(ctx)).edition,'enterprise');
+  assert.equal(calls,1);
+  await writeFile(ctx.receiptFile,JSON.stringify(ctx.makeReceipt({edition:'enterprise',licenseId:'replacement'})));
+  assert.equal((await status(ctx)).edition,'enterprise');
+  assert.equal(calls,2);
+},true));
+
+test('signed downgrade for a different nonce does not revoke the receipt',async()=>fixture(async ctx=>{
+ const receipt=ctx.makeReceipt({edition:'enterprise'});
+ await writeFile(ctx.receiptFile,JSON.stringify(receipt));
+ globalThis.fetch=async()=>Response.json({status:'revoked',proof:ctx.makeProof(receipt,'0'.repeat(64))});
+ assert.equal((await status(ctx)).edition,'enterprise');
+ await assert.rejects(readFile(ctx.receiptFile+'.revoked'),{code:'ENOENT'});
+},true));
