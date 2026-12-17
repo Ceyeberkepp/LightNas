@@ -2692,7 +2692,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     const [system, filesystems] = await Promise.all([getSystemSnapshot(), getFilesystems()]);
     const storage = overviewStorageCache || quickStorageSummary(filesystems);
     if (!overviewStorageCache || Date.now() - overviewStorageCacheAt >= OVERVIEW_STORAGE_TTL_MS) warmOverviewStorage();
-    const canBrand = await brandingUnlocked();
+    const premiumFeatures=(await appliancePremiumEntitlements()).features;
+    const canBrand=premiumFeatures.branding;
     return send(res, 200, {
       appliance: {
         deviceName: isAdmin || account.showDeviceName ? store.state.config.deviceName : '',
@@ -2704,6 +2705,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
         online: true,
         ...publicBranding(canBrand ? store.state.config : undefined),
         brandingUnlocked: canBrand,
+        premiumFeatures,
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
         ...(!context.apiToken ? {regional:validatedRegional(account.regional) ?? defaultRegional} : {}),
