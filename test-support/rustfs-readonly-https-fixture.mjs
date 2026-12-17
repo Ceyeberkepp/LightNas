@@ -18,7 +18,7 @@ const fixtureOnly=Buffer.from('synthetic LightNAS isolated S3 recovery evidence'
 const secureToken='fixture-secure-recovery-2026';
 const credentials={accessKeyId:'recoveryread',secretAccessKey:secureToken};
 const admin={accessKeyId:'fixtures3root',secretAccessKey:'fixture-s3-root-2026'};
-const destination={region:'us-east-1',bucket:'recovery-fixture',prefix:'test-recovery',ownerAccountId:'123456789012'};
+const destination={region:'us-east-1',bucket:'recovery-fixture',prefix:'test-recovery'};
 const seen=[];
 const proxy=tls({key,cert},(req,res)=>{
   seen.push([req.method,req.url]);
@@ -57,7 +57,6 @@ try {
     LIGHTNAS_S3_BACKUP_REGION:destination.region,
     LIGHTNAS_S3_BACKUP_BUCKET:destination.bucket,
     LIGHTNAS_S3_BACKUP_PREFIX:destination.prefix,
-    LIGHTNAS_S3_BACKUP_OWNER:destination.ownerAccountId,
     LIGHTNAS_S3_BACKUP_ACCESS_KEY_ID:credentials.accessKeyId,
     LIGHTNAS_S3_BACKUP_SECRET_ACCESS_KEY:credentials.secretAccessKey,
   };
