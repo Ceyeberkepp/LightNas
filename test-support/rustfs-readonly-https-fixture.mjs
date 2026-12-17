@@ -66,7 +66,7 @@ try {
   await once(appliance.listen(0,'127.0.0.1'),'listening');
   const origin='https://127.0.0.1:'+appliance.address().port;
   const setup=await fetch(origin+'/api/setup',{method:'POST',headers:{'X-LightNAS-Request':'1','content-type':'application/json'},
-    body:JSON.stringify({deviceName:'RustFS recovery QA',username:'owner',password:'RustFS-fixture-24!',timezone:'UTC'})});
+    body:JSON.stringify({deviceName:'rustfs-recovery-qa',username:'owner',password:'RustFS-fixture-24!',timezone:'UTC'})});
   assert.equal(setup.status,201);
   const cookie=setup.headers.getSetCookie().map(v=>v.split(';')[0]).join('; ');
   const api=(path,data,authorized=true)=>fetch(origin+'/api/backups/s3/'+path,{method:'POST',
