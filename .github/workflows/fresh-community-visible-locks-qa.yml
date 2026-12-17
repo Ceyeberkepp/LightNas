@@ -1,0 +1,29 @@
+name: Browser qualification for fresh Community visible locks
+on:
+  push:
+    branches: [dot/test-fresh-community-visible-locks]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
+      - name: Set up isolated browser test dependencies
+        run: |
+          npm --prefix "$RUNNER_TEMP/ln-browser" install --no-audit --no-fund --no-package-lock playwright@1.57.0
+          echo "LIGHTNAS_QA_PLAYWRIGHT=$RUNNER_TEMP/ln-browser/node_modules/playwright" >> "$GITHUB_ENV"
+          if c=$(command -v google-chrome); then
+            echo "LIGHTNAS_QA_CHROME=$c" >> "$GITHUB_ENV"
+          else
+            "$RUNNER_TEMP/ln-browser/node_modules/.bin/playwright" install --with-deps chromium
+          fi
+      - name: Exercise actual Community and paid Support UI over private TLS
+        run: node --test --test-reporter=tap test/fresh-community-enterprise-browser.test.mjs
