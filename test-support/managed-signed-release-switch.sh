@@ -16,7 +16,9 @@ root=$(mktemp -d "$RUNNER_TEMP/lightnas-managed-switch.XXXXXXXX")
 [[ $root =~ ^/[a-zA-Z0-9_./-]+$ ]]
 unit="lightnas-qa-switch-${root##*.}.service"
 definition="/run/systemd/system/$unit"
-test ! -e "$definition"
+boot_unit="${unit%.service}-boot.service"
+boot_definition="/run/systemd/system/$boot_unit"
+test ! -e "$definition" && test ! -e "$boot_definition"
 cleanup() {
   local exit_code=$?
   trap - EXIT
@@ -24,9 +26,10 @@ cleanup() {
   if (( exit_code != 0 )); then sudo journalctl --no-pager -n 80 -u "$unit"; fi
   if [[ -n ${fixture_pid:-} ]]; then kill "$fixture_pid" 2>/dev/null; wait "$fixture_pid" 2>/dev/null; fi
   sudo systemctl stop "$unit" >/dev/null 2>&1
-  sudo rm -f -- "$definition"
+  sudo systemctl stop "$boot_unit" >/dev/null 2>&1
+  sudo rm -f -- "$definition" "$boot_definition"
   sudo systemctl daemon-reload
-  sudo systemctl reset-failed "$unit" >/dev/null 2>&1
+  sudo systemctl reset-failed "$unit" "$boot_unit" >/dev/null 2>&1
   rm -rf -- "$root"
   exit "$exit_code"
 }
@@ -177,13 +180,20 @@ unit = os.environ['QA_UNIT']
 mode = sys.argv[1]
 
 def verify(path):
-    subprocess.run(['sudo','systemctl','restart',unit], check=True, timeout=20)
+    if mode == 'boot':
+        assert path == root/'slots/blue'
+        assert os.readlink(root/'active') == 'slots/blue'
+        assert (root/'pending.json').is_file()
+        assert subprocess.check_output(['systemctl','show','-p','MainPID','--value',unit]).strip() == b'0'
+        print('PASS boot selected previous slot before starting HTTPS with journal still pending', flush=True)
+    action = 'start' if mode == 'boot' else 'restart'
+    subprocess.run(['sudo','systemctl',action,unit], check=True, timeout=20)
     subprocess.run(['bash',str(root/'verify-service.sh'),str(path)], check=True,timeout=60)
     if mode == 'interrupt':
         os.kill(os.getpid(), signal.SIGKILL)
 
 switch = ReleaseSwitch(root, verify)
-if mode == 'recover':
+if mode == 'boot':
     assert switch.recover_if_pending() == 'slots/blue'
     assert switch.recover_if_pending() is None
 else:
@@ -196,7 +206,29 @@ set -e
 test "$rc" = 137
 test -f "$root/pending.json"
 verify_existing "$root/slots/green"
-python3 "$root/control.py" recover
+# Model a cold service start without rebooting the runner. Only the isolated
+# boot orchestrator may start the appliance here; it recovers and probes first.
+sudo systemctl stop "$unit"
+test "$(systemctl show --property=MainPID --value "$unit")" = 0
+test "$(readlink "$root/active")" = slots/green
+python=$(realpath -- "$(command -v python3)")
+printf 'QA_ROOT=%s\nQA_UNIT=%s\nQA_PORT=%s\nQA_PASSWORD=%s\nPYTHONPATH="%s"\n' \
+  "$QA_ROOT" "$QA_UNIT" "$QA_PORT" "$QA_PASSWORD" "$PYTHONPATH" > "$root/boot.env"
+cat > "$root/boot.service" <<UNIT
+[Unit]
+Description=Disposable LightNAS boot recovery fixture
+
+[Service]
+Type=oneshot
+User=$runner
+EnvironmentFile=$root/boot.env
+ExecStart=$python -B $root/control.py boot
+TimeoutStartSec=120
+UNIT
+sudo install -m 0644 "$root/boot.service" "$boot_definition"
+sudo systemctl daemon-reload
+sudo systemctl start "$boot_unit"
+sudo journalctl --no-pager -u "$boot_unit" | grep -F 'PASS boot selected previous slot before starting HTTPS with journal still pending'
 test ! -e "$root/pending.json"
 verify_existing "$root/slots/blue"
 python3 "$root/control.py" commit
