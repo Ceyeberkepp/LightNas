@@ -24,10 +24,12 @@ export function createClusterInventoryRegistry({audience,challenges,getEnrollmen
   const exchange=createInventoryExchange({audience,challenges,getEnrollment,clock});
   return {
     issue:exchange.issue,
-    async submit(value,report) {
+    async submit(value,report,identity) {
       const pending=await challenges.lookup(value);
-      if (!pending || pending.audience!==audience) return false;
-      const before=activeKey(await getEnrollment(pending.nodeId),pending.nodeId);
+      if (!pending || pending.audience!==audience || (identity && pending.nodeId!==identity.nodeId)) return false;
+      const row=await getEnrollment(pending.nodeId);
+      if (identity && row?.generation!==identity.generation) return false;
+      const before=activeKey(row,pending.nodeId);
       if (!before) return false;
       const snapshot=await exchange.accept(value,report);
       if (!snapshot) return false;
