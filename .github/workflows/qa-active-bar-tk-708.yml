@@ -11,9 +11,11 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
       - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk xdotool
       - run: |
-          git diff --exit-code HEAD^ -- scripts test
+          git diff --exit-code 47922ca733b33368b556d8b679a4bdacfa63a5a5 -- scripts test
           python3 -m unittest discover -s test -p test_iso_gui_theme.py
           for size in 800x600 1280x800 3840x2160; do
             timeout 55s xvfb-run -a -s "-screen 0 ${size}x24" python3 test/iso-gui-smoke.py
