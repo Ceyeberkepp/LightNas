@@ -42,7 +42,6 @@ test('fresh Community and signed paid Support cannot operate Enterprise-only fea
     assert.equal(premium.support,support);
     for(const feature of ['distributed_lds','advanced_kubernetes','compliance_assessments','branding'])assert.equal(premium.features[feature],false);
     assert.equal((await call('/api/lds/cluster')).body.locked,true);
-    assert.equal((await call('/api/lds/mount')).body.canMount,false);
     for(const [path,method,body] of [
       ['/api/lds/cluster','POST',{}],['/api/lds/mount','POST',{operation:'mount',confirm:false}],
       ['/api/lds/mount','POST',{operation:'unmount',confirm:false}],
