@@ -14,6 +14,7 @@ on:
       - 'scripts/provision-control-center.py'
       - 'test/test_control_center_provisioning.py'
       - 'test/iso-qemu-install.py'
+      - 'test/iso-qemu-gui-dwell.py'
       - 'scripts/lightnas-network-*.py'
       - 'scripts/lightnas-network-wizard.sh'
       - 'public/assets/lightnas-logo.png'
@@ -44,7 +45,7 @@ jobs:
           set -Eeuo pipefail
           bash -n iso/build.sh scripts/lightnas-network-wizard.sh scripts/lightnas-native-install.sh scripts/lightnas-native-wizard.sh
           python3 -m py_compile scripts/lightnas-network-setup.py scripts/lightnas-network-gui.py scripts/lightnas-guided-installer.py scripts/lightnas-install-network.py
-          python3 -m py_compile test/iso-qemu-install.py
+          python3 -m py_compile test/iso-qemu-install.py test/iso-qemu-gui-dwell.py
           python3 -m unittest discover -s test -p 'test_iso_network_stage.py'
           python3 -m unittest discover -s test -p 'test_control_center_provisioning.py'
           grep -q -- '--debian-installer false' iso/build.sh
@@ -56,12 +57,19 @@ jobs:
           grep -q 'dpkg-query -S' iso/build.sh
       - name: Install graphical smoke-test dependencies
         run: sudo apt-get update && sudo apt-get install -y xvfb python3-tk xdotool dosfstools
+      - name: Verify installer text contrast in both themes
+        run: python3 -m unittest discover -s test -p 'test_iso_gui_theme.py'
+      - name: Check graphical interruption and disk-confirmation handoff
+        run: python3 -m unittest discover -s test -p 'test_iso_gui_session.py'
       - name: Verify FAT32 EFI formatting against installer label
         run: bash test/check-efi-fat-label.sh
       - name: Verify installer artwork and real GUI navigation
         run: |
           timeout 45s xvfb-run -a -s '-screen 0 1280x800x24' python3 test/iso-gui-smoke.py
           timeout 45s xvfb-run -a -s '-screen 0 800x600x24' python3 test/iso-gui-smoke.py
+          for resolution in 1920x1080 2560x1440 3840x2160; do
+            timeout 45s xvfb-run -a -s "-screen 0 ${resolution}x24" python3 test/iso-gui-smoke.py
+          done
   iso:
     needs: [validate]
     if: always() && (github.event_name != 'pull_request' || needs.validate.result == 'success')
@@ -75,7 +83,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             debootstrap xorriso squashfs-tools debian-archive-keyring cpio curl \
-            qemu-system-x86 ovmf xvfb python3-tk xdotool dosfstools python3-pexpect
+            qemu-system-x86 ovmf xvfb python3-tk xdotool dosfstools python3-pexpect python3-pil tesseract-ocr tesseract-ocr-eng
           curl -fsSLo /tmp/live-build.deb \
             https://deb.debian.org/debian/pool/main/l/live-build/live-build_20250505+deb13u1_all.deb
           echo "58e09779881cbcc631c49ceb703413e0247a87db01823e597b2a1c40a2afd8f4  /tmp/live-build.deb" | sha256sum -c -
@@ -245,6 +253,7 @@ jobs:
             cmp /tmp/lightnas-iso/isolinux/splash.png .iso-build/lightnas-splash.png
           fi
           echo "Graphical installer is the configured first boot entry."
+          python3 test/verify-iso-keyboard-menu.py /tmp/lightnas-iso
           echo "All universal LightNAS installer modes are present."
 
       - name: UEFI boot smoke test
@@ -318,7 +327,49 @@ jobs:
 
       - name: Full native install, disk reboot and HTTPS qualification
         run: |
+          python3 -m unittest discover -s test -p 'test_iso_serial_capture.py'
+          python3 -m unittest discover -s test -p 'test_iso_kernel_rollover.py'
           timeout 1800s python3 test/iso-qemu-install.py dist/LightNAS-amd64.iso
+
+      - name: Booted keyboard-only installer preview (no disk writes)
+        id: keyboard-preview
+        run: |
+          cd "${{ github.workspace }}"
+          digest="$(awk '{print $1}' dist/LightNAS-amd64.iso.sha256)"
+          timeout 450s /usr/bin/python3 test/iso-qemu-gui-dwell.py dist/LightNAS-amd64.iso "$digest" keyboard-evidence --keyboard-preview
+
+      - uses: actions/upload-artifact@v6
+        if: failure() && steps.keyboard-preview.outcome == 'failure'
+        with:
+          name: LightNAS-keyboard-installer-failure
+          path: keyboard-evidence/
+          retention-days: 3
+
+      - name: Booted graphical multi-drive RAID preview (no disk writes)
+        id: raid-gui
+        run: |
+          digest="$(cut -d ' ' -f 1 dist/LightNAS-amd64.iso.sha256)"
+          timeout 650s /usr/bin/python3 test/iso-qemu-gui-dwell.py dist/LightNAS-amd64.iso "$digest" raid-gui-evidence --raid-preview
+
+      - uses: actions/upload-artifact@v6
+        if: failure() && steps.raid-gui.outcome == 'failure'
+        with:
+          name: LightNAS-multidrive-raid-preview-failure
+          retention-days: 3
+          path: raid-gui-evidence/
+
+      - name: Booted graphical installer dwell, disk reboot and HTTPS
+        id: live-gui
+        run: |
+          digest="$(cut -d ' ' -f 1 dist/LightNAS-amd64.iso.sha256)"
+          timeout 2400s /usr/bin/python3 test/iso-qemu-gui-dwell.py dist/LightNAS-amd64.iso "$digest" gui-evidence
+
+      - uses: actions/upload-artifact@v6
+        if: failure() && steps.live-gui.outcome == 'failure'
+        with:
+          name: LightNAS-graphical-installer-failure
+          retention-days: 3
+          path: gui-evidence/
 
       - uses: actions/upload-artifact@v6
         if: success()

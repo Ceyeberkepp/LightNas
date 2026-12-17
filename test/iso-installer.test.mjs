@@ -71,3 +71,17 @@ test('VirtualBox kiosk has a software rendering fallback instead of a black Chro
   assert.match(iso, /--disable-gpu-compositing/);
   assert.match(iso, /virtualbox-guest-x11/);
 });
+
+
+test('BIOS and UEFI native menus offer a keyboard installer that bypasses graphics', async () => {
+  const iso = await readFile(new URL('../iso/build.sh', import.meta.url), 'utf8');
+  for (const [delimiter, loader] of [['NATIVE_GRUB', 'linux'], ['NATIVE_BIOS', 'APPEND']]) {
+    const start = loader === 'linux' ? "<<'NATIVE_GRUB'\n" : '<<NATIVE_BIOS\n';
+    const block = iso.split(start)[1]?.split('\n'+delimiter)[0];
+    assert.ok(block, 'Missing keyboard mode for '+loader);
+    const keyboard = block.split('lightnas-native-keyboard').at(-1);
+    assert.match(keyboard, new RegExp('\\b'+loader+' .*nomodeset .*lightnas[.]installer=1 lightnas[.]installer_ui=keyboard'));
+    const defaultEntry = block.split('lightnas-native-keyboard')[0];
+    assert.doesNotMatch(defaultEntry, /installer_ui=keyboard/);
+  }
+});

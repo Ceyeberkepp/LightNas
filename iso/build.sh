@@ -1048,11 +1048,57 @@ fi
 # Debian live-build can fetch a newer linux-image during the binary stage.
 # Build the ZFS module against the currently installed kernel/headers in the
 # live root *before* squashfs is created, never against an orphaned old kernel.
+# BEGIN LIGHTNAS BUILD-ONLY KERNEL SELECTION
+normalize_live_boot_kernel() {
+  local boot_dir="$1" modules_dir="$2" dependency selected image release owner expected meta headers status
+  local -a obsolete=()
+  meta="$(dpkg-query -W -f='${Depends}' linux-image-amd64)" || return 1
+  dependency="$(grep -oE 'linux-image-[0-9][A-Za-z0-9.+~-]*-amd64' <<<"$meta" | sort -u)" || return 1
+  [[ "$dependency" =~ ^linux-image-[0-9][A-Za-z0-9.+~-]*-amd64$ ]] || return 1
+  selected="${dependency#linux-image-}"
+  [[ -s "$boot_dir/vmlinuz-$selected" && -d "$modules_dir/$selected" ]] || {
+    echo "ERROR: Debian kernel metapackage has no matching boot image/modules: $selected" >&2
+    return 1
+  }
+  for image in "$boot_dir"/vmlinuz-*; do
+    [[ -f "$image" ]] || continue
+    release="${image##*/vmlinuz-}"
+    [[ "$release" == "$selected" ]] && continue
+    expected="linux-image-$release"
+    [[ "$expected" =~ ^linux-image-[0-9][A-Za-z0-9.+~-]*-amd64$ ]] || return 1
+    owner="$(dpkg-query -S "$image")" || return 1
+    [[ "$owner" == "$expected: $image" || "$owner" == "$expected:amd64: $image" ]] || return 1
+    # The matching old headers can depend on the signed OR unsigned old
+    # image. Remove those exact headers first so cleanup cannot pull in
+    # their unsigned alternative. Never add packages in this step.
+    headers="linux-headers-$release"
+    status="$(dpkg-query -W -f='${db:Status-Status}' "$headers" 2>/dev/null || true)"
+    if [[ "$status" == installed ]]; then obsolete+=("$headers"); fi
+    obsolete+=("$expected")
+  done
+  if (( ${#obsolete[@]} > 0 )); then
+    echo "Removing superseded kernel packages from the ISO build root: ${obsolete[*]}" >&2
+    # dpkg operates only on these exact names. A dependency conflict
+    # aborts the build instead of resolving via a different kernel.
+    DEBIAN_FRONTEND=noninteractive dpkg --purge "${obsolete[@]}" >&2 || return 1
+  fi
+  local -a remaining=()
+  for image in "$boot_dir"/vmlinuz-*; do [[ ! -f "$image" ]] || remaining+=("$image"); done
+  if [[ "${#remaining[@]}" != 1 || "${remaining[0]:-}" != "$boot_dir/vmlinuz-$selected" ]]; then
+    echo "ERROR: Expected a single live boot kernel after package cleanup." >&2
+    return 1
+  fi
+  printf '%s
+' "$selected"
+}
+# END LIGHTNAS BUILD-ONLY KERNEL SELECTION
+
 echo "=== Synchronizing Debian kernel and ZFS DKMS inside live root ==="
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y linux-image-amd64 linux-headers-amd64 zfs-dkms
-kernel_version="$(find /lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -1)"
-[[ -n "$kernel_version" ]] || { echo "ERROR: No kernel module tree installed" >&2; exit 1; }
+# A mirror rollover during this same build can install a second kernel.
+# live-build's GRUB step expects one /boot/vmlinuz-* in this build chroot.
+kernel_version="$(normalize_live_boot_kernel /boot /lib/modules)"
 for module in ext4 fat vfat; do
   modinfo -k "$kernel_version" "$module" >/dev/null 2>&1 || {
     echo "ERROR: $module module not installed for live kernel $kernel_version" >&2
@@ -1066,57 +1112,12 @@ modinfo -k "$kernel_version" zfs >/dev/null || {
   exit 1
 }
 echo "Matched kernel storage modules: $kernel_version"
-echo
-echo "=== Verifying LightNAS ZFS kernel support ==="
-
-ZFS_OK=0
-
-for kdir in /lib/modules/*; do
-  [ -d "$kdir" ] || continue
-
-  kernel="$(basename "$kdir")"
-
-  echo "Kernel found: ${kernel}"
-
-  depmod -a "$kernel"
-
-  if modinfo -k "$kernel" zfs >/dev/null 2>&1; then
-    echo "ZFS module found for kernel ${kernel}"
-
-    modinfo -k "$kernel" zfs |
-      grep -E '^(filename|version|vermagic):' || true
-
-    ZFS_OK=1
-  else
-    echo "ERROR: No ZFS module for kernel ${kernel}" >&2
-  fi
-done
-
-if [ "$ZFS_OK" -ne 1 ]; then
-  echo >&2
-  echo "==================================================" >&2
-  echo "LIGHTNAS ISO BUILD FAILED" >&2
-  echo "ZFS kernel module was not built." >&2
-  echo "The ISO will NOT be published." >&2
-  echo "==================================================" >&2
+# The packaged initramfs and kernel must both come from this same release.
+update-initramfs -u -k "$kernel_version"
+[[ -s "/boot/initrd.img-$kernel_version" ]] || {
+  echo "ERROR: initramfs missing for live kernel $kernel_version" >&2
   exit 1
-fi
-
-#
-# Regenerate initramfs after ZFS/DKMS installation.
-#
-echo
-echo "=== Rebuilding initramfs ==="
-
-for kdir in /lib/modules/*; do
-  [ -d "$kdir" ] || continue
-
-  kernel="$(basename "$kdir")"
-
-  echo "Updating initramfs for ${kernel}"
-
-  update-initramfs -u -k "$kernel"
-done
+}
 
 #
 # NetworkManager is the LightNAS host networking engine.
@@ -1289,9 +1290,14 @@ for cfg in binary/boot/grub/grub.cfg binary/boot/grub/loopback.cfg; do
     tmp="$(mktemp)"
     cat >"$tmp" <<'NATIVE_GRUB'
 set default=0
-set timeout=2
+set timeout_style=menu
+set timeout=8
 menuentry "Install LightNAS" --id=lightnas-native-live {
   linux /live/vmlinuz boot=live components systemd.unit=multi-user.target quiet lightnas.installer=1
+  initrd /live/initrd.img
+}
+menuentry "Install LightNAS (Keyboard Mode)" --id=lightnas-native-keyboard {
+  linux /live/vmlinuz boot=live components nomodeset systemd.unit=multi-user.target lightnas.installer=1 lightnas.installer_ui=keyboard
   initrd /live/initrd.img
 }
 NATIVE_GRUB
@@ -1300,7 +1306,7 @@ NATIVE_GRUB
     initrd="$(find binary/live -maxdepth 1 -name 'initrd*' -printf '%f\n' | head -1)"
     [[ -n "$kernel" && -n "$initrd" ]] || exit 1
     sed -i "s|/live/vmlinuz |/live/$kernel |; s|/live/initrd.img|/live/$initrd|" "$tmp"
-    sed -E '/^set default=/d; /^set timeout=/d' "$cfg" >>"$tmp"
+    sed -E '/^set default=/d; /^set timeout=/d; /^set timeout_style=/d' "$cfg" >>"$tmp"
     mv "$tmp" "$cfg"
   }
 done
@@ -1313,13 +1319,17 @@ for cfg in binary/isolinux/isolinux.cfg binary/syslinux/syslinux.cfg; do
   cat >"$tmp" <<NATIVE_BIOS
 DEFAULT lightnas-native-live
 PROMPT 0
-TIMEOUT 20
+TIMEOUT 80
 LABEL lightnas-native-live
   MENU LABEL ^Install LightNAS
   KERNEL /live/$kernel
   APPEND initrd=/live/$initrd boot=live components systemd.unit=multi-user.target quiet lightnas.installer=1
+LABEL lightnas-native-keyboard
+  MENU LABEL Install LightNAS (Keyboard Mode)
+  KERNEL /live/$kernel
+  APPEND initrd=/live/$initrd boot=live components nomodeset systemd.unit=multi-user.target lightnas.installer=1 lightnas.installer_ui=keyboard
 NATIVE_BIOS
-  sed -E '/^[[:space:]]*(DEFAULT|default|menu default)[[:space:]]/Id' "$cfg" >>"$tmp"
+  sed -E '/^[[:space:]]*(default|menu default|timeout|prompt)[[:space:]]/Id' "$cfg" >>"$tmp"
   mv "$tmp" "$cfg"
 done
 if [[ -d binary/isolinux ]]; then

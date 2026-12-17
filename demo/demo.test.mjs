@@ -63,6 +63,11 @@ test('Home page shows normal login form and publicly labeled demo roles',async()
   assert.match(html,/id="login-form"/);
   assert.match(html,/data-demo-username="demo-admin"/);
   assert.match(html,/data-demo-username="demo-user"/);
+  const login=html.match(/<form\b[^>]*\bid="login-form"[^>]*>[\s\S]*?<\/form>/)?.[0];
+  assert.ok(login,'missing login form');
+  assert.equal((login.match(/data-demo-username=/g)||[]).length,2);
+  assert.equal((html.match(/data-demo-username=/g)||[]).length,2);
+  assert.match(login,/<input\b(?=[^>]*name="username")(?=[^>]*autocomplete="off")(?=[^>]*aria-describedby="login-setup-notice")[^>]*>/);
   assert.match(html,/Never enter your real password/);
   assert.match(html,/Demo account sign-in/);
   assert.doesNotMatch(html,/auto.login|automatic sign.in/i);

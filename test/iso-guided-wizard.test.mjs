@@ -74,11 +74,14 @@ test('native installation verifies ext4/vfat kernel support before erasing the d
 test('installer defaults to light mode and shows real filesystem copy progress', () => {
   assert.match(wizard, /def __init__\(self, root, theme="light", initial=None\)/);
   assert.match(wizard, /self\.progress_label\.configure\(text="Installation started/);
-  assert.match(wizard, /value\.startswith\("LIGHTNAS_STAGE:"\)/);
-  assert.match(installer, /LIGHTNAS_STAGE:Mounting the newly formatted partitions/);
-  assert.match(installer, /LIGHTNAS_STAGE:Copying LightNAS system files/);
+  assert.match(wizard, /self\.update_install_progress\(value\)/);
+  assert.match(wizard, /tag != "LIGHTNAS_STAGE"/);
+  assert.match(wizard, /progress_bar\.configure\(value=stage - 1\)/);
+  assert.match(wizard, /progress_bar\.configure\(value=INSTALL_STAGES\)/);
+  assert.match(installer, /stage 2 "Mounting the newly formatted partitions/);
+  assert.match(installer, /stage 3 "Copying LightNAS system files/);
   assert.match(installer, /--out-format="Copying %n"/);
-  assert.match(installer, /LIGHTNAS_STAGE:Filesystem copy completed/);
+  assert.match(installer, /stage 4 "Filesystem copy completed/);
 });
 
 

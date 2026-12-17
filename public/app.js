@@ -2773,6 +2773,8 @@ function settingsView() {
         <div class="settings-card-head"><div><span class="eyebrow">GENERAL</span><h2>Appliance identity & branding</h2><p class="muted">Use either a text logo or a picture logo, then match the interface color to your brand.</p></div>${settingsCollapseButton('general','Appliance identity & branding')}</div>
         <div class="settings-section-body" ${settingsSectionCollapsed('general') ? 'hidden' : ''}>
         <div class="settings-general-grid branding-settings-grid">
+          ${appliance.installedHostname ? `<label>Installed hostname<input value="${escapeHtml(appliance.installedHostname)}" readonly><small>Short system name selected during installation.</small></label>` : ''}
+          ${appliance.installedFqdn ? `<label>Installed full hostname (FQDN)<input value="${escapeHtml(appliance.installedFqdn)}" readonly><small>Full name recorded at installation. This does not verify DNS.</small></label>` : ''}
           <label>Device name<input name="deviceName" value="${escapeHtml(appliance.deviceName)}" required minlength="2" maxlength="32" autocomplete="off"><small>System name shown in administration views.</small></label>
           <label>Logo type<select name="logoMode"><option value="text" ${appliance.logoMode !== 'picture' ? 'selected' : ''}>Text logo</option><option value="picture" ${appliance.logoMode === 'picture' ? 'selected' : ''}>Picture logo</option></select><small>Only one logo type is displayed at a time.</small></label>
           <label data-text-logo-field>Brand name<input name="brandName" value="${escapeHtml(appliance.brandName || 'LightNAS')}" minlength="2" maxlength="32" autocomplete="off" placeholder="LightNAS"><small>Shown only when Text logo is selected.</small></label>
@@ -4640,7 +4642,24 @@ async function submitAuth(form, path) {
     if (path === '/api/login') data.mfaMethod = $('#login-mfa')?.dataset.method || '';
     await request(path, { method: 'POST', body: JSON.stringify(data) });
     await showConsole();
+    if (path === '/api/login') {
+      const notice = $('#login-setup-notice');
+      notice.textContent = '';
+      notice.classList.add('hidden');
+    }
   } catch (problem) {
+    // Only the appliance's specific setup conflict indicates a stale form.
+    // Other 409 responses and setup validation failures stay on this form.
+    if (path === '/api/setup' && problem.status === 409
+        && problem.payload?.error === 'This appliance is already configured.') {
+      form.elements.password.value = '';
+      form.elements.confirmPassword.value = '';
+      showAuth('login');
+      const notice = $('#login-setup-notice');
+      notice.classList.remove('hidden');
+      notice.textContent = 'Setup is complete. Sign in with the administrator username and password you already set.';
+      return;
+    }
     if (path === '/api/login' && problem.payload?.mfaRequired) {
       const methods = Array.isArray(problem.payload.methods) ? problem.payload.methods : [];
       setLoginMethods(methods);

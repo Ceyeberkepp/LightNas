@@ -3,6 +3,13 @@
 set -Eeuo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 die() { echo "LightNAS installer: $*" >&2; exit 1; }
+stage() {
+  if [[ "${LIGHTNAS_INSTALL_GUI_PROGRESS:-}" == 1 ]]; then
+    printf 'LIGHTNAS_STAGE:%s:%s\n' "$1" "$2"
+  elif [[ "${3:-}" == terminal ]]; then
+    printf 'LIGHTNAS_STAGE:%s\n' "$2"
+  fi
+}
 [[ $EUID == 0 ]] || die "Root privileges required"
 # A graphical Xorg crash must never allow a second installer to erase the disk
 # while the first installation continues in the background.
@@ -15,6 +22,18 @@ disk="$(readlink -f "$1")"
 [[ "$(lsblk -dn -o RO "$disk" | xargs)" == 0 ]] || die "Read-only disk"
 (( $(blockdev --getsize64 "$disk") >= 37580963840 )) || die "At least 35 GiB is required"
 [[ "${LIGHTNAS_ERASE_CONFIRM:-}" == "CONFIRM_ERASE:$disk" || "${LIGHTNAS_ERASE_CONFIRM:-}" == "ERASE:$disk" ]] || die "Explicit erase confirmation missing"
+# Confirm the explicit fresh administrator before any disk changes.
+admin_name="${LIGHTNAS_INSTALL_ADMIN:-}"
+hostname_value="${LIGHTNAS_INSTALL_HOSTNAME:-lightnas}"
+if [[ -n "$admin_name" ]]; then
+  credential="${LIGHTNAS_INSTALL_PASSWORD_FILE:-}"
+  [[ -n "$credential" && -f "$credential" && ! -L "$credential" ]] || die "Administrator password file missing"
+  [[ "$(stat -c '%a' "$credential")" == 600 && "$(stat -c '%u' "$credential")" == 0 ]] || die "Password file must be root-owned mode 0600"
+  getent passwd "$admin_name" >/dev/null && die "Administrator name already belongs to a system account"
+  web_name="${hostname_value:0:32}"
+  [[ ${#web_name} -ge 2 ]] || web_name="LightNAS"
+  NODE_OPTIONS= node /opt/lightnas/scripts/lightnas-seed-installer-admin.mjs --check "$admin_name" "$web_name" "${LIGHTNAS_INSTALL_TIMEZONE:-UTC}" "$hostname_value" "${LIGHTNAS_INSTALL_FQDN:-}" < "$credential" || die "Choose a new administrator (3–31 characters) and valid password"
+fi
 # Validate network configuration before any destructive operation.
 network_config="${LIGHTNAS_INSTALL_NETWORK_CONFIG:-}"
 if [[ -n "$network_config" ]]; then
@@ -42,6 +61,7 @@ mkdir -p "$target"
 cleanup() { umount -R "$target" 2>/dev/null || true; }
 trap cleanup EXIT
 echo "Installing LightNAS to $disk. This disk will be erased."
+stage 1 "Preparing the selected disk..."
 wipefs -a "$disk"
 sgdisk --zap-all "$disk"
 sgdisk -n 1:1MiB:+4MiB -t 1:ef02 -c 1:"LightNAS BIOS" "$disk"
@@ -53,21 +73,21 @@ part() { if [[ "$disk" =~ [0-9]$ ]]; then echo "${disk}p$1"; else echo "${disk}$
 esp="$(part 2)"; root="$(part 3)"
 for i in {1..30}; do [[ -b "$esp" && -b "$root" ]] && break; sleep 1; done
 [[ -b "$esp" && -b "$root" ]] || die "Kernel did not detect partitions"
-echo "LIGHTNAS_STAGE:Formatting the EFI and system partitions..."
+stage 2 "Formatting the EFI and system partitions..." terminal
 mkfs.vfat -F32 -n LNAS_EFI "$esp"
 mkfs.ext4 -F -L LIGHTNAS_ROOT "$root"
-echo "LIGHTNAS_STAGE:Mounting the newly formatted partitions..."
+stage 2 "Mounting the newly formatted partitions..." terminal
 mount -t ext4 "$root" "$target" || die "Cannot mount new LightNAS root filesystem ($root)"
 mkdir -p "$target/boot/efi"
 mount -t vfat "$esp" "$target/boot/efi" || die "Cannot mount EFI system partition ($esp)"
-echo "LIGHTNAS_STAGE:Copying LightNAS system files (this can take several minutes)..."
+stage 3 "Copying LightNAS system files (this can take several minutes)..." terminal
 rsync -aHAX --numeric-ids --one-file-system --out-format="Copying %n" \
   --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' \
   --exclude='/run/*' --exclude='/tmp/*' --exclude='/mnt/*' \
   --exclude='/media/*' --exclude='/lost+found' \
   --exclude='/var/lib/lightnas/state.json*' --exclude='/var/lib/lightnas/license-receipt.json*' \
   / "$target/" || die "Copying the LightNAS system to $root failed"
-echo "LIGHTNAS_STAGE:Filesystem copy completed. Configuring the installed system..."
+stage 4 "Filesystem copy completed. Configuring the installed system..." terminal
 mkdir -p "$target"/{dev,proc,sys,run,tmp,mnt,media}
 chmod 1777 "$target/tmp"
 # Mount the essential kernel filesystems BEFORE any chroot operation. Linux
@@ -98,18 +118,19 @@ if [[ -n "${LIGHTNAS_INSTALL_TIMEZONE:-}" ]]; then
   ln -sfn "/usr/share/zoneinfo/$tz" "$target/etc/localtime"
   printf '%s\n' "$tz" >"$target/etc/timezone"
 fi
-if [[ -n "${LIGHTNAS_INSTALL_ADMIN:-}" ]]; then
-  [[ "${LIGHTNAS_INSTALL_ADMIN}" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "Invalid administrator username"
-  credential="${LIGHTNAS_INSTALL_PASSWORD_FILE:-}"
-  [[ -n "$credential" && -f "$credential" && ! -L "$credential" ]] || die "Administrator password file missing"
-  [[ "$(stat -c '%a' "$credential")" == 600 && "$(stat -c '%u' "$credential")" == 0 ]] || die "Password file must be root-owned mode 0600"
-  admin_name="$LIGHTNAS_INSTALL_ADMIN"
-  if ! chroot "$target" id "$admin_name" >/dev/null 2>&1; then
-    chroot "$target" useradd -m -s /bin/bash -G sudo "$admin_name"
-  fi
-  # Never pass passwords in command arguments, logs, or environment variables.
+if [[ -n "$admin_name" ]]; then
+  [[ ! -e "$target/var/lib/lightnas/state.json" && ! -L "$target/var/lib/lightnas/state.json" ]] || die "Existing appliance setup cannot be replaced"
+  if chroot "$target" id "$admin_name" >/dev/null 2>&1; then die "Administrator name already exists in target"; fi
+  chroot "$target" useradd -m -s /bin/bash -G sudo "$admin_name"
+  # Both consumers receive the same validated protected file via stdin.
   { printf '%s:' "$admin_name"; cat "$credential"; printf '\n'; } | chroot "$target" chpasswd
+  effective_zone="${LIGHTNAS_INSTALL_TIMEZONE:-}"
+  if [[ -z "$effective_zone" && -f "$target/etc/timezone" ]]; then
+    IFS= read -r effective_zone < "$target/etc/timezone" || true
+  fi
+  NODE_OPTIONS= chroot "$target" runuser -u lightnas -- /usr/bin/env node /opt/lightnas/scripts/lightnas-seed-installer-admin.mjs --seed "$admin_name" "$web_name" "${effective_zone:-UTC}" "$hostname_value" "${LIGHTNAS_INSTALL_FQDN:-}" < "$credential" || die "Cannot initialize fresh web administrator"
 fi
+chroot "$target" passwd -l root >/dev/null
 # The installed appliance is headless. The installer UI belongs only to
 # the live ISO, not the installed boot target.
 chroot "$target" systemctl disable lightnas-display-console.service 2>/dev/null || true
@@ -177,8 +198,20 @@ cat >"$target/etc/systemd/system/lightnas.service.d/20-iso-https.conf" <<'TLS_UN
 Environment=LIGHTNAS_TLS_CERT_FILE=/etc/lightnas/tls/nas.crt
 Environment=LIGHTNAS_TLS_KEY_FILE=/etc/lightnas/tls/nas.key
 TLS_UNIT
+stage 5 "Installing the bootloader and finalizing..."
 chroot "$target" grub-install --target=i386-pc --recheck "$disk"
 chroot "$target" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=LightNAS --removable --no-nvram
 chroot "$target" update-grub
+# Preserve an optional plan for review after first boot. This file never
+# authorizes disk writes; only the selected boot disk is modified here.
+storage_plan="${LIGHTNAS_INSTALL_STORAGE_PLAN:-}"
+if [[ "$storage_plan" == /run/lightnas-storage-plan-* && -f "$storage_plan" && ! -L "$storage_plan" &&
+      "$(stat -c '%u:%a' "$storage_plan")" == "0:600" && "$(stat -c '%s' "$storage_plan")" -le 65536 ]]; then
+  if install -D -m 0640 -o 0 -g "$lightnas_gid" "$storage_plan" "$target/etc/lightnas/data-pool-plan.json"; then
+    echo "Data RAID plan saved. Review it using Storage after first boot; no data drives were formatted."
+  else
+    echo "LightNAS: could not save the optional data RAID plan. Configure storage after first boot." >&2
+  fi
+fi
 sync
 echo "LightNAS installation complete. Remove ISO and reboot."
