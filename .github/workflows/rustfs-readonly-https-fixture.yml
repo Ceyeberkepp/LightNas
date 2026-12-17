@@ -17,6 +17,8 @@ jobs:
         with:
           go-version: '1.24'
           cache: false
+      - name: Install LightNAS runtime dependencies
+        run: npm install --omit=dev --no-audit --no-fund
       - name: Prepare disposable RustFS and fixture CA
         run: |
           set -euo pipefail
