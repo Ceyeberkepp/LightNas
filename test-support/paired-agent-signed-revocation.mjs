@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {randomUUID,generateKeyPairSync,sign,createHash} from 'node:crypto';
+import {generateKeyPairSync} from 'node:crypto';
 import {readFile,writeFile,stat,mkdir} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -72,16 +72,14 @@ try{
  const initial=await status();assert.equal(initial.edition,'community');
  const id=initial.instanceId,device=generateKeyPairSync('ed25519');
  const original=await issue();
- const raw=device.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
- const hash=createHash('sha256').update(original.licenseKey).digest('base64url');
- const nonce=randomUUID(), stamp=String(Math.floor(Date.now()/1000));
- const message=['lightnas-device-enrollment-v1',id,nonce,stamp,raw,hash].join('\n');
- const enrolled=await invoke(endpoint,{licenseKey:original.licenseKey,instanceId:id,version:'paired-fixture',devicePublicKey:raw},{
-  'x-lightnas-device-nonce':nonce,'x-lightnas-device-time':stamp,'x-lightnas-device-signature':sign(null,Buffer.from(message),device.privateKey).toString('base64url')
- });
- assert.equal(enrolled.status,200,'create bound activation through actual authority');
- await writeFile(receipt,JSON.stringify(await enrolled.json()),{mode:0o600,flag:'wx'});
  await writeFile(keyFile,device.privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600,flag:'wx'});
+ const activate=async issued=>{
+   const r=await api('/api/license/verify',{licenseKey:issued.licenseKey});
+   assert.equal(r.status,200,'NAS-bound license activation failed (HTTP '+r.status+')');
+   assert.equal((await status()).instanceId,id,'Appliance identity changed during activation');
+   assert.equal((await status()).edition,'enterprise');
+ };
+ await activate(original);
  const agentRoute='/api/v1/agent/report';
  assert.equal((await status()).edition,'enterprise');
  await awaitResult(()=>routes.get(agentRoute)?.includes(200),68000,'No report was accepted by the exact Control Center');
@@ -102,6 +100,13 @@ try{
  assert.equal(reportAttempts,count,'Reports attempted after signed Community downgrade');
  assert.equal((await status()).edition,'community');
  console.log('PASS no further report attempt across a full heartbeat interval, unchanged NAS PID');
+ const acceptedBefore=(routes.get(agentRoute)??[]).filter(code=>code===200).length;
+ const replacement=await issue();
+ await activate(replacement);
+ await awaitResult(()=>(routes.get(agentRoute)??[]).filter(code=>code===200).length>acceptedBefore,
+   68000,'Original opt-in did not resume accepted reports after bound reissue');
+ alive();
+ console.log('PASS replacement bound Enterprise accepted a report under original opt-in, same NAS PID and appliance identity');
 }finally{
  if(appliance?.pid&&appliance.exitCode===null){appliance.kill();await new Promise(done=>appliance.once('exit',done));}
  t.closeAllConnections();await new Promise(done=>t.close(done));

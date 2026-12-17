@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { createHash, createPrivateKey, randomUUID, sign } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, randomUUID, sign } from 'node:crypto';
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const maxKeyBytes = 4096;
@@ -58,4 +58,20 @@ export async function paidDeviceProofHeaders({keyFile,licenseId,instanceId,crede
     'X-LightNAS-Device-Time':time,
     'X-LightNAS-Device-Signature':sign(null,Buffer.from(message),key).toString('base64url'),
   };
+}
+
+export async function deviceEnrollmentProof({keyFile,instanceId,licenseKey}) {
+  if (!keyFile || !uuid.test(instanceId) || typeof licenseKey!=='string' ||
+      licenseKey.length<8 || licenseKey.length>512)
+    throw Error('An enrolled device key and activation identity are required');
+  const key=await readEnrolledDeviceKey(keyFile);
+  const der=createPublicKey(key).export({type:'spki',format:'der'});
+  const devicePublicKey=der.subarray(-32).toString('base64url');
+  const nonce=randomUUID(), time=Math.floor(Date.now()/1000).toString();
+  const digest=createHash('sha256').update(licenseKey).digest('base64url');
+  const message=['lightnas-device-enrollment-v1',instanceId.toLowerCase(),nonce,time,devicePublicKey,digest].join('\n');
+  return {devicePublicKey, headers:{
+    'X-LightNAS-Device-Nonce':nonce,'X-LightNAS-Device-Time':time,
+    'X-LightNAS-Device-Signature':sign(null,Buffer.from(message),key).toString('base64url'),
+  }};
 }
