@@ -15,4 +15,4 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
-      - run: node --test test-support/desktop-sqlite-replacement-durability.mjs test-support/desktop-replacement-receipt-approval.mjs
+      - run: node --test test-support/desktop-sqlite-replacement-durability.mjs test-support/desktop-replacement-receipt-approval.mjs test-support/desktop-http-managed-replacement-fixture.mjs
