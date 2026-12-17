@@ -24,3 +24,13 @@ atomic semantics against all writers; continue offering review copies.
 The test fixture is only an in-memory reference model for version races. It
 proves neither durability, real filesystem or multi-process isolation, nor
 production replacement support.
+
+## Receipt access
+
+Only a currently authorized actor may query a receipt, with the original share,
+object identity and non-reused authorization epoch. A request identifier alone
+is not authorization. An authorization revoked and later reissued cannot recover
+a receipt from its previous epoch. A receipt reports past commit outcome, not
+permission for a fresh write. A managed implementation must ensure commit and
+authorization changes serialize together; the lookup fixture does not establish
+that guarantee or add any route.
