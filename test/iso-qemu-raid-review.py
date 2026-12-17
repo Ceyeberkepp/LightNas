@@ -97,11 +97,32 @@ def verify():
                 # choose the first planner option, then verify the result rather
                 # than treating recommended text as the selected profile.
                 display.wait("both disks in JBOD preview", "Btrfs about 24.0 GiB", scale=2)
-                click("current layout combobox", "Single JBOD")
-                display.key("home")
-                display.key("ret")
+                x, y, x2, y2 = display.wait("current layout combobox", "Single JBOD", scale=2)
+                # Captured 1280-wide fixture: the label sits at x~20 and
+                # clicking it only focuses the field. Use the distinct arrow.
+                if display.width != 1280 or not 15 <= x <= 30:
+                    raise RuntimeError("RAID layout control does not match captured fixture geometry")
+                combo_y = (y + y2) // 2
+                display.click(483, combo_y)
+                until = time.monotonic() + 25
+                while time.monotonic() < until:
+                    lines = display.observe(8, scale=2)
+                    option = gui.locate(lines, "RAID 1 Mirror")
+                    stripe = gui.locate(lines, "RAID 0 Stripe")
+                    if (option and stripe and combo_y < option[1] < stripe[1] <= combo_y + 58
+                            and option[1] - combo_y < 30 and abs(option[0] - stripe[0]) <= 6):
+                        (evidence / "expanded-layout-menu.ppm").write_bytes(
+                            (evidence / "last-screen.ppm").read_bytes())
+                        x, y, x2, y2 = option
+                        display.click((x + x2) // 2, (y + y2) // 2)
+                        print("Seen: explicit RAID 1 menu option selected", flush=True)
+                        break
+                    time.sleep(1)
+                else:
+                    raise RuntimeError("Did not identify the expanded RAID menu and explicit mirror row")
                 display.wait("Btrfs mirror capacity", "Btrfs about 11.0 GiB", scale=2)
                 display.wait("mirror protects against one disk failure", "Can tolerate one disk failure", scale=2)
+                print("PASS: explicit RAID 1 preview, before Save plan", flush=True)
                 click("save RAID plan", "Save plan")
                 display.wait("saved plan", "RAID 1 Mirror 2 data drive", scale=2)
                 display.next()
