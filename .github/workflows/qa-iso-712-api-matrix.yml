@@ -1,0 +1,45 @@
+name: Staged installer exact Node regression
+on:
+  push:
+    branches: [dot/qa-iso-712-demo-and-setup]
+    paths: [.github/workflows/qa-iso-712-api-matrix.yml]
+permissions:
+  contents: read
+concurrency:
+  group: concurrent-api-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Confirm only CI wrappers differ from the staged product and tests
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD~2)" = 3937a3836d5e669674c9ab1b8a31b47f97abf3e4
+          test "$(git diff --name-only HEAD~2 HEAD | sort | paste -sd,)" = .github/workflows/qa-iso-712-api-matrix.yml,.github/workflows/qa-iso-712-demo-and-setup.yml
+          test ! -e test/qa-stale-setup-browser.mjs
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm install --omit=dev --no-audit --no-fund
+      - name: Full regression suite
+        run: npm test
+      - name: Repeat isolated live-instance and upload retry tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for round in {1..10}; do
+            echo "Qualification round $round"
+            node --test test/concurrent-live-api.test.mjs test/upload-rate-limit-retry.test.mjs
+          done
+      - run: python3 -m unittest discover -s test -p '*test*.py'
+      - run: npm run check:platform
