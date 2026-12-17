@@ -69,6 +69,7 @@ test('managed HTTP fixture rejects stale writes and revoked grant receipt replay
   assert.equal((await send(winner[0],'different')).status,409);
   assert.equal(observed().version,2);
 
+  const newer='newer remote edit';
   await t.test('Desktop offline planner preserves the edit after an intervening remote change', async()=>{
     // Test-only bridge consumes actual Desktop plans; the opt-in is a closure
     // created by this fixture, not a capability advertised by the remote server.
@@ -91,7 +92,6 @@ test('managed HTTP fixture rejects stale writes and revoked grant receipt replay
     }
     assert.deepEqual(await tryManagedEdit({enabled:true},candidate,offline),{status:'replacement-not-supported'});
     assert.equal(issued,0);
-    const newer='newer remote edit';
     assert.equal((await send('remote-peer',newer,{expected:quote(saved.version,saved.sha)})).status,201);
     const held=await tryManagedEdit(fixtureCapability,candidate,offline);
     assert.equal(held.status,'preserve-conflict');
