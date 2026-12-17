@@ -25,6 +25,8 @@ jobs:
           git diff --exit-code f211f53f0b085b873fe14715ea209ada246a3f44 -- src scripts public
           sha256sum src/server.mjs src/installer-storage-plan.mjs
           export RAID_QA_DIR="$(mktemp -d /tmp/lightnas-raid-XXXXXX)"
+          export LIGHTNAS_MIGRATION_RESUME_DIR="$RAID_QA_DIR/migration-resume"
+          export LIGHTNAS_CATALOG_CACHE_DIR="$RAID_QA_DIR/catalog-cache"
           sudo mkdir /etc/lightnas
           trap 'sudo rm -f /etc/lightnas/data-pool-plan.json; sudo rmdir /etc/lightnas; rm -rf "$RAID_QA_DIR"' EXIT
           cat >"$RAID_QA_DIR/plan" <<'EOF'
