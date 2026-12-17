@@ -72,7 +72,7 @@ import {
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { featureGateState } from './feature-gates.mjs';
 import { premiumEntitlements } from './premium-entitlements.mjs';
-import { licenseStatus, pollLicenseRevocation, verifyLicense } from './license.mjs';
+import { licenseStatus, agentAuthorization, pollLicenseRevocation, verifyLicense } from './license.mjs';
 import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
 import { createUpdateCheckCache, UPDATE_CHECK_INTERVAL_MS } from './update-check-cache.mjs';
@@ -104,7 +104,36 @@ const PRODUCT_MODE = ['nas', 'hypervisor'].includes(String(process.env.LIGHTNAS_
 const novncRoot = process.env.LIGHTNAS_NOVNC_ROOT || '/usr/share/novnc';
 const xtermRoot = join(root, 'node_modules', '@xterm', 'xterm');
 const xtermFitRoot = join(root, 'node_modules', '@xterm', 'addon-fit');
+import { createControlCenterReporter } from './control-center-agent-lifecycle.mjs';
+import { agentEndpoint } from './control-center-agent.mjs';
+import { createEnterpriseAgent, entitled } from './enterprise-agent.mjs';
 const store = new JsonStore();
+// A saved choice is authoritative, including an explicit opt-out on
+// appliances whose service environment previously opted in.
+const reportsEnabled = () => typeof store.state.config?.enterpriseReporting === 'boolean'
+  ? store.state.config.enterpriseReporting : process.env.LIGHTNAS_ENTERPRISE_REPORTING === '1';
+const readEnterpriseLicense = () => {
+  const instanceId = store.state.config?.instanceId;
+  return instanceId ? licenseStatus({instanceId, version:SOFTWARE_VERSION}) : Promise.resolve(null);
+};
+const enterpriseAgent = createEnterpriseAgent({getLicense:readEnterpriseLicense, checkHealth:localApplianceHealth});
+const controlCenterReporter = createControlCenterReporter({
+  agentVersion: SOFTWARE_VERSION,
+  async getEnrollment() {
+    if (!reportsEnabled()) return null;
+    const license = await readEnterpriseLicense();
+    if (!entitled(license)) return null;
+    try {
+      const credential = await agentAuthorization({instanceId:license.instanceId});
+      return {...license, credential, reportingEnabled:true,
+        trustedLicenseUrl:process.env.LIGHTNAS_LICENSE_SERVER_URL};
+    } catch {
+      return null;
+    }
+  },
+  collect: () => enterpriseAgent.tick(),
+});
+
 const sessions = new Sessions();
 await store.load();
 if (store.state.config && !store.state.config.instanceId) {
@@ -3403,6 +3432,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       if (revoked) await refreshSignedUpdates();
     };
     const pollLicense = () => void checkLicense().catch(() => {});
+    if (reportsEnabled()) controlCenterReporter.start();
     setTimeout(pollLicense, 1000).unref();
     setInterval(pollLicense, 60_000).unref();
   });
