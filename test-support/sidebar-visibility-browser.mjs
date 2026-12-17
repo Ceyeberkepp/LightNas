@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {once} from 'node:events';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+const {chromium}=require(process.env.LIGHTNAS_TEST_PLAYWRIGHT || 'playwright');
+const directory=await mkdtemp(join(tmpdir(),'ln-sidebar-browser-'));
+process.env.NAS_DATA_FILE=join(directory,'state.json');
+const {createServer}=await import('../src/server.mjs');
+const server=createServer();
+server.listen(0,'127.0.0.1'); await once(server,'listening');
+const origin='http://127.0.0.1:'+server.address().port;
+let browser;
+try{
+  browser=await chromium.launch({executablePath:process.env.LIGHTNAS_TEST_CHROMIUM});
+  const page=await browser.newPage({viewport:{width:1150,height:800}});
+  const password='Fixture-Sidebar-1234';
+  const setup=await page.request.post(origin+'/api/setup',{headers:{'X-LightNAS-Request':'1'},data:{deviceName:'test-nas',username:'owner',password,timezone:'UTC'}});
+  assert.equal(setup.status(),201);
+  await page.goto(origin+'/#admin');
+  await page.getByRole('button',{name:'Sidebar',exact:true}).click();
+  const form=page.locator('[data-sidebar-visibility-form]');
+  const appCheckbox=form.getByRole('checkbox',{name:'Apps',exact:true});
+  assert.ok(await appCheckbox.isChecked());
+  await appCheckbox.uncheck();
+  await form.getByRole('button',{name:'Save sidebar',exact:true}).click();
+  await page.locator('.sidebar [data-view="apps"].ln-sidebar-preference-hidden').waitFor({state:'attached'});
+  assert.equal(await page.locator('.sidebar [data-view="apps"]').isVisible(),false);
+  assert.equal(await page.locator('.sidebar [data-view="admin"]').isVisible(),true);
+  await page.goto(origin+'/#apps');
+  await page.getByRole('heading',{name:/App Store|Apps/}).first().waitFor();
+  await page.goto(origin+'/#admin');
+  await page.getByRole('button',{name:'Sidebar',exact:true}).click();
+  assert.equal(await appCheckbox.isChecked(),false);
+  await appCheckbox.check();
+  await form.getByRole('button',{name:'Save sidebar',exact:true}).click();
+  await page.locator('.sidebar [data-view="apps"]:not(.ln-sidebar-preference-hidden)').waitFor({state:'attached'});
+  assert.equal(await appCheckbox.isChecked(),true);
+  console.log('PASS: admin saves and restores Apps navigation; its direct existing route and Admin Center remain reachable.');
+}finally{
+  if(browser) await browser.close();
+  await new Promise(resolve=>server.close(resolve));
+  await rm(directory,{recursive:true,force:true});
+}

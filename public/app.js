@@ -2945,6 +2945,7 @@ async function refreshSupportTickets(target,preferred){
 }
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
+  ['sidebar', 'Sidebar'],
   ['compliance', 'Compliance'],
   ['users', 'Users & groups'],
   ['permissions', 'Permissions'],
@@ -2957,6 +2958,7 @@ const ADMIN_CENTER_SECTIONS = Object.freeze([
 ]);
 
 function adminCenterSectionAllowed(id) {
+  if (id === 'sidebar') return state.overview?.appliance?.role === 'administrator' && Array.isArray(state.overview.appliance.sidebarItems);
   if (state.overview?.appliance?.role === 'administrator') return true;
   const view = ({ users:'users', permissions:'permissions', smtp:'smtp', settings:'settings', analytics:'analytics', capabilities:'capabilities', integrations:'integrations', migration:'integrations' })[id];
   return id === 'general' || Boolean(view && canView(view));
@@ -3102,6 +3104,27 @@ function bindComplianceScan() {
   });
 }
 
+function applySidebarVisibility() {
+  const hidden = new Set(state.overview?.appliance?.hiddenSidebar || []);
+  document.querySelectorAll('.sidebar [data-view], .sidebar [data-sidebar-item]').forEach(link => {
+    const id = link.dataset.sidebarItem || link.dataset.view;
+    link.classList.toggle('ln-sidebar-preference-hidden', id !== 'home' && id !== 'admin' && hidden.has(id));
+  });
+  document.querySelectorAll('.sidebar .nav-group').forEach(group => {
+    group.classList.toggle('ln-sidebar-preference-hidden',
+      !group.querySelector('[data-view]:not(.hidden):not(.ln-sidebar-preference-hidden),[data-sidebar-item]:not(.hidden):not(.ln-sidebar-preference-hidden)'));
+  });
+}
+
+function adminSidebarPanel() {
+  const {sidebarItems, hiddenSidebar} = state.overview.appliance;
+  const hidden = new Set(hiddenSidebar || []);
+  return `<section class="panel"><h2>Sidebar visibility</h2><p>Choose which links appear for users. This changes navigation only. Dashboard and Admin Center always stay visible for authorized users.</p>
+    <form data-sidebar-visibility-form>
+    ${sidebarItems.map(({id,label})=>`<label class="check"><input type="checkbox" name="sidebar-visible" value="${escapeHtml(id)}" ${hidden.has(id)?'':'checked'}> ${escapeHtml(label)}</label>`).join('')}
+    <button class="primary" type="submit">Save sidebar</button></form></section>`;
+}
+
 function adminView() {
   const validSections = new Set(ADMIN_CENTER_SECTIONS.filter(([id]) => adminCenterSectionAllowed(id)).map(([id]) => id));
   const section = validSections.has(state.adminSection) ? state.adminSection : 'general';
@@ -3109,6 +3132,7 @@ function adminView() {
 
   let panel = '';
   if (section === 'general') panel = adminGeneralPanel();
+  if (section === 'sidebar') panel = adminSidebarPanel();
   if (section === 'users') panel = adminEmbeddedView(usersView(), true);
   if (section === 'permissions') panel = adminEmbeddedView(permissionsView());
   if (section === 'smtp') panel = adminEmbeddedView(smtpView());
@@ -3527,6 +3551,7 @@ function render(view) {
   applyRegionalNavigation();
   bindViewActions();
   syncSupportNavigation();
+  applySidebarVisibility();
   void loadSupportStatus();
   if(state.view==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
   if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
@@ -3629,6 +3654,22 @@ function bindViewActions() {
   }));
 
   bindComplianceScan();
+  $('[data-sidebar-visibility-form]', $('#content'))?.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!adminCenterSectionAllowed('sidebar')) return;
+    const form = event.currentTarget, button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    const visible = new Set(new FormData(form).getAll('sidebar-visible'));
+    const hidden = state.overview.appliance.sidebarItems.map(item=>item.id).filter(id=>!visible.has(id));
+    try {
+      const result = await request('/api/admin/sidebar', {method:'PATCH',body:JSON.stringify({hidden})});
+      state.overview.appliance.hiddenSidebar = result.hidden;
+      if (state.view === 'admin' && state.adminSection === 'sidebar') render('admin');
+      else applySidebarVisibility();
+      toast('Sidebar visibility saved.');
+    } catch (error) { toast(error.message); }
+    finally { button.disabled = false; }
+  });
   $('[data-open-compliance-center]')?.addEventListener('click', () => {
     if (!adminCenterSectionAllowed('compliance')) return;
     state.adminSection = 'compliance';

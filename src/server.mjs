@@ -35,6 +35,7 @@ import { startMigrationImport, migrationJob, promoteVerifiedResumableImport } fr
 import { inspectMigrationSource, previewMigrationManifest } from './migration-discovery.mjs';
 import { supportedMigrationSources } from './migration-planner.mjs';
 import https from 'node:https';
+import {readHiddenSidebar, parseSidebarVisibility, sidebarItems} from './sidebar-visibility.mjs';
 import {storageAgentRoute,forwardStorageAgent,classifyStorageMutation,storageAgentJson} from './storage-agent-client.mjs';
 import {reconcileAdvancedInventory,assertRawStorageOperationAllowed} from './storage-inventory-scope.mjs';
 import {detectStorageEnvironment} from './storage-environment.mjs';
@@ -1232,6 +1233,21 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
   const context = requireSession(req, res);
   if (!context) return;
   const { username, account, isAdmin, permissions } = context;
+
+  if (url.pathname === '/api/admin/sidebar') {
+    res.setHeader('Cache-Control','no-store');
+    if (!isAdmin || context.apiToken || !context.session) return send(res,403,{error:'Global Admin session required.'});
+    if (req.method === 'GET') return send(res,200,{items:sidebarItems,hidden:readHiddenSidebar(store.state.config.hiddenSidebar)});
+    if (req.method !== 'PATCH') return send(res,405,{error:'Use GET or PATCH.'},{Allow:'GET, PATCH'});
+    const hidden = parseSidebarVisibility(await bodyJson(req));
+    if (!hidden) return send(res,400,{error:'Choose only supported sidebar items. Dashboard and Admin Center stay visible.'});
+    store.state.config.hiddenSidebar = hidden;
+    store.addActivity('settings', 'Global Admin updated sidebar visibility.');
+    await store.save();
+    return send(res,200,{items:sidebarItems,hidden});
+  }
+
+
 
   if ((req.method === 'GET' && url.pathname === '/api/photos/import/takeout') ||
       (req.method === 'POST' && ['/api/photos/import/takeout/start','/api/photos/import/takeout/cancel'].includes(url.pathname))) {
@@ -2690,6 +2706,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
         performanceTabsTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsTextColor || '')) ? store.state.config.performanceTabsTextColor : (store.state.config.contentTextColor || '#242b32'),
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
+        ...(!context.apiToken ? {hiddenSidebar:readHiddenSidebar(store.state.config.hiddenSidebar)} : {}),
+        ...(isAdmin && !context.apiToken && context.session ? {sidebarItems} : {}),
         ...(!context.apiToken ? {regional:validatedRegional(account.regional) ?? defaultRegional} : {}),
         ...(isAdmin && !context.apiToken && context.session && s3BackupApproval ? { nativeS3Recovery: true, ...(s3BackupApproval.fileJobsEnabled ? { nativeS3FileJobs: true } : {}) } : {}),
         permissions,

@@ -2535,3 +2535,7 @@ dialog:not(.embedded-terminal-dialog) {
     backdrop-filter: none;
   }
 }
+
+/* Visibility preferences are separate from permission and feature classes. */
+.sidebar .ln-sidebar-preference-hidden { display:none !important; }
+[data-sidebar-visibility-form] .check { display:flex; align-items:center; gap:8px; margin:8px 0; }
