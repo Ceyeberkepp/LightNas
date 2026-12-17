@@ -402,6 +402,37 @@ export function createExternalBackupRecoveryExport({ exportRoot, root, rehearsal
   };
 }
 
+// Recheck a completed portable export on an independent Linux machine.
+// The source ID, expected bundle ID and producer key come from the operator,
+// not from export.json. The export is read only, never unpacked or restored.
+export async function verifyExternalBackupExport({ exportDirectory, sourceId, bundleId, producerPublicKey }) {
+  let directory;
+  try {
+    if (!localPath(exportDirectory) || !valid(SOURCE, sourceId) || !valid(UUID, bundleId) ||
+        await realpath(exportDirectory) !== exportDirectory) throw invalid();
+    directory = await open(exportDirectory, DIR);
+    const before = await directory.stat(big);
+    const file = await checkedFile(directory, 'export.json', before.dev, 4096, { collect: true });
+    const receipt = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(file.bytes));
+    if (!exact(receipt, ['state', 'sourceId', 'bundleId', 'artifactCount', 'totalBytes', 'producerKeySha256',
+      'manifestSha256', 'restoreTested', 'artifactCopyTested', 'proof', 'artifactDirectory']) ||
+      receipt.state !== 'artifact-export-verified' || receipt.sourceId !== sourceId ||
+      receipt.bundleId !== bundleId || receipt.proof?.bundleId !== bundleId ||
+      receipt.restoreTested !== false || receipt.artifactCopyTested !== true ||
+      receipt.artifactDirectory !== sourceId + '/' + bundleId) throw invalid();
+    const evidence = await createVerifier({ root: exportDirectory, sourceId, producerPublicKey }, undefined, directory)(receipt.proof);
+    for (const key of ['producerKeySha256', 'artifactCount', 'totalBytes', 'manifestSha256']) {
+      if (evidence[key] !== receipt[key]) throw invalid();
+    }
+    if (!sameFile(file.initial, await lstat(file.path, big)) ||
+        !sameDir(before, await directory.stat(big)) ||
+        !sameDir(before, await lstat(exportDirectory,big))) throw invalid();
+    return { ...evidence, state: 'export-bytes-reverified', restoreTested: false };
+  } catch {
+    throw new Error('The portable backup export did not pass verification.');
+  } finally { await directory?.close(); }
+}
+
 // Run on the producer using finished exports in a dedicated input directory.
 // Only regular, bounded artifacts are copied; nothing is sent over the network.
 export async function prepareExternalBackup({ input, outputRoot, keyPath, sourceId }) {

@@ -138,3 +138,21 @@ appliance administrator can use **Backups → External backups → Verify extern
 backup**. Enter the sealed bundle ID. LightNAS returns status and verified
 byte/file counts, not raw stored paths, credentials, file contents or a restore.
 The host setting is off by default and does not enable uploads or exports in the UI.
+
+## Verify a portable export on another Linux machine
+
+Move the complete `recovery-*` directory, including `export.json` and its
+artifact subdirectory. Keep the operator's trust record separately: a JSON
+object with `sourceId`, the **expected** `bundleId` from your backup records,
+and `producerPublicKey` (the original registered Ed25519 public PEM). Do not
+copy these values from an unverified export. No intake, sealed store, or
+original appliance is needed on the verification machine.
+
+```sh
+node scripts/check-external-backup-export.mjs /absolute/recovery-copy < trusted-backup.json
+```
+
+The check reads the signed manifest and every bounded artifact without
+writing, unpacking or restoring anything. A successful result reports
+`export-bytes-reverified` and `restoreTested: false`. It does not prove that an
+application can start from the backup.

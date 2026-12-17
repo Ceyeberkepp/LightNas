@@ -396,3 +396,47 @@ test('backup export refuses unsafe target overlap and removes an incomplete corr
   await assert.rejects(createExternalBackupRecoveryExport(config)(bundleId),/did not pass recovery verification/);
   assert.deepEqual(await readdir(exportRoot),[]);
 });
+
+test('portable export rechecks on a separate directory with no original roots or changes', async t=>{
+  const {root,saveManifest}=await fixture(t);
+  const base=await mkdtemp(join(tmpdir(),'lightnas-export-transport-'));
+  t.after(()=>rm(base,{recursive:true,force:true}));
+  const storeRoot=join(base,'sealed'),exportRoot=join(base,'exports'),rehearsalRoot=join(base,'rehearse');
+  await Promise.all([storeRoot,exportRoot,rehearsalRoot].map(d=>mkdir(d,{mode:0o700})));
+  const config={root,storeRoot,exportRoot,rehearsalRoot,sourceId,producerPublicKey};
+  await createExternalBackupSealer(config)(await saveManifest());
+  const published=await createExternalBackupRecoveryExport(config)(bundleId);
+  const portable=join(base,'remote-copy');
+  await cp(published.exportDirectory,portable,{recursive:true,dereference:false,errorOnExist:true,force:false});
+  await Promise.all([root,storeRoot,exportRoot,rehearsalRoot].map(d=>rm(d,{recursive:true,force:true})));
+  const tool=fileURLToPath(new URL('../scripts/check-external-backup-export.mjs',import.meta.url));
+  const trust={sourceId,bundleId,producerPublicKey};
+  const run=(data=trust,dir=portable)=>spawnSync(process.execPath,[tool,dir],{encoding:'utf8',input:JSON.stringify(data),timeout:5000});
+  const receiptPath=join(portable,'export.json');
+  const contents=await readFile(receiptPath,'utf8');
+  const artifact=join(portable,sourceId,bundleId,entry.name);
+  const clean=run();
+  assert.equal(clean.status,0,clean.stderr);
+  const evidence=JSON.parse(clean.stdout);
+  assert.deepEqual([evidence.state,evidence.restoreTested,evidence.artifactCount,evidence.totalBytes],
+    ['export-bytes-reverified',false,1,archive.length]);
+  assert.ok(!clean.stdout.includes(portable)&&!clean.stdout.includes('signature'));
+  assert.equal((await readFile(receiptPath,'utf8')),contents);
+  assert.deepEqual(await readFile(artifact),archive);
+  const wrong=generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'pem'});
+  assert.equal(run({...trust,producerPublicKey:wrong}).status,1);
+  assert.equal(run({...trust,bundleId:'572405a3-07ec-4690-bb99-84329243a0e1'}).status,1);
+  await writeFile(receiptPath,JSON.stringify({...JSON.parse(contents),artifactDirectory:'other'}));
+  assert.equal(run().status,1);
+  await writeFile(receiptPath,contents);
+  await writeFile(artifact,Buffer.alloc(archive.length,7));
+  assert.equal(run().status,1);
+  await writeFile(artifact,archive);
+  await rm(receiptPath);
+  assert.equal(run().status,1);
+  const outside=join(base,'outside.json');
+  await writeFile(outside,contents);
+  await symlink(outside,receiptPath);
+  assert.equal(run().status,1);
+  assert.equal(await readFile(outside,'utf8'),contents);
+});
