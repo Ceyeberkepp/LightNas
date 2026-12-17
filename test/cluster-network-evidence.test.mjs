@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {renderClusterNetworkEvidence} from '../public/cluster-network-evidence.js';
+import {CLUSTER_NETWORK_REVIEW_PATH, createClusterNetworkEvidenceView, renderClusterNetworkEvidence} from '../public/cluster-network-evidence.js';
 
 function fixture() {
   const doc = {createElement(tag) {
@@ -56,4 +56,61 @@ test('inconsistent statuses stay unverified and identifiers render as text', () 
   assert.ok(text().includes('Unverified'));
   assert.ok(!flatten().some(n=>n.tag==='fake'));
   assert.ok(!text().includes('Matches declared network'));
+});
+
+const response = nodeId => ({status:200,json:async()=>({evidenceOnly:true,nodes:[{nodeId,networks:[]}]})});
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('refresh only reads the fixed route and a denial clears prior evidence', async () => {
+  const {root,text} = fixture();
+  const calls = [];
+  const view = createClusterNetworkEvidenceView(root,async (path,options) => {
+    calls.push([path,options]);
+    return calls.length === 1 ? response('First') : {status:403,json:()=>assert.fail('Denied body must not be parsed')};
+  });
+  await view.refresh();
+  assert.ok(text().includes('First'));
+  await view.refresh();
+  assert.ok(!text().includes('First'));
+  assert.equal(calls[0][0],CLUSTER_NETWORK_REVIEW_PATH);
+  assert.deepEqual(Object.keys(calls[0][1]).sort(),['cache','method','redirect','signal']);
+  assert.equal(calls[0][1].method,'GET');
+  assert.equal(calls[0][1].redirect,'error');
+});
+
+test('out-of-order replies and logout cannot restore stale evidence', async () => {
+  const {root,text} = fixture();
+  const calls = [];
+  const view = createClusterNetworkEvidenceView(root, (_,options) =>
+    new Promise(resolve => calls.push({resolve, signal:options.signal})));
+  const a = view.refresh();
+  await tick();
+  const b = view.refresh();
+  await tick();
+  assert.equal(calls[0].signal.aborted,true);
+  calls[1].resolve(response('New'));
+  await b;
+  calls[0].resolve(response('Old'));
+  await a;
+  assert.ok(text().includes('New') && !text().includes('Old'));
+  const c = view.refresh();
+  await tick();
+  view.close();
+  calls[2].resolve(response('Signed out'));
+  await c;
+  await view.refresh();
+  assert.equal(calls.length,3);
+  assert.deepEqual(root.children,[]);
+});
+
+test('a reader that ignores abort cannot keep the view waiting indefinitely', async () => {
+  const {root,text} = fixture();
+  let signal;
+  const view = createClusterNetworkEvidenceView(root, (_,options) => {
+    signal = options.signal;
+    return new Promise(() => {});
+  }, {deadlineMs:5});
+  await view.refresh();
+  assert.equal(signal.aborted,true);
+  assert.ok(text().includes('Cluster network evidence is unavailable.'));
 });

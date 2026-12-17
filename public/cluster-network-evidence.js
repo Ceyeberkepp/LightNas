@@ -62,3 +62,52 @@ export function renderClusterNetworkEvidence(container, snapshot) {
   }
   container.replaceChildren(note,table);
 }
+
+export const CLUSTER_NETWORK_REVIEW_PATH = '/v1/cluster/network/review';
+
+// Supply the signed-in same-origin request wrapper, not an editable URL.
+// Call close() on route exit or before changing the authenticated identity.
+export function createClusterNetworkEvidenceView(container, request, {deadlineMs = 4500} = {}) {
+  if (typeof request !== 'function' || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 10000) {
+    throw new TypeError('A trusted request wrapper and bounded deadline are required.');
+  }
+  let pending, closed = false;
+  return {
+    async refresh() {
+      if (closed) return;
+      pending?.abort();
+      const sync = new AbortController();
+      pending = sync;
+      renderClusterNetworkEvidence(container, null);
+      let timer;
+      try {
+        const answer = Promise.resolve().then(async () => {
+          if (sync.signal.aborted) return null;
+          const response = await request(CLUSTER_NETWORK_REVIEW_PATH, {
+            method:'GET', cache:'no-store', redirect:'error', signal:sync.signal,
+          });
+          return response?.status === 200 ? await response.json() : null;
+        });
+        const interrupt = new Promise(resolve => {
+          sync.signal.addEventListener('abort', () => resolve(null), {once:true});
+          timer = setTimeout(() => sync.abort(), deadlineMs);
+        });
+        const snapshot = await Promise.race([answer, interrupt]);
+        if (!closed && pending === sync && !sync.signal.aborted) {
+          renderClusterNetworkEvidence(container, snapshot);
+        }
+      } catch {
+        if (!closed && pending === sync) renderClusterNetworkEvidence(container, null);
+      } finally {
+        clearTimeout(timer);
+        if (pending === sync) pending = null;
+      }
+    },
+    close() {
+      closed = true;
+      pending?.abort();
+      pending = null;
+      container.replaceChildren();
+    },
+  };
+}
