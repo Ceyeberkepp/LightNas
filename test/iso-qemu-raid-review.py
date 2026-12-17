@@ -92,8 +92,16 @@ def verify():
                 display.wait("separate boot protected", "is protected")
                 click_data_disk(display, 0)
                 click_data_disk(display, 1)
+                # Existing ISO preserves the valid Single/JBOD mode when a
+                # second disk is added. Open its actual combobox and deliberately
+                # choose the first planner option, then verify the result rather
+                # than treating recommended text as the selected profile.
+                display.wait("both disks in JBOD preview", "Btrfs about 24.0 GiB", scale=2)
+                click("current layout combobox", "Single JBOD")
+                display.key("home")
+                display.key("ret")
                 display.wait("Btrfs mirror capacity", "Btrfs about 11.0 GiB", scale=2)
-                display.wait("RAID 1 mirror selection", "RAID 1 Mirror", scale=2)
+                display.wait("mirror protects against one disk failure", "Can tolerate one disk failure", scale=2)
                 click("save RAID plan", "Save plan")
                 display.wait("saved plan", "RAID 1 Mirror 2 data drive", scale=2)
                 display.next()
