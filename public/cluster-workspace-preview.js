@@ -117,9 +117,14 @@ if(anchor&&consoleRoot&&content){
       const list=make('ul');
       const states={'not-enrolled':'Not enrolled',enrolled:'Enrolled',revoked:'Revoked'};
       for(const node of nodes.slice(0,100))
-        if(typeof node?.name==='string'&&Object.hasOwn(states,node.state))
-          list.append(make('li',node.name+': '+states[node.state]+(node.state==='enrolled'
+        if(typeof node?.name==='string'&&Object.hasOwn(states,node.state)){
+          const item=make('li');
+          item.append(make('span',node.name+': '+states[node.state]+(node.state==='enrolled'
             ? (freshIds.has(node.nodeId)?' · Fresh signed report':' · No fresh signed report') : '')));
+          if(Number.isSafeInteger(node.expectedGeneration)&&node.expectedGeneration>=0)
+            item.append(make('p','Enrollment revision: '+node.expectedGeneration));
+          list.append(item);
+        }
       panel.append(list);
       const reload=make('button','Refresh enrollment status');reload.type='button';
       reload.addEventListener('click',()=>void refreshEnrollment());

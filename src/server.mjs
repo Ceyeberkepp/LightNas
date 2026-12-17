@@ -3373,7 +3373,8 @@ export function createServer(options = {}) {
         seen.add(node.id);
         const record = enrollmentStore?.getEnrollment(node.id);
         nodes.push({nodeId:node.id,name:typeof node.name === 'string' ? node.name.slice(0,200) : node.id,
-          state:!record ? 'not-enrolled' : record.active ? 'enrolled' : 'revoked'});
+          state:!record ? 'not-enrolled' : record.active ? 'enrolled' : 'revoked',
+          expectedGeneration:record?.generation??0});
       }
       return sendEnrollment(res,200,{nodes});
     }

@@ -94,11 +94,11 @@ test('appliance preview requires explicit startup, current owner credentials and
     assert.equal((await call(endpoint+'?nodeId=lab',undefined,owner)).status,400);
     const before=await call(endpoint,undefined,owner);
     assert.equal(before.status,200);
-    assert.deepEqual(before.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'not-enrolled'});
+    assert.deepEqual(before.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'not-enrolled',expectedGeneration:0});
     const accepted=await call(endpoint,record,owner);
     assert.deepEqual([accepted.status,accepted.body],[200,{changed:true,generation:1}]);
     const after=await call(endpoint,undefined,owner);
-    assert.deepEqual(after.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'enrolled'});
+    assert.deepEqual(after.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'enrolled',expectedGeneration:1});
     assert.ok(!JSON.stringify(after.body).includes(record.fingerprint));
     assert.equal((await call(endpoint,record,owner)).body.reason,'stale');
     peerStore=openClusterNodeEnrollments(directory,{authorizeChange:()=>false});
@@ -124,6 +124,7 @@ test('appliance preview requires explicit startup, current owner credentials and
       await page.goto(call.origin+'/#admin');
       const enrollment=page.getByRole('region',{name:'Cluster enrollment status'});
       await enrollment.getByText('Lab: Enrolled · Fresh signed report',{exact:true}).waitFor();
+      await enrollment.getByText('Enrollment revision: 1',{exact:true}).waitFor();
       timeOffset=180_000;
       await enrollment.getByRole('button',{name:'Refresh enrollment status'}).click();
       await enrollment.getByText('Lab: Enrolled · No fresh signed report',{exact:true}).waitFor();
@@ -163,7 +164,7 @@ test('appliance preview requires explicit startup, current owner credentials and
 
     }
     const inactive=await call(endpoint,undefined,owner);
-    assert.deepEqual(inactive.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'revoked'});
+    assert.deepEqual(inactive.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'revoked',expectedGeneration:2});
     const revoked=await call(view+'?kind=group&id=mixed',undefined,owner);
     assert.equal(revoked.status,200);
     assert.deepEqual(revoked.body.sidebar.nodes.map(row=>row.id),['local']);
