@@ -11,6 +11,29 @@ classify_graphical_exit() {
   esac
 }
 
+# Intentionally contains no Xorg lines, command line, host details, or
+# form values. Kept across wizard restarts in this live boot, not on target disk.
+graphical_exit_record() {
+  local code="${1:-}" state="${2:-}" page="${3:-}"
+  case "$code" in 0|[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;; *) code=unknown ;; esac
+  case "$state" in cancelled|completed|rescue|started|failed) ;; *) state=unrecorded ;; esac
+  case "$page" in Welcome|Storage|Locale|Administrator|Network|Summary|Install) ;; *) page=unknown ;; esac
+  printf 'version=1 xinit=%s state=%s last_page=%s next=%s\n' \
+    "$code" "$state" "$page" "$(classify_graphical_exit "$state")"
+}
+
+publish_graphical_exit() {
+  local record="$1" report=/run/lightnas-installer-last-exit.txt tmp
+  if tmp=$(mktemp "${report}.XXXXXXXX"); then
+    if ! printf '%s\n' "$record" >"$tmp" || ! mv -fT -- "$tmp" "$report"; then
+      rm -f -- "$tmp"
+    fi
+  fi
+  if command -v logger >/dev/null 2>&1; then
+    logger -t lightnas-installer -- "$record" || true
+  fi
+}
+
 installer_ui_from_cmdline() {
   local arg ui=graphical
   local -a args
@@ -134,12 +157,13 @@ elif [[ -x /usr/bin/xinit && -f /opt/lightnas/scripts/lightnas-guided-installer.
     if [[ -f "$state_dir/page" ]]; then read -r last_page <"$state_dir/page" || true; fi
     case "$last_page" in Welcome|Storage|Locale|Administrator|Network|Summary|Install) ;; *) last_page=unknown ;; esac
     printf 'Graphical session exited (xinit=%s, state=%s, last page=%s).\n' "$code" "$state" "$last_page" >>/run/lightnas-installer-x.log
+    publish_graphical_exit "$(graphical_exit_record "$code" "$state" "$last_page")"
     unset LIGHTNAS_GUI_SESSION_STATE
     case "$(classify_graphical_exit "$state")" in
       done) exit 0 ;;
       inspect)
         printf '\nLightNAS: disk installation had started. No automatic retry was made.\n'
-        printf 'Review /var/log/lightnas-native-install.log and /run/lightnas-installer-x.log.\n'
+        printf 'Redacted session summary: /run/lightnas-installer-last-exit.txt. For local review: /var/log/lightnas-native-install.log.\n'
         if command -v whiptail >/dev/null && [[ -s /var/log/lightnas-native-install.log ]]; then
           whiptail --title 'Installation interrupted; review log before retrying' --textbox /var/log/lightnas-native-install.log 23 85 || true
         fi
@@ -149,7 +173,7 @@ elif [[ -x /usr/bin/xinit && -f /opt/lightnas/scripts/lightnas-guided-installer.
     esac
   fi
   printf '\nLightNAS: graphical installer closed before disk work (last page: %s). Using keyboard installer.\n' "${last_page:-unknown}"
-  printf 'Graphics diagnostics: /run/lightnas-installer-x.log and /var/log/lightnas-installer-xorg.log.\n'
+  printf 'Redacted session summary (current USB boot): /run/lightnas-installer-last-exit.txt.\n'
 fi
 if ! command -v whiptail >/dev/null; then
   echo "Graphical environment unavailable; whiptail is missing."
