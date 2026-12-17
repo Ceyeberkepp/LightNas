@@ -1,0 +1,39 @@
+name: Exact 694 graphical RAID review
+on:
+  push:
+    branches: [dot/qa-raid1-three-disks-694]
+    paths: [.github/workflows/qa-raid1-three-disks.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  three-disk-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49818660602
+          name: LightNAS-amd64-iso
+          path: candidate
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils tesseract-ocr python3-pil
+      - name: Review two data disks and separate boot disk without confirming installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' images < <(find candidate -type f -name LightNAS-amd64.iso -print0)
+          test "${#images[@]}" -eq 1
+          digest="$(awk 'NR==1 {print $1}' "${images[0]}.sha256")"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          python3 test/iso-qemu-raid-review.py "${images[0]}" "$digest" raid-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: three-disk-raid-review
+          path: raid-evidence/
+          if-no-files-found: ignore
+          retention-days: 1
