@@ -64,6 +64,7 @@ test('fresh Community and signed paid Support cannot operate Enterprise-only fea
     const page=await context.newPage();
     const errors=[];
     page.on('pageerror',err=>errors.push(err.message));
+    page.setDefaultTimeout(12000);
     try{
       const login=await context.request.post(origin+'/api/login',{
         headers:{origin,'x-lightnas-request':'1'},data:{username:'owner',password}});
@@ -91,8 +92,8 @@ test('fresh Community and signed paid Support cannot operate Enterprise-only fea
       await content.getByRole('heading',{name:/Compliance readiness/}).waitFor();
       assert.equal(await content.locator('[data-compliance-scan]').count(),0);
 
-      await page.goto(origin+'/#admin');
-      await content.getByRole('button',{name:'Open settings',exact:true}).click();
+      console.log('PASS locked LDS, Kubernetes and Compliance controls hidden at '+width+'px');
+      await content.locator('.admin-center-nav [data-admin-section="settings"]').click();
       await content.getByRole('button',{name:'Appliance identity & branding',exact:true}).first().click();
       await content.getByRole('heading',{name:/Custom branding/}).waitFor();
       assert.equal(await content.locator('#logo-upload,#favicon-upload,[name="accentColor"]').count(),0);
