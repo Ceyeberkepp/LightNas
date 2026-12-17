@@ -1,0 +1,35 @@
+name: Exact first boot RAID HTTPS review
+on:
+  push:
+    branches: [dot/qa-raid-first-boot-route-694]
+    paths: [.github/workflows/qa-firstboot-raid-https.yml, test/qa-firstboot-raid-https.mjs]
+permissions:
+  contents: read
+jobs:
+  https-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Prove HTTPS review, persistence and no job calls on this disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          git diff --exit-code f211f53f0b085b873fe14715ea209ada246a3f44 -- src scripts public
+          sha256sum src/server.mjs src/installer-storage-plan.mjs
+          export RAID_QA_DIR="$(mktemp -d /tmp/lightnas-raid-XXXXXX)"
+          sudo mkdir /etc/lightnas
+          trap 'sudo rm -f /etc/lightnas/data-pool-plan.json; sudo rmdir /etc/lightnas; rm -rf "$RAID_QA_DIR"' EXIT
+          cat >"$RAID_QA_DIR/plan" <<'EOF'
+          {"filesystem":"btrfs","profile":"raid1","drives":[{"serial":"disk-a","path":"/dev/vdb","size":10737418240},{"serial":"disk-b","path":"/dev/vdc","size":10737418240}]}
+          EOF
+          sudo install -o root -g root -m 0640 "$RAID_QA_DIR/plan" /etc/lightnas/data-pool-plan.json
+          sudo chgrp "$(id -gn)" /etc/lightnas/data-pool-plan.json
+          openssl req -new -newkey rsa:2048 -nodes -x509 -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout "$RAID_QA_DIR/key.pem" -out "$RAID_QA_DIR/cert.pem"
+          printf '%s' raid-fixture-token >"$RAID_QA_DIR/token"
+          NODE_EXTRA_CA_CERTS="$RAID_QA_DIR/cert.pem" node test/qa-firstboot-raid-https.mjs
