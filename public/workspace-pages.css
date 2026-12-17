@@ -310,3 +310,22 @@ dialog.ln-management-editor .form-error:not(:empty) {margin-top:12px;overflow-wr
   #content[data-current-view="home"] .ln-compliance-dashboard-grid {gap:6px;}
   #content[data-current-view="home"] .ln-compliance-workload {padding:6px;}
 }
+/* Dashboard and Storage: flatten the existing work surfaces without moving
+   cards, resizing controls, or changing the shell or specialized workspaces. */
+#content[data-current-view="home"] :is(
+  .ln-home-kpis > .ln-kpi,
+  .node-overview-grid > .node-summary-card,
+  .overview-graph-panel > .overview-chart,
+  .ln-guided-workflows,
+  .overview-bottom-grid > .panel
+),
+#content[data-current-view="storage"] :is(
+  #storage-manager .storage-manager-hero,
+  #storage-manager :is(.storage-pool-card,.available-volume-card,.detected-disk-card),
+  .storage-spaces-section .storage-row
+) {
+  background-color:var(--panel);
+  border-color:var(--line);
+  border-radius:8px;
+  box-shadow:none;
+}
