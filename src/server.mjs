@@ -124,8 +124,8 @@ const controlCenterReporter = createControlCenterReporter({
     const license = await readEnterpriseLicense();
     if (!entitled(license)) return null;
     try {
-      const credential = await agentAuthorization({instanceId:license.instanceId});
-      return {...license, credential, reportingEnabled:true,
+      const {credential,proofHeaders} = await agentAuthorization({instanceId:license.instanceId});
+      return {...license, credential, proofHeaders, reportingEnabled:true,
         trustedLicenseUrl:process.env.LIGHTNAS_LICENSE_SERVER_URL};
     } catch {
       return null;

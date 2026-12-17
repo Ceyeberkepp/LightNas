@@ -1,6 +1,6 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { atomic } from './storage-agent/persistence.js';
-import { licenseStatusProofHeaders } from './license-device-status-proof.mjs';
+import { licenseStatusProofHeaders, paidDeviceProofHeaders } from './license-device-status-proof.mjs';
 import { dirname, resolve } from 'node:path';
 import { createHash, createPublicKey, randomBytes, verify as verifySignature } from 'node:crypto';
 
@@ -295,7 +295,10 @@ export async function agentAuthorization({instanceId}) {
     const receipt = JSON.parse(await readFile(receiptFile,'utf8'));
     const payload = signedReceiptPayload(receipt,instanceId,await configuredPublicKey());
     if (payload.edition !== 'enterprise' || !payload.expiresAt || Date.parse(payload.expiresAt) <= Date.now()) throw Error('not entitled');
-    return receipt.payload+'.'+receipt.signature;
+    const credential = receipt.payload+'.'+receipt.signature;
+    const proofHeaders = await paidDeviceProofHeaders({keyFile:process.env.LIGHTNAS_LICENSE_DEVICE_KEY_FILE,
+      licenseId:payload.licenseId,instanceId,credential});
+    return {credential,proofHeaders};
   } catch {
     throw Object.assign(Error('An active Enterprise entitlement is required.'),{status:403});
   }

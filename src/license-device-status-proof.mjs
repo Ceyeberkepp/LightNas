@@ -10,6 +10,20 @@ const maxKeyBytes = 4096;
 export async function licenseStatusProofHeaders({keyFile, licenseId, instanceId, credential, nonce}) {
   if (!keyFile) return {};
   if (!uuid.test(licenseId) || !uuid.test(instanceId) || !/^[a-f0-9]{64}$/.test(nonce)) throw Error('Invalid status proof parameters');
+  const key = await readEnrolledDeviceKey(keyFile);
+  const deviceNonce = randomUUID();
+  const timestamp = Math.floor(Date.now()/1000).toString();
+  const digest = createHash('sha256').update(credential + '.' + nonce).digest('base64url');
+  const message = ['lightnas-device-proof-v1','license-status',licenseId.toLowerCase(),instanceId.toLowerCase(),
+    deviceNonce,timestamp,digest].join('\n');
+  return {
+    'X-LightNAS-Device-Nonce': deviceNonce,
+    'X-LightNAS-Device-Time': timestamp,
+    'X-LightNAS-Device-Signature': sign(null,Buffer.from(message),key).toString('base64url'),
+  };
+}
+
+async function readEnrolledDeviceKey(keyFile) {
   const file = await open(keyFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let key;
   try {
@@ -25,14 +39,23 @@ export async function licenseStatusProofHeaders({keyFile, licenseId, instanceId,
     } finally { data.fill(0); }
   } finally { await file.close(); }
   if (key.asymmetricKeyType !== 'ed25519') throw Error('Expected an enrolled Ed25519 key');
-  const deviceNonce = randomUUID();
-  const timestamp = Math.floor(Date.now()/1000).toString();
-  const digest = createHash('sha256').update(credential + '.' + nonce).digest('base64url');
-  const message = ['lightnas-device-proof-v1','license-status',licenseId.toLowerCase(),instanceId.toLowerCase(),
-    deviceNonce,timestamp,digest].join('\n');
+  return key;
+}
+
+// A bound agent report authenticates the exact signed receipt, not a status
+// challenge. Never fall back to unsigned headers for a configured reporter.
+export async function paidDeviceProofHeaders({keyFile,licenseId,instanceId,credential}) {
+  if (!keyFile || !uuid.test(licenseId) || !uuid.test(instanceId) ||
+      typeof credential !== 'string' || credential.length>66000 ||
+      !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(credential))
+    throw Error('An enrolled device key and signed paid receipt are required');
+  const key = await readEnrolledDeviceKey(keyFile);
+  const nonce = randomUUID(), time = Math.floor(Date.now()/1000).toString();
+  const digest = createHash('sha256').update(credential).digest('base64url');
+  const message = ['lightnas-device-proof-v1','paid',licenseId.toLowerCase(),instanceId.toLowerCase(),nonce,time,digest].join('\n');
   return {
-    'X-LightNAS-Device-Nonce': deviceNonce,
-    'X-LightNAS-Device-Time': timestamp,
-    'X-LightNAS-Device-Signature': sign(null,Buffer.from(message),key).toString('base64url'),
+    'X-LightNAS-Device-Nonce':nonce,
+    'X-LightNAS-Device-Time':time,
+    'X-LightNAS-Device-Signature':sign(null,Buffer.from(message),key).toString('base64url'),
   };
 }
