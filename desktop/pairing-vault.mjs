@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
+import { portableParts } from './sync-plan.mjs';
 
 const limit = 64 * 1024;
 const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/.test(value);
@@ -91,6 +92,7 @@ export function createDesktopPairingVault({ directory, origin, identity, deviceI
     return { token: value.token, ...(value.createToken ? { createToken: value.createToken } : {}) };
   }
   const folderPath=join(directory,'desktop-folder.sealed');
+  const reviewPath=join(directory,'desktop-manual-review.sealed');
   const folderFields=value=>typeof value?.path==='string' && isAbsolute(value.path) &&
     Buffer.byteLength(value.path)<=4096 && !value.path.includes('\0') &&
     typeof value.fingerprint==='string' && /^-?\d+:-?\d+:-?\d+$/.test(value.fingerprint) && value.fingerprint.length<=100;
@@ -105,6 +107,20 @@ export function createDesktopPairingVault({ directory, origin, identity, deviceI
     if (!info) return;
     if (!info.isFile() || !privateFile(info)) throw invalid();
     await unlink(file);
+  }
+  const fingerprint=value=>typeof value==='string' && value.length<=100 && /^-?\d+:-?\d+:-?\d+$/.test(value);
+  const reviewFields=value=>typeof value?.name==='string' && portableParts(value.name)?.length===1 &&
+    typeof value.sha256==='string' && /^[a-f0-9]{64}$/.test(value.sha256) && fingerprint(value.reviewFingerprint);
+  async function reviewScope() {
+    const pairing=await pairedTokenRef();
+    const savedFolder=await readRecord(folderPath);
+    if (savedFolder?.pairing!==pairing || !folderFields(savedFolder) || Object.keys(savedFolder).length!==3) throw invalid();
+    // Bind the receipt to the exact remembered folder as well as the grant.
+    return {pairing,folder:tokenRef(JSON.stringify([savedFolder.path,savedFolder.fingerprint]))};
+  }
+  async function reviewStillScoped(scope) {
+    const next=await reviewScope();
+    return next.pairing===scope.pairing && next.folder===scope.folder;
   }
   return Object.freeze({
     async saveFolder(folder) {
@@ -128,6 +144,45 @@ export function createDesktopPairingVault({ directory, origin, identity, deviceI
       if (!record || record.pairing!==pairing) return null;
       if (!folderFields(record) || Object.keys(record).length!==3) throw invalid();
       return {path:record.path,fingerprint:record.fingerprint};
+    },
+    // Dormant main-process contract. Only a trusted caller that has manually
+    // saved a verified review copy and obtained separate consent may seal it.
+    // No path, copy bytes, or NAS credentials are written in this record.
+    async sealManualReviewDescriptor(descriptor,confirmRememberReview) {
+      if (!reviewFields(descriptor) || typeof confirmRememberReview!=='function') throw invalid();
+      const {name,sha256,reviewFingerprint}=descriptor;
+      const scope=await reviewScope();
+      if (await confirmRememberReview()!==true) return false;
+      if (!await reviewStillScoped(scope)) throw invalid();
+      const sealed=await safeStorage.encryptStringAsync(JSON.stringify({version:1,...scope,name,sha256,reviewFingerprint}));
+      if (!Buffer.isBuffer(sealed) || !sealed.length || sealed.length>limit) throw unavailable();
+      const temp=join(directory,'.desktop-review-'+randomUUID()+'.tmp');
+      const fd=await open(temp,'wx',0o600);
+      try {
+        try { await fd.writeFile(sealed); await fd.sync(); } finally { await fd.close(); }
+        if (!await reviewStillScoped(scope)) throw invalid();
+        // A previously saved receipt is never silently overwritten.
+        await link(temp,reviewPath);
+      } finally { await unlink(temp); }
+      return true;
+    },
+    // Caller must already have a new native folder selection, and must
+    // explicitly revalidate this exact enrolled read grant before disclosure.
+    // Receipt lookup returns bounded metadata only and neither opens the
+    // review copy nor starts sync. File identity recheck is a later step.
+    async readManualReviewDescriptor({reviewFingerprint,verifyActiveGrant}={}) {
+      if (!fingerprint(reviewFingerprint) || typeof verifyActiveGrant!=='function') return null;
+      const scope=await reviewScope();
+      const record=await readRecord(reviewPath);
+      if (!record || record.version!==1 || !reviewFields(record) || Object.keys(record).length!==6 ||
+          record.pairing!==scope.pairing || record.folder!==scope.folder || record.reviewFingerprint!==reviewFingerprint) return null;
+      const current=await readRecord();
+      if (!matches(current)) throw invalid();
+      const {token}=credentials(current);
+      if (tokenRef(token)!==scope.pairing) return null;
+      if (await verifyActiveGrant({origin,identity,deviceId,token,ca:Buffer.isBuffer(trust)?Buffer.from(trust):trust})!==true ||
+          !await reviewStillScoped(scope)) return null;
+      return {name:record.name,sha256:record.sha256};
     },
     async save(client) {
       if (!client || client.origin !== origin || client.identity !== identity || client.deviceId !== deviceId ||
@@ -154,6 +209,8 @@ export function createDesktopPairingVault({ directory, origin, identity, deviceI
       await privateDirectory();
       await removePrivate(folderPath);
       await removePrivate(path);
+      // A malformed optional descriptor must not stop forgetting credentials.
+      await removePrivate(reviewPath).catch(()=>{});
     },
     async load() {
       const record=await readRecord();

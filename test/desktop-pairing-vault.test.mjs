@@ -200,3 +200,68 @@ test('saved folders restore silently, changed roots pause, and forgetting remove
   assert.deepEqual(await readdir(directory),[]);
   assert.equal(await readFile(join(local,'keep.txt'),'utf8'),'original');
 });
+
+test('sealed review descriptor uses a freshly accepted grant and does not modify saved copies',async t=>{
+  const nas=await setup(t,{portable:process.platform!=='linux'});
+  const {createHash}=await import('node:crypto');
+  const {fingerprintDesktopRoot}=await import('../desktop/sync-scan.mjs');
+  const {exportDesktopLocalReviewCopy}=await import('../desktop/sync-review-copy.mjs');
+  const [directory,localRoot,stagingDirectory,reviewDirectory,other]=
+    ['sealed-review-vault','desktop-local','desktop-stage','desktop-review','other-review'].map(name=>join(nas.dir,name));
+  await Promise.all([directory,localRoot,stagingDirectory,reviewDirectory,other].map(path=>mkdir(path,{mode:0o700})));
+  const deviceId='manual-review-vault',proof=createDesktopPairingProof();
+  const approval=await pairCall(nas,desktopPairApprovePath,
+    {shareId:'share',deviceId,challenge:proof.challenge,allowUploads:false},
+    {Origin:'https://fixture.nas',Cookie:'session=fixture','X-CSRF-Token':'fixture-session-proof'});
+  assert.equal(approval.status,201);
+  const options={directory:await realpath(directory),origin:nas.client.origin,identity:nas.client.identity,ca:nas.client.ca,deviceId,
+    platform:'win32',safeStorage:mockKeyStore()};
+  const client=await redeemDesktopPairing({origin:options.origin,ca:options.ca,expectedIdentity:options.identity,expectedDeviceId:deviceId,
+    approvalId:approval.body.id,verifier:proof.verifier,allowUploads:false});
+  const vault=createDesktopPairingVault(options);
+  await vault.save(client);
+  const folder={path:localRoot,fingerprint:await fingerprintDesktopRoot(localRoot)};
+  await vault.saveFolder(folder);
+  const file='approved.txt', bytes='Unshared offline edit', name='Computer copy - approved.txt';
+  const sha256=createHash('sha256').update(bytes).digest('hex');
+  await writeFile(join(localRoot,file),bytes,{flag:'wx',mode:0o600});
+  const remoteBefore=await readFile(join(nas.root,file));
+  assert.deepEqual(await exportDesktopLocalReviewCopy({localRoot,stateDirectory:directory,stagingDirectory,reviewDirectory,file,expectedLocal:sha256}),
+    {status:'copied',sha256});
+  const reviewFingerprint=await fingerprintDesktopRoot(reviewDirectory);
+  const descriptor={name,sha256,reviewFingerprint};
+  const path=join(directory,'desktop-manual-review.sealed');
+  assert.equal(await vault.sealManualReviewDescriptor(descriptor,async()=>false),false);
+  await assert.rejects(readFile(path),{code:'ENOENT'});
+  assert.equal(await vault.sealManualReviewDescriptor(descriptor,async()=>true),true);
+  await assert.rejects(vault.sealManualReviewDescriptor(descriptor,async()=>true),{code:'EEXIST'});
+  const sealed=await readFile(path);
+  for(const text of [name,bytes,client.token,localRoot,reviewDirectory]) assert.ok(!sealed.includes(text));
+  const reopened=createDesktopPairingVault(options);
+  let status=null,checks=0;
+  const verifyActiveGrant=async credentials=>{
+    checks++;
+    try { await fetchDesktopNasInventory(credentials); status=200; return true; }
+    catch(error){status=error.status;return false;}
+  };
+  assert.equal(await reopened.readManualReviewDescriptor(),null);
+  assert.equal(await reopened.readManualReviewDescriptor({reviewFingerprint:await fingerprintDesktopRoot(other),verifyActiveGrant}),null);
+  assert.equal(checks,0);
+  assert.deepEqual(await reopened.readManualReviewDescriptor({reviewFingerprint,verifyActiveGrant}),{name,sha256});
+  assert.equal(status,200);
+  await reopened.saveFolder({path:other,fingerprint:await fingerprintDesktopRoot(other)});
+  assert.equal(await reopened.readManualReviewDescriptor({reviewFingerprint,verifyActiveGrant}),null);
+  assert.equal(checks,1);
+  await reopened.saveFolder(folder);
+  await nas.desktopStore.revokeDeviceGrants('gus',deviceId);
+  assert.equal(await reopened.readManualReviewDescriptor({reviewFingerprint,verifyActiveGrant}),null);
+  assert.equal(status,403);
+  const bad=Buffer.from(sealed);bad[bad.length-1]^=1;
+  await writeFile(path,bad);
+  await assert.rejects(reopened.readManualReviewDescriptor({reviewFingerprint,verifyActiveGrant}),/invalid/i);
+  await reopened.forget();
+  assert.deepEqual(await readdir(directory),[]);
+  assert.equal(await readFile(join(reviewDirectory,name),'utf8'),bytes);
+  assert.equal(await readFile(join(localRoot,file),'utf8'),bytes);
+  assert.deepEqual(await readFile(join(nas.root,file)),remoteBefore);
+});
