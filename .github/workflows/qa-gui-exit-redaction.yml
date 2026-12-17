@@ -1,0 +1,17 @@
+name: QA graphical installer exit redaction
+on:
+  push:
+    branches: [dot/qa-gui-exit-redaction-701]
+    paths: [.github/workflows/qa-gui-exit-redaction.yml, scripts/lightnas-native-wizard.sh, test/test_iso_redacted_exit.py]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify shell syntax and redaction fixtures
+        run: |
+          bash -n scripts/lightnas-native-wizard.sh
+          python3 -m unittest discover -s test -p 'test_iso_redacted_exit.py' -v
