@@ -13,7 +13,8 @@ assert.equal(execFileSync('ps',['-p','1','-o','comm='],{encoding:'utf8'}).trim()
 for(const path of ['/opt/lightnas','/etc/lightnas','/var/lib/lightnas'])await assert.rejects(access(path),{code:'ENOENT'});
 const app=resolve(process.argv[2]);
 const root=await mkdtemp(join(process.env.RUNNER_TEMP,'agent-systemd-'));
-const unit='lightnas-qa-agent-'+randomBytes(8).toString('hex');
+const unitStem='lightnas-qa-agent-'+randomBytes(8).toString('hex');
+let unit=unitStem, phase=0;
 const run=(cmd,...args)=>execFileSync(cmd,args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:30000});
 const stop=()=>{try{run('sudo','systemctl','stop',unit);}catch{}};
 const bind=server=>new Promise((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',()=>ok(server.address().port)));
@@ -51,13 +52,15 @@ try{
     LIGHTNAS_TLS_CERT_FILE:certFile,LIGHTNAS_TLS_KEY_FILE:keyFile,LIGHTNAS_HOST_SOCKET:join(root,'absent.sock'),
     LIGHTNAS_LICENSE_SERVER_URL:'https://127.0.0.1:'+managerPort+'/api/v1/license/verify',
     LIGHTNAS_LICENSE_PUBLIC_KEY_FILE:publicPath,LIGHTNAS_LICENSE_RECEIPT:receiptFile,
+    LIGHTNAS_MIGRATION_RESUME_DIR:join(root,'resumable'),LIGHTNAS_CATALOG_CACHE_DIR:join(root,'catalogs'),
     LIGHTNAS_UPDATE_MANIFEST_URL:'',LIGHTNAS_CONTROL_CENTER_SUPPORT_URL:''};
   async function start(optIn){
     stop();
+    unit=unitStem+'-'+(++phase);
     const env={...installEnv,...(optIn?{LIGHTNAS_ENTERPRISE_REPORTING:'1'}:{})};
     const who=run('id','-un').trim();
     run('sudo','systemd-run','--collect','--unit='+unit,'--uid='+who,'--working-directory='+app,
-      '--property=NoNewPrivileges=yes','--property=PrivateTmp=yes','--property=IPAddressDeny=any','--property=IPAddressAllow=localhost',
+      '--property=NoNewPrivileges=yes','--property=PrivateTmp=yes','--property=ProtectSystem=strict','--property=ReadWritePaths='+root,'--property=IPAddressDeny=any','--property=IPAddressAllow=localhost',
       ...Object.entries(env).map(([k,v])=>'--setenv='+k+'='+v),process.execPath,'src/server.mjs');
     for(let i=0;i<45;i++){if((await call('/api/status').catch(()=>null))?.status===200)return;await sleep(250);}
     throw Error('Disposable systemd NAS did not become ready');
