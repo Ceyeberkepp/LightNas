@@ -8,6 +8,7 @@ import {userInfo} from 'node:os';
 import {createICloudPhotoImporter} from '../src/icloud-photo-import.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+import {setTimeout as delay} from 'node:timers/promises';
 import {probeSupervisorLoopback} from './icloud-worker-loopback-probe.mjs';
 
 const root=await mkdtemp('/tmp/ln-icloud-vm-');
@@ -97,6 +98,43 @@ printf fixture-session >"$6/provider-marker"
   assert.equal(await readFile(join(appleSession,'provider-marker'),'utf8'),'fixture-session');
   await assert.rejects(readFile(join(unrelated,'should-not-exist')), {code:'ENOENT'});
   console.log('PASS: real iCloud importer ran the synthetic provider in a confined worker through its broker.');
+  // Verify the real unit's deadline covers children, not just the importer
+  // promise. The child records that it ran, then attempts a delayed write.
+  const slowProvider=join(root,'slow-provider');
+  await writeFile(slowProvider,`#!/bin/sh
+set -eu
+/bin/sh -c 'printf inherited > "$1/child-started"; sleep 5; printf escaped > "$1/child-survived"' provider-child "$4" &
+wait
+`,{mode:0o700});
+  const unit='ln-icloud-fixture-'+process.pid+'.service';
+  const exec=promisify(execFile);
+  const timed=await createICloudPhotoImporter({
+    executable:slowProvider,account:'fixture@example.test',poolRoot:pool,destination:photos,privateSession:appleSession,
+    launchConfined:async spec=>{
+      try {
+        await exec('sudo',['-n','systemd-run','--quiet','--wait','--pipe','--unit='+unit,
+          '-p','User='+workerUser,'-p','PrivateNetwork=yes','-p','NoNewPrivileges=yes',
+          '-p','ProtectSystem=strict','-p','ReadWritePaths='+photos+' '+appleSession,
+          '-p','InaccessiblePaths='+unrelated,'-p','RuntimeMaxSec=2s','-p','TimeoutStopSec=1s',
+          '-p','KillMode=control-group',spec.executable,...spec.args],{timeout:10000});
+        return 0;
+      } catch {
+        return 1;
+      }
+    },
+  });
+  try {
+    assert.deepEqual(await timed.run('trial'),{status:'needs-review'});
+    assert.equal(await readFile(join(photos,'child-started'),'utf8'),'inherited');
+    const {stdout:result}=await exec('systemctl',['show','--property=Result','--value',unit]);
+    assert.equal(result.trim(),'timeout');
+    await delay(5500);
+    await assert.rejects(readFile(join(photos,'child-survived')), {code:'ENOENT'});
+    console.log('PASS: real systemd timeout stopped the worker and its child before a delayed write.');
+  } finally {
+    await exec('sudo',['-n','systemctl','stop',unit]).catch(()=>{});
+    await exec('sudo',['-n','systemctl','reset-failed',unit]).catch(()=>{});
+  }
 } finally {
   await new Promise(resolve=>server.close(resolve));
   await rm(root,{recursive:true,force:true});
