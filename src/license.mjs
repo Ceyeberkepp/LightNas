@@ -1,7 +1,9 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { atomic } from './storage-agent/persistence.js';
 import { dirname, resolve } from 'node:path';
-import { createPublicKey, createHash, verify as verifySignature } from 'node:crypto';
+import { createPublicKey, createHash, randomBytes, verify as verifySignature } from 'node:crypto';
+
+import { verifyRevocationProof } from './license-revocation-proof.mjs';
 
 const receiptFile = resolve(process.env.LIGHTNAS_LICENSE_RECEIPT || '/var/lib/lightnas/license-receipt.json');
 const licenseServer = String(process.env.LIGHTNAS_LICENSE_SERVER_URL || '').trim();
@@ -103,7 +105,8 @@ async function readBoundedLicenseResponse(response, signal) {
 const revocationFile = receiptFile + '.revoked';
 let lastLiveCheck = null;
 let liveCheck = null;
-async function checkLiveReceipt(receipt) {
+async function checkLiveReceipt(receipt, payload, publicKey) {
+  if (payload.edition !== 'enterprise') return;
   const credential = receipt.payload + '.' + receipt.signature;
   const fingerprint = createHash('sha256').update(credential).digest('hex');
   let revoked;
@@ -117,20 +120,24 @@ async function checkLiveReceipt(receipt) {
       try { url = new URL(licenseServer); } catch { return; }
       if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
           url.pathname !== '/api/v1/license/verify') return;
-      let response;
+      const nonce = randomBytes(32).toString('hex');
+      const signal = AbortSignal.timeout(5000);
+      let result;
       try {
-        response = await fetch(new URL('/api/v1/license/status',url),{
-          method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
-          headers:{Authorization:'Bearer '+credential}
+        const response = await fetch(new URL('/api/v1/license/status',url),{
+          method:'POST',redirect:'error',signal,
+          headers:{Authorization:'Bearer '+credential,'Content-Type':'application/json'},
+          body:JSON.stringify({nonce})
         });
-      } catch { return; } // Existing signed receipt retains its normal expiry.
-      void response.body?.cancel().catch(()=>{});
-      if (response.status === 410) {
+        if (!response.ok) { void response.body?.cancel().catch(()=>{}); return; }
+        result = await readBoundedLicenseResponse(response,signal);
+      } catch { return; }
+      if (result?.status === 'revoked' && verifyRevocationProof({proof:result.proof,credential,receiptPayload:payload,nonce,publicKey})) {
         deniedReceipts.add(fingerprint);
         await atomic(revocationFile,fingerprint+'\n');
         throw Error('License revoked.');
       }
-      if (response.status === 204) lastLiveCheck = {fingerprint,at:Date.now()};
+      if (result?.status === 'active') lastLiveCheck = {fingerprint,at:Date.now()};
     })();
     liveCheck = {fingerprint,promise};
   }
@@ -150,8 +157,9 @@ function hasPaidSupport(payload) {
 export async function supportAuthorization({instanceId}) {
   try {
     const receipt=JSON.parse(await readFile(receiptFile,'utf8'));
-    const payload=signedReceiptPayload(receipt,instanceId,await configuredPublicKey());
-    await checkLiveReceipt(receipt);
+    const key=await configuredPublicKey();
+    const payload=signedReceiptPayload(receipt,instanceId,key);
+    await checkLiveReceipt(receipt,payload,key);
     if (!hasPaidSupport(payload)) throw Error('support not entitled');
     return receipt.payload+'.'+receipt.signature;
   } catch {
@@ -165,7 +173,7 @@ export async function licenseStatus({ instanceId, version }) {
   try {
     const receipt = JSON.parse(await readFile(receiptFile, 'utf8'));
     const verifiedPayload = signedReceiptPayload(receipt, instanceId, verificationKey);
-    await checkLiveReceipt(receipt);
+    await checkLiveReceipt(receipt,verifiedPayload,verificationKey);
     payload = verifiedPayload;
   } catch {
     // Missing, legacy unsigned, malformed, expired or tampered receipts
