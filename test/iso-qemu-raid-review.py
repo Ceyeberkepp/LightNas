@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 spec = importlib.util.spec_from_file_location("gui", Path(__file__).with_name("iso-qemu-gui-dwell.py"))
 gui = importlib.util.module_from_spec(spec)
@@ -13,6 +14,40 @@ spec.loader.exec_module(gui)
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+def data_row(lines, index):
+    # Exact observed OCR spellings from this isolated 40/11/13 GiB fixture.
+    # A device token alone (including any alias) can never select a disk.
+    spellings, capacity = [
+        ({"devvdb", "idevivdb"}, "11.0"),
+        ({"devvdc", "idevivde"}, "13.0"),
+    ][index]
+    hits = []
+    for line in lines:
+        for i, item in enumerate(line):
+            name = "".join(gui.words(item[0]))
+            if name not in spellings:
+                continue
+            following = [word[0] for word in line[i + 1:] if gui.words(word[0])]
+            if following[:2] == [capacity, "GiB"]:
+                hits.append(item)
+    if len(hits) == 1:
+        _, x, y, x2, y2 = hits[0]
+        return x, y, x2, y2
+    return None
+
+def click_data_disk(display, index):
+    until = time.monotonic() + 40
+    while time.monotonic() < until:
+        lines = display.observe(10, scale=2)
+        if gui.locate(lines, "Choose blank data drives") and gui.locate(lines, "/dev/vda is protected"):
+            if box := data_row(lines, index):
+                x, y, x2, y2 = box
+                print(f"Matched data row {index + 1} by its device token and fixture capacity", flush=True)
+                display.click((x + x2) // 2, (y + y2) // 2)
+                return
+        time.sleep(1.5)
+    raise RuntimeError(f"Could not uniquely identify data fixture row {index + 1} by path and capacity")
 
 def verify():
     iso, digest, evidence = Path(sys.argv[1]).resolve(strict=True), sys.argv[2], Path(sys.argv[3]).resolve()
@@ -48,8 +83,8 @@ def verify():
                 click("data RAID button", "Plan data RAID")
                 display.wait("RAID modal", "Choose blank data drives")
                 display.wait("separate boot protected", "is protected")
-                click("first data disk", "/dev/vdb")
-                click("second data disk", "/dev/vdc")
+                click_data_disk(display, 0)
+                click_data_disk(display, 1)
                 display.wait("Btrfs mirror capacity", "Btrfs about 11.0 GiB", scale=2)
                 display.wait("RAID 1 mirror selection", "RAID 1 Mirror", scale=2)
                 click("save RAID plan", "Save plan")
