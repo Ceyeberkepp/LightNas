@@ -115,3 +115,26 @@ test('a broker refusal stays private and does not authorize a full job', async t
   assert.ok(Object.isFrozen(requests[0].args));
   await assert.rejects(importer.run('full', {confirmedTrial:true}), /trial/);
 });
+
+test('cancelling keeps the slot occupied until broker teardown', {timeout:3000}, async t => {
+  const config = await setup(t);
+  const abort = new AbortController();
+  let notify, finish, launchSignal;
+  const started = new Promise(resolve => { notify = resolve; });
+  const importer = await createICloudPhotoImporter({...config, launchConfined: spec => {
+    launchSignal = spec.signal;
+    return new Promise(resolve => { finish = resolve; notify(); });
+  }});
+  const job = importer.run('trial', {signal:abort.signal});
+  // Fail promptly rather than hang if the broker is never called.
+  assert.equal(await Promise.race([started.then(() => true), job.then(() => false)]), true);
+  try {
+    assert.equal(launchSignal,abort.signal);
+    abort.abort();
+    await assert.rejects(importer.run('trial'), /already running/);
+  } finally {
+    finish(0);
+  }
+  assert.deepEqual(await job, {status:'stopped'});
+  await assert.rejects(importer.run('full', {confirmedTrial:true}), /small import trial/);
+});
