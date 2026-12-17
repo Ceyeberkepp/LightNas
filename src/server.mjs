@@ -3280,6 +3280,58 @@ export function createServer(options = {}) {
   const checkS3BackupDestination = createHostS3BackupProbe(options.s3Backup);
   const s3BackupApproval = createHostS3BackupApproval(options.s3Backup);
   const takeoutJob = createTakeoutJob(options.takeout);
+  // An intentionally unwired preview: standard startup supplies no directory,
+  // opens no database and never enters the enrollment handler.
+  const clusterEnrollmentPath = '/api/admin/cluster-preview/enrollments';
+  const clusterEnrollmentDirectory = options.clusterEnrollmentPreviewDirectory;
+  const enrollmentOwner = Symbol('verified-cluster-enrollment-owner');
+  const enrollmentRateAllowed = createApiRateLimiter({normalLimit:20});
+  let enrollmentStore;
+  const sendEnrollment = (res,status,result) => send(res,status,result,{'Cache-Control':'no-store'});
+  const clusterEnrollment = async (req,res) => {
+    if (!clusterEnrollmentDirectory || req.method !== 'POST')
+      return sendEnrollment(res,404,{error:'Unknown API endpoint.'});
+    if (!requestIsSecure(req) || req.headers.origin !== `https://${req.headers.host}` || req.headers['x-lightnas-request'] !== '1' ||
+        req.headers.authorization)
+      return sendEnrollment(res,403,{error:'Use the signed-in LightNAS admin interface over HTTPS.'});
+    const context = localContext(req);
+    if (!context?.session || !context.isAdmin)
+      return sendEnrollment(res,403,{error:'Global Admin session required.'});
+    const entitlement = async () => {
+      const result = await licenseStatus({instanceId:store.state.config.instanceId,version:SOFTWARE_VERSION});
+      return result.enterpriseUseAllowed && result.features.centralized_management === true;
+    };
+    if (!await entitlement()) return sendEnrollment(res,403,{code:'FEATURE_LOCKED',error:'Cluster management requires Enterprise.'});
+    const input = await bodyJson(req);
+    if (!['enroll','revoke'].includes(input.operation) || input.confirm !== true ||
+        typeof input.currentPassword !== 'string' || !input.currentPassword || input.currentPassword.length > 256)
+      return sendEnrollment(res,400,{error:'Review and confirm the enrollment change with the current password.'});
+    if (!enrollmentRateAllowed(req)) return sendEnrollment(res,429,{error:'Too many enrollment attempts. Wait before retrying.'});
+    const passwordHash = context.account.passwordHash;
+    if (!await verifyPassword(input.currentPassword,passwordHash))
+      return sendEnrollment(res,403,{error:'Current administrator password is incorrect.'});
+    const {openClusterNodeEnrollments} = await import('./cluster-node-enrollments.mjs');
+    const currentLicense = await entitlement();
+    const currentContext = localContext(req);
+    if (!currentLicense || !currentContext?.isAdmin || currentContext.session !== context.session ||
+        currentContext.account.passwordHash !== passwordHash)
+      return sendEnrollment(res,403,{error:'Administrator authorization changed; retry after signing in.'});
+    enrollmentStore ??= openClusterNodeEnrollments(clusterEnrollmentDirectory,{
+      authorizeChange: context => context === enrollmentOwner
+    });
+    let outcome;
+    try {
+      const {nodeId,expectedGeneration,fingerprint,publicKey} = input;
+      if (input.operation === 'enroll')
+        outcome = await enrollmentStore.enroll(enrollmentOwner,{nodeId,expectedGeneration,fingerprint,publicKey});
+      else outcome = await enrollmentStore.revoke(enrollmentOwner,{nodeId,expectedGeneration});
+    } catch (error) {
+      if (error instanceof TypeError)
+        return sendEnrollment(res,400,{error:'Invalid node enrollment request.'});
+      throw error;
+    }
+    return sendEnrollment(res,outcome.changed?200:409,outcome);
+  };
   // Authenticated 2 MiB file chunks have their own bounded per-peer budget;
   // normal API calls remain capped at 240/min and cannot be starved by uploads.
   const apiRateAllowed = createApiRateLimiter();
@@ -3300,6 +3352,7 @@ export function createServer(options = {}) {
       const hostileOrigin = Boolean(req.headers.origin) && !sameOrigin(req);
       if (url.pathname.startsWith('/api/') && !bearer && (hostileOrigin || fetchSite === 'cross-site')) send(res, 403, { error: 'Cross-site API requests are not allowed.' });
       else if (url.pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(req.method) && req.headers['x-lightnas-request'] !== '1' && !bearer) send(res, 403, { error: 'This request must originate from the LightNAS interface or use a scoped API token.' });
+      else if (url.pathname === clusterEnrollmentPath) await clusterEnrollment(req,res);
       else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob);
       else await staticAsset(req, res, url);
     } catch (error) {
@@ -3309,6 +3362,8 @@ export function createServer(options = {}) {
       send(res, status, { error: error.status ? error.message : status === 500 ? 'Unexpected server error.' : fallback });
     }
   });
+
+  server.once('close', () => { enrollmentStore?.close(); enrollmentStore=undefined; });
 
   // Large mobile photo/video uploads can legitimately take longer than the
   // Node default request timeout on slower Wi-Fi. Keep headers bounded while

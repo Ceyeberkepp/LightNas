@@ -10,7 +10,8 @@ const local=int=>int.uid===process.geteuid()&&(int.mode&0o077)===0;
 function canonicalKey(pem){
   if(typeof pem!=='string'||pem.length>1024||!pem.trimStart().startsWith('-----BEGIN PUBLIC KEY-----'))
     throw new TypeError('An Ed25519 public key is required.');
-  const key=createPublicKey(pem);
+  let key;
+  try { key=createPublicKey(pem); } catch { throw new TypeError('An Ed25519 public key is required.'); }
   if(key.asymmetricKeyType!=='ed25519')throw new TypeError('An Ed25519 public key is required.');
   return key.export({type:'spki',format:'pem'});
 }
