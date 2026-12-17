@@ -473,6 +473,7 @@ async function showConsole() {
     const supportUnlocked=syncSupportNavigation();
     if (!supportUnlocked && state.view==='support' && $('[data-support-ticket]', $('#content'))) render('support');
     void loadSupportStatus();
+    if (softwareSettingsVisible() && !licenseVerificationPending && !softwareLicenseLoad && Date.now() - (state.softwareLoadedAt || 0) >= 30000 && (settingsPermission('settings.software.view') || settingsPermission('settings.software.manage'))) void loadSoftwareAndLicense().catch(() => {});
     if (state.view !== 'home') return;
     try {
       state.overview = await request('/api/overview');
