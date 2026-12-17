@@ -4,6 +4,8 @@ import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {once} from 'node:events';
+import {planDesktopSync} from '../desktop/sync-plan.mjs';
+import {uploadMissingDesktopFile} from '../desktop/nas-create.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const quote = (version,sha) => '"'+version+'-'+sha+'"';
@@ -66,7 +68,38 @@ test('managed HTTP fixture rejects stale writes and revoked grant receipt replay
   assert.equal((await send(...winner)).status,200);
   assert.equal((await send(winner[0],'different')).status,409);
   assert.equal(observed().version,2);
+
+  // Test-only bridge consumes actual Desktop plans; the opt-in is a closure
+  // created by this fixture, not a capability advertised by the remote server.
+  const fixtureCapability=Object.freeze({});
+  const inv=value=>({complete:true,files:new Map([['note.txt',hash(value)]])});
+  const saved=observed();
+  const offline='edited while offline';
+  const [candidate]=planDesktopSync({baseline:inv(saved.bytes),local:inv(offline),remote:inv(saved.bytes)});
+  assert.equal(candidate.action,'upload');
+  let issued=0;
+  async function tryManagedEdit(capability,row,bytes){
+    if(capability!==fixtureCapability) return uploadMissingDesktopFile({row,client:{}});
+    if(row.action!=='upload' || row.path!=='note.txt' || row.remote!==saved.sha || row.local!==hash(bytes))
+      return {status:'held'};
+    issued++;
+    const res=await send('offline-client',bytes,{expected:quote(saved.version,row.remote)});
+    if(res.status===412) return {status:'preserve-conflict',reviewBytes:Buffer.from(bytes)};
+    if(res.status!==201) throw Error('unexpected managed test response '+res.status);
+    return {status:'copied'};
+  }
+  assert.deepEqual(await tryManagedEdit({enabled:true},candidate,offline),{status:'replacement-not-supported'});
+  assert.equal(issued,0);
+  const newer='newer remote edit';
+  assert.equal((await send('remote-peer',newer,{expected:quote(saved.version,saved.sha)})).status,201);
+  const held=await tryManagedEdit(fixtureCapability,candidate,offline);
+  assert.equal(held.status,'preserve-conflict');
+  assert.equal(held.reviewBytes.toString(),offline);
+  assert.equal(observed().bytes,newer);
+  const [conflict]=planDesktopSync({baseline:inv(saved.bytes),local:inv(offline),remote:inv(newer)});
+  assert.equal(conflict.action,'preserve-conflict');
+  assert.equal(issued,1);
   active=false;
   assert.equal((await send(...winner)).status,403);
-  assert.equal(observed().bytes,winner[1]);
+  assert.equal(observed().bytes,newer);
 });
