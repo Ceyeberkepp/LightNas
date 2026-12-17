@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import tkinter as tk
+from tkinter import ttk
 import subprocess
 import time
 
@@ -108,12 +109,41 @@ try:
         time.sleep(.03)
     assert disk_list.size() == 2, disk_list.get(0, "end")
     assert all("TEST-ONLY" not in row and "/dev/vdd" not in row for row in disk_list.get(0, "end"))
-    for i in (0, 1):
-        disk_list.selection_set(i)
-    disk_list.event_generate("<<ListboxSelect>>")
-    root.update()
+    modes = next(w for w in descendants(dialog) if isinstance(w, ttk.Combobox))
     save = next(w for w in descendants(dialog)
                 if isinstance(w, tk.Button) and w.cget("text") == "Save plan")
+    single, mirror = "Single / JBOD", "RAID 1 · Mirror"
+
+    def select_disks(*indices):
+        disk_list.selection_clear(0, "end")
+        for i in indices:
+            disk_list.selection_set(i)
+        disk_list.event_generate("<<ListboxSelect>>")
+        root.update()
+
+    def explicit_layout(layout):
+        modes.current(list(modes["values"]).index(layout))
+        modes.event_generate("<<ComboboxSelected>>")
+        root.update()
+
+    select_disks(0)
+    assert modes.get() == single
+    select_disks(0, 1)
+    assert modes.get() == mirror, "Default must follow the recommendation on the second disk"
+    select_disks(0)
+    assert modes.get() == single
+    explicit_layout(single)
+    select_disks(0, 1)
+    assert modes.get() == single, "A valid explicit choice must be retained"
+    explicit_layout(mirror)
+    select_disks(0)
+    assert not modes.get() and save.cget("state") == "disabled"
+    select_disks(0, 1)
+    assert not modes.get() and save.cget("state") == "disabled", "Re-adding a disk must not silently reapprove"
+    assert wizard.data_pool_plan is None and not wizard.install_running
+    explicit_layout(mirror)
+    assert save.cget("state") == "normal"
+    print("PASS: sequential recommendation, explicit choice preservation, invalid choice requires review", flush=True)
     click(save)
     assert wizard.step == 1 and not wizard.install_running
     assert wizard.data_pool_plan["profile"] == "raid1"
