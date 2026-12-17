@@ -1,0 +1,39 @@
+name: Retain exact LightNAS test ISO
+on:
+  push:
+    branches: [dot/retain-test-iso-17062441709]
+    paths: [.github/workflows/retain-exact-iso-for-test.yml]
+permissions:
+  actions: read
+jobs:
+  retain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch the same repository test artifact
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49927026774
+          name: LightNAS-amd64-iso
+          path: source-iso
+      - name: Verify and stage only the exact ISO
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' images < <(find source-iso -type f -name LightNAS-amd64.iso -print0)
+          test "${#images[@]}" -eq 1
+          digest=c44e297637d8b32d4a7655d6b8a3da17e973d48e68d9b7fb99635970a0c9b17a
+          mkdir retained
+          mv -- "${images[0]}" retained/LightNAS-amd64.iso
+          cd retained
+          printf '%s  %s\n' "$digest" LightNAS-amd64.iso > LightNAS-amd64.iso.sha256
+          sha256sum -c LightNAS-amd64.iso.sha256
+      - name: Retain inside the same GitHub Actions access boundary
+        uses: actions/upload-artifact@v4
+        with:
+          name: LightNAS-amd64-iso-exact-test
+          path: retained/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
