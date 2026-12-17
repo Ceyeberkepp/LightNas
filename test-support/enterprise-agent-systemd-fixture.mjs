@@ -69,8 +69,8 @@ try{
     await sleep(1600);assert.equal(reports,expected,label);assert.equal(wrong,0,label);console.log('PASS '+label);
   }
   await start(true);
-  const setup=await call('/api/setup',{deviceName:'Agent fixture',username:'owner',password:randomBytes(24).toString('hex'),timezone:'UTC'});
-  assert.equal(setup.status,201);
+  const setup=await call('/api/setup',{deviceName:'Agent-fixture',username:'owner',password:randomBytes(24).toString('hex'),timezone:'UTC'});
+  assert.equal(setup.status,201,'Synthetic setup rejected (HTTP '+setup.status+')');
   await assertQuiet('opted-in Community did not report');
   const state=JSON.parse(await readFile(installEnv.NAS_DATA_FILE,'utf8'));
   const payload=Buffer.from(JSON.stringify({instanceId:state.config.instanceId,edition:'enterprise',
