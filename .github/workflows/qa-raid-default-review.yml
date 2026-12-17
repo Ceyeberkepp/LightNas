@@ -1,0 +1,19 @@
+name: Focused data RAID picker review
+on:
+  push:
+    branches: [dot/raid-review-default-694]
+    paths: [.github/workflows/qa-raid-default-review.yml]
+permissions:
+  contents: read
+jobs:
+  graphical-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth python3-tk
+      - run: |
+          python3 -m unittest discover -s test -p test_iso_storage_plan.py
+          timeout 45s xvfb-run -a -s '-screen 0 1280x800x24' python3 test/iso-gui-smoke.py
