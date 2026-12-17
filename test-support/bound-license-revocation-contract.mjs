@@ -1,0 +1,50 @@
+/* Disposable in-memory protocol fixture. Run with node --experimental-vm-modules.
+ * Uses real appliance code and generated keys; does not contact Control Center or mount LDS.
+ */
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFile} from 'node:fs/promises';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+const {createHash,generateKeyPairSync,randomUUID,sign,verify}=crypto;
+const signer=generateKeyPairSync('ed25519'),device=generateKeyPairSync('ed25519');
+const licenseId=randomUUID(),instanceId=randomUUID(),expiry=new Date(Date.now()+120000).toISOString();
+const envelope=p=>{const b=Buffer.from(JSON.stringify(p));return {payload:b.toString('base64url'),signature:sign(null,b,signer.privateKey).toString('base64url')};};
+let receipt=envelope({licenseId,instanceId,expiresAt:expiry,edition:'enterprise',features:{support:true,distributed_lds:true,branding:true,advanced_kubernetes:true,compliance_assessments:true}});
+const pem=Buffer.from(device.privateKey.export({format:'pem',type:'pkcs8'}));
+const proofs=new Set();
+let hits=0;
+const fixtureFetch=async(url,opts)=>{
+ assert.equal(url,'https://fixture.invalid/api/v1/license/status');assert.equal(opts.redirect,'error');
+ const {nonce}=JSON.parse(opts.body);assert.match(nonce,/^[a-f0-9]{64}$/);
+ const bearer=opts.headers.Authorization.slice(7);
+ const headers=opts.headers;
+ const n=headers['X-LightNAS-Device-Nonce'], ts=headers['X-LightNAS-Device-Time'];
+ assert.ok(Math.abs(Math.floor(Date.now()/1000)-Number(ts))<=120);
+ assert.ok(!proofs.has(n));proofs.add(n);
+ const digest=createHash('sha256').update(bearer+'.'+nonce).digest('base64url');
+ const message=['lightnas-device-proof-v1','license-status',licenseId,instanceId,n,ts,digest].join('\n');
+ assert.ok(verify(null,Buffer.from(message),device.publicKey,Buffer.from(headers['X-LightNAS-Device-Signature'],'base64url')));
+ const [payload,sig]=bearer.split('.');
+ assert.ok(verify(null,Buffer.from(payload,'base64url'),signer.publicKey,Buffer.from(sig,'base64url')));
+ const body={licenseId,instanceId,edition:'community',features:{},reason:'revoked',expiresAt:expiry,replaces:createHash('sha256').update(bearer).digest('hex'),nonce};
+ const proof=envelope(hits++===0?{...body,nonce:'0'.repeat(64)}:body);
+ return Response.json({status:'revoked',proof});
+};
+const context=vm.createContext({Buffer,Date,URL,AbortController,setTimeout,clearTimeout,fetch:fixtureFetch,process:{getuid:()=>4000,env:{LIGHTNAS_LICENSE_RECEIPT:'/fixture/receipt',LIGHTNAS_LICENSE_SERVER_URL:'https://fixture.invalid/api/v1/license/verify',LIGHTNAS_LICENSE_PUBLIC_KEY_PEM:signer.publicKey.export({format:'pem',type:'spki'}),LIGHTNAS_LICENSE_DEVICE_KEY_FILE:'/fixture/key'}}});
+const make=(obj)=>new vm.SyntheticModule(Object.keys(obj),function(){for(const[k,v]of Object.entries(obj))this.setExport(k,v)},{context});
+const fixtureFs={readFile:async(p)=>{assert.equal(p,'/fixture/receipt');return JSON.stringify(receipt)},mkdir:async()=>{assert.fail('Unexpected mkdir')},open:async p=>{assert.equal(p,'/fixture/key');return {stat:async()=>({uid:4000,mode:0o600,size:pem.length,isFile:()=>true}),read:async b=>{pem.copy(b);return {bytesRead:pem.length}},close:async()=>{}}}};
+const proof=new vm.SourceTextModule(await readFile(new URL('../src/license-device-status-proof.mjs',import.meta.url),'utf8'),{context});
+const nas=new vm.SourceTextModule(await readFile(new URL('../src/license.mjs',import.meta.url),'utf8'),{context});
+let writes=[];
+await nas.link(name=>({'node:fs/promises':make(fixtureFs),'node:fs':make({constants:fs.constants}),'node:crypto':make(crypto),'node:path':make(path),'./license-device-status-proof.mjs':proof,'./storage-agent/persistence.js':make({atomic:async(p,b)=>{assert.equal(p,'/fixture/receipt');writes.push(p);receipt=JSON.parse(b);}})}[name]??assert.fail(name)));
+await nas.evaluate();
+const status=()=>nas.namespace.licenseStatus({instanceId,version:'test'});
+assert.equal((await status()).edition,'enterprise');
+assert.equal(await nas.namespace.pollLicenseRevocation({instanceId,version:'test'}),false);
+assert.equal((await status()).edition,'enterprise');assert.equal(writes.length,0);
+assert.equal(await nas.namespace.pollLicenseRevocation({instanceId,version:'test'}),true);
+assert.equal((await status()).edition,'community');assert.equal((await status()).supportAvailable,false);
+assert.deepEqual(writes,['/fixture/receipt']);assert.equal(hits,2);
+console.log('PASS: exact NAS generated enrolled-device proof through poll; wrong bound nonce preserved Enterprise; proper nonce persisted downgrade to Community with exactly one receipt-only write');
