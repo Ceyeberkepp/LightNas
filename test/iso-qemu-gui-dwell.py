@@ -370,6 +370,7 @@ def fixture_picker_rows(lines, image):
     box_by_device = {}
     aliases = {'devloop0':'loop', 'devloopo':'loop', '7devloop0':'loop',
                '7devloopo':'loop', 'devsr0':'cd', '7devsr0':'cd',
+               'devsro':'cd', '7devsro':'cd',
                'devvda':'target', '7devvda':'target'}
     tokens = [item for line in lines for item in line]
     for text, left, top, right, bottom in tokens:
