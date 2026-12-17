@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,14 @@ async function setup(t, exit = 0) {
   await mkdir(privateSession, { mode: 0o700 });
   const executable = join(base, 'fixture');
   await writeFile(executable, '#!/bin/sh\nprintf "%s\\n" "$@" > args\nexit ' + exit + '\n', { mode: 0o700 });
-  return { executable, account: 'fixture@example.test', poolRoot, destination, privateSession };
+  // Runs only the synthetic shell fixture under this test's temporary folder.
+  const launchConfined = spec => new Promise((done, fail) => {
+    const child = spawn(spec.executable, spec.args, {cwd:spec.privateSession,
+      signal:spec.signal, timeout:spec.timeoutMs, stdio:'ignore'});
+    child.on('error', fail);
+    child.once('close', done);
+  });
+  return { executable, account: 'fixture@example.test', poolRoot, destination, privateSession, launchConfined };
 }
 
 test('fixed original-only trial and full import use the same pool directory and private session', async t => {
@@ -84,4 +92,26 @@ test('private Apple session permissions are rechecked before the provider starts
   await chmod(config.privateSession, 0o755);
   assert.deepEqual(await importer.run('trial'), {status:'needs-review'});
   await assert.rejects(readFile(join(config.privateSession, 'args')), {code:'ENOENT'});
+});
+
+test('no launcher means no provider can execute', async t => {
+  const {launchConfined, ...config} = await setup(t);
+  await assert.rejects(createICloudPhotoImporter(config), /confined iCloud worker/);
+  await assert.rejects(readFile(join(config.privateSession, 'args')), {code:'ENOENT'});
+});
+
+test('a broker refusal stays private and does not authorize a full job', async t => {
+  const config = await setup(t);
+  const requests = [];
+  const importer = await createICloudPhotoImporter({...config, launchConfined: async spec => {
+    requests.push(spec);
+    throw new Error('private fixture account details');
+  }});
+  assert.deepEqual(await importer.run('trial'), {status:'needs-review'});
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].destination, config.destination);
+  assert.equal(requests[0].privateSession, config.privateSession);
+  assert.equal(requests[0].timeoutMs, 900000);
+  assert.ok(Object.isFrozen(requests[0].args));
+  await assert.rejects(importer.run('full', {confirmedTrial:true}), /trial/);
 });

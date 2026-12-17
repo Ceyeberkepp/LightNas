@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
@@ -25,9 +24,11 @@ async function localIdentity(path, kind) {
 // The launcher must supply a least-privilege service identity and filesystem sandbox.
 export async function createICloudPhotoImporter({
   executable, account, poolRoot, destination, privateSession, advancedDataProtection = false,
+  launchConfined,
 } = {}) {
   if (typeof account !== 'string' || !/^[^\s@-][^\s@]*@[^\s@]+$/.test(account) || account.length > 254 ||
       typeof advancedDataProtection !== 'boolean') throw new Error('Invalid local iCloud import settings.');
+  if (typeof launchConfined !== 'function') throw new Error('A confined iCloud worker is required.');
   const approvedPaths = [[executable, 'provider'], [poolRoot, 'pool'],
     [destination, 'destination'], [privateSession, 'session']];
   const inspectPaths = () => Promise.all(approvedPaths.map(([path, kind]) => localIdentity(path, kind)));
@@ -62,17 +63,18 @@ export async function createICloudPhotoImporter({
           '--cookie-directory', session, '--size', 'original',
           ...(advancedDataProtection ? ['--adp-web-access'] : []),
           ...(mode === 'trial' ? ['--recent', '20'] : [])];
-        const status = await new Promise(resolveStatus => {
-          const child = spawn(executable, args, {
-            cwd: session, shell: false, stdio: 'ignore',
-            env: { PATH: '/usr/bin:/bin', HOME: session, LANG: 'C.UTF-8' },
-            signal, timeout: mode === 'trial' ? 900_000 : 24 * 60 * 60 * 1000, killSignal: 'SIGKILL',
-          });
-          // Wait for process teardown, even if cancellation caused an error event.
-          child.on('error', () => {});
-          child.once('close', code => resolveStatus(signal?.aborted ? 'stopped'
-            : code === 0 ? 'provider-finished' : 'needs-review'));
-        });
+        // Only trusted application wiring supplies this broker. It must wait
+        // for the entire isolated job to exit and return just its exit code.
+        let code;
+        try {
+          code = await launchConfined(Object.freeze({
+            executable, args: Object.freeze(args), destination: target, privateSession: session,
+            signal, timeoutMs: mode === 'trial' ? 900_000 : 24 * 60 * 60 * 1000,
+          }));
+        } catch {
+          // Do not return provider or broker errors, which could include account details.
+        }
+        const status = signal?.aborted ? 'stopped' : code === 0 ? 'provider-finished' : 'needs-review';
         if (mode === 'trial' && status === 'provider-finished') trialPassed = true;
         // A zero exit is not yet evidence that every iCloud asset was copied.
         return { status };
