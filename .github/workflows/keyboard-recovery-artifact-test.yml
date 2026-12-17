@@ -31,7 +31,9 @@ jobs:
           test "${#images[@]}" -eq 1
           digest=c44e297637d8b32d4a7655d6b8a3da17e973d48e68d9b7fb99635970a0c9b17a
           printf '%s  %s\n' "$digest" "${images[0]}" | sha256sum -c -
-          python3 test/iso-qemu-gui-dwell.py "${images[0]}" "$digest" keyboard-evidence --keyboard-install-fixture
+          python3 -m unittest discover -s test -p test_iso_keyboard_fixture_install.py
+          python3 test/iso-qemu-gui-dwell.py "${images[0]}" "$digest" keyboard-evidence --keyboard-install-fixture | tee keyboard-proof.log
+          grep -Fx 'PASS: full keyboard install and disk-only HTTPS' keyboard-proof.log
       - name: Retain the final disposable screen after a failure
         if: failure()
         uses: actions/upload-artifact@v4

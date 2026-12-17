@@ -612,7 +612,17 @@ def main():
                 '-display', 'none', '-monitor', 'none', '-no-reboot',
                 '-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0',
                 '-drive', f'file={disk},if=virtio,format=qcow2']
-        if mode in {'--keyboard-preview', '--keyboard-cancel'}:
+        if mode == '--keyboard-install-fixture':
+            if not disk.is_file() or disk.is_symlink() or disk.parent != work:
+                raise RuntimeError('Only the private disposable fixture may be erased')
+            original = digest_of(disk)
+            print('RUN: full keyboard fixture install (not graphical)', flush=True)
+            keyboard_boot_preview(qemu, iso, work, evidence, install_fixture=True)
+            if original == digest_of(disk):
+                raise RuntimeError('Keyboard installation wrote no data to the disposable disk')
+            disk_only(qemu, evidence)
+            print('PASS: full keyboard install and disk-only HTTPS', flush=True)
+        elif mode in {'--keyboard-preview', '--keyboard-cancel'}:
             original = digest_of(disk)
             cancel = mode == '--keyboard-cancel'
             if cancel:
@@ -635,9 +645,11 @@ def main():
             if original != [digest_of(path) for path in images]:
                 raise RuntimeError('One or more disposable disks changed during RAID preview')
             print('PASS: real multi-drive RAID preview left all three disks byte-for-byte unchanged', flush=True)
-        else:
+        elif mode is None:
             gui_install(qemu, iso, work, evidence)
             disk_only(qemu, evidence)
+        else:
+            raise RuntimeError('Validated installer test mode has no dispatch handler')
 
 
 if __name__ == '__main__':
