@@ -3283,11 +3283,55 @@ export function createServer(options = {}) {
   // An intentionally unwired preview: standard startup supplies no directory,
   // opens no database and never enters the enrollment handler.
   const clusterEnrollmentPath = '/api/admin/cluster-preview/enrollments';
+  const clusterWorkspacePath = '/api/admin/cluster-preview/workspace';
   const clusterEnrollmentDirectory = options.clusterEnrollmentPreviewDirectory;
   const enrollmentOwner = Symbol('verified-cluster-enrollment-owner');
   const enrollmentRateAllowed = createApiRateLimiter({normalLimit:20});
   let enrollmentStore;
   const sendEnrollment = (res,status,result) => send(res,status,result,{'Cache-Control':'no-store'});
+  const clusterEntitled = async () => {
+    if (!store.state.config?.instanceId) return false;
+    const result = await licenseStatus({instanceId:store.state.config.instanceId,version:SOFTWARE_VERSION});
+    return result.enterpriseUseAllowed && result.features.centralized_management === true;
+  };
+  const isClusterOwner = (req,context) => {
+    const current = localContext(req);
+    return current?.isAdmin === true && current.session === context.session;
+  };
+  const clusterWorkspace = async (req,res,url) => {
+    const preview = options.clusterWorkspacePreview;
+    if (req.method !== 'GET' || typeof preview?.registry?.workspace !== 'function' ||
+        typeof preview?.resolveOwnerScope !== 'function')
+      return sendEnrollment(res,404,{error:'Unknown API endpoint.'});
+    const context = localContext(req);
+    if (!requestIsSecure(req) || req.headers.authorization ||
+        (req.headers.origin && req.headers.origin !== `https://${req.headers.host}`) ||
+        !context?.session || !context.isAdmin)
+      return sendEnrollment(res,403,{error:'Global Admin session required.'});
+    if (!await clusterEntitled()) return sendEnrollment(res,403,{code:'FEATURE_LOCKED',error:'Cluster management requires Enterprise.'});
+    const params = [...url.searchParams];
+    const kind = url.searchParams.get('kind'), id = url.searchParams.get('id');
+    if (params.length > 2 || new Set(params.map(([key])=>key)).size !== params.length ||
+        params.some(([key])=>!['kind','id'].includes(key)) ||
+        (params.length && !(kind === 'all' && id === null ||
+            ['node','group'].includes(kind) && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id||''))))
+      return sendEnrollment(res,400,{error:'Invalid Dashboard selection.'});
+    // The provider is set by trusted local software. Browser query values
+    // select a view only; they do not supply inventory, visibility or scope.
+    const scope = await preview.resolveOwnerScope(context.username);
+    if (scope?.enabled !== true)
+      return sendEnrollment(res,404,{error:'Cluster preview is not enabled.'});
+    const project = () => preview.registry.workspace({enterprise:true,enabled:true,
+      localNodeId:scope.localNodeId,nodes:scope.nodes,groups:scope.groups,
+      localSnapshot:scope.localSnapshot,hiddenSidebar:scope.hiddenSidebar,
+      selection:kind?{kind,id}:undefined,activeRemoteOnly:true});
+    if (!await clusterEntitled() || !isClusterOwner(req,context))
+      return sendEnrollment(res,403,{error:'Cluster access changed; sign in and retry.'});
+    const workspace = await project();
+    if (!await clusterEntitled() || !isClusterOwner(req,context))
+      return sendEnrollment(res,403,{error:'Cluster access changed; sign in and retry.'});
+    return sendEnrollment(res,200,workspace);
+  };
   const clusterEnrollment = async (req,res) => {
     if (!clusterEnrollmentDirectory || req.method !== 'POST')
       return sendEnrollment(res,404,{error:'Unknown API endpoint.'});
@@ -3297,11 +3341,7 @@ export function createServer(options = {}) {
     const context = localContext(req);
     if (!context?.session || !context.isAdmin)
       return sendEnrollment(res,403,{error:'Global Admin session required.'});
-    const entitlement = async () => {
-      const result = await licenseStatus({instanceId:store.state.config.instanceId,version:SOFTWARE_VERSION});
-      return result.enterpriseUseAllowed && result.features.centralized_management === true;
-    };
-    if (!await entitlement()) return sendEnrollment(res,403,{code:'FEATURE_LOCKED',error:'Cluster management requires Enterprise.'});
+    if (!await clusterEntitled()) return sendEnrollment(res,403,{code:'FEATURE_LOCKED',error:'Cluster management requires Enterprise.'});
     const input = await bodyJson(req);
     if (!['enroll','revoke'].includes(input.operation) || input.confirm !== true ||
         typeof input.currentPassword !== 'string' || !input.currentPassword || input.currentPassword.length > 256)
@@ -3311,7 +3351,7 @@ export function createServer(options = {}) {
     if (!await verifyPassword(input.currentPassword,passwordHash))
       return sendEnrollment(res,403,{error:'Current administrator password is incorrect.'});
     const {openClusterNodeEnrollments} = await import('./cluster-node-enrollments.mjs');
-    const currentLicense = await entitlement();
+    const currentLicense = await clusterEntitled();
     const currentContext = localContext(req);
     if (!currentLicense || !currentContext?.isAdmin || currentContext.session !== context.session ||
         currentContext.account.passwordHash !== passwordHash)
@@ -3353,6 +3393,7 @@ export function createServer(options = {}) {
       if (url.pathname.startsWith('/api/') && !bearer && (hostileOrigin || fetchSite === 'cross-site')) send(res, 403, { error: 'Cross-site API requests are not allowed.' });
       else if (url.pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(req.method) && req.headers['x-lightnas-request'] !== '1' && !bearer) send(res, 403, { error: 'This request must originate from the LightNAS interface or use a scoped API token.' });
       else if (url.pathname === clusterEnrollmentPath) await clusterEnrollment(req,res);
+      else if (url.pathname === clusterWorkspacePath) await clusterWorkspace(req,res,url);
       else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob);
       else await staticAsset(req, res, url);
     } catch (error) {

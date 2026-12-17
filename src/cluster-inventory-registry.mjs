@@ -46,20 +46,24 @@ export function createClusterInventoryRegistry({audience,challenges,getEnrollmen
       if (id(nodeId)) entries.delete(nodeId);
     },
     async workspace({enterprise,enabled,localNodeId,nodes,groups,selection,hiddenSidebar,
-      localSnapshot,maxAgeMs=120_000}) {
+      localSnapshot,maxAgeMs=120_000,activeRemoteOnly=false}) {
       if (!Array.isArray(nodes) || nodes.length>512) throw new TypeError('Invalid node scope.');
-      const snapshots=[];
+      const snapshots=[], visible=[];
       if (localSnapshot?.nodeId===localNodeId) snapshots.push(localSnapshot);
       if (enterprise===true && enabled===true) {
-        for (const {id:nodeId} of nodes) {
-          if (nodeId===localNodeId || !entries.has(nodeId)) continue;
+        for (const node of nodes) {
+          const nodeId=node.id;
+          if (nodeId===localNodeId) { visible.push(node); continue; }
           const cached=entries.get(nodeId);
+          if (!cached && !activeRemoteOnly) continue;
           const current=activeKey(await getEnrollment(nodeId),nodeId);
+          if (current) visible.push(node);
           // Key changes, revoked enrollment and unsanctioned nodes cannot show cached records.
-          if (current && cached.key===current && entries.get(nodeId)===cached) snapshots.push(cached.snapshot);
+          if (current && cached?.key===current && entries.get(nodeId)===cached) snapshots.push(cached.snapshot);
         }
       }
-      return buildClusterWorkspace({enterprise,enabled,localNodeId,nodes,groups,selection,
+      return buildClusterWorkspace({enterprise,enabled,localNodeId,
+        nodes:activeRemoteOnly&&enterprise===true&&enabled===true?visible:nodes,groups,selection,
         hiddenSidebar,snapshots,now:clock(),maxAgeMs});
     },
   };

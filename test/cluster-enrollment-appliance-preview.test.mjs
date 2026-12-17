@@ -6,6 +6,10 @@ import {mkdtemp, mkdir, rm, readFile, writeFile, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {request} from 'node:https';
+import {openClusterNodeEnrollments} from '../src/cluster-node-enrollments.mjs';
+import {openInventoryChallenges} from '../src/cluster-inventory-challenges.mjs';
+import {createClusterInventoryRegistry} from '../src/cluster-inventory-registry.mjs';
+import {createLocalInventorySigner} from '../src/cluster-inventory-exchange.mjs';
 test('appliance preview requires explicit startup, current owner credentials and licensed capability',async()=>{
   const root=await mkdtemp(join(tmpdir(),'ln-admin-enrollment-'));
   const directory=join(root,'enroll');
@@ -13,6 +17,7 @@ test('appliance preview requires explicit startup, current owner credentials and
   const receipt=join(root,'entitlement.json');
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   const servers=[];
+  let peerStore;
   try{
     await mkdir(directory,{mode:0o700});
     await mkdir(join(root,'shares'),{mode:0o700});
@@ -22,8 +27,18 @@ test('appliance preview requires explicit startup, current owner credentials and
       LIGHTNAS_LICENSE_RECEIPT:receipt,LIGHTNAS_LICENSE_PUBLIC_KEY_PEM:publicKey.export({type:'spki',format:'pem'}),
       LIGHTNAS_UPDATE_MANIFEST_URL:'',LIGHTNAS_LICENSE_SERVER_URL:''});
     const {createServer}=await import('../src/server.mjs');
+    const challenges=await openInventoryChallenges(join(root,'challenges'));
+    const registry=createClusterInventoryRegistry({audience:'controller',challenges,getEnrollment:n=>peerStore?.getEnrollment(n)});
+    let scopeReads=0;
     async function start(enabled){
-      const server=createServer({tls,...(enabled?{clusterEnrollmentPreviewDirectory:directory}:{})});
+      const server=createServer({tls,...(enabled?{clusterEnrollmentPreviewDirectory:directory,
+        clusterWorkspacePreview:{registry,resolveOwnerScope:username=>{
+          assert.equal(username,'owner');scopeReads++;
+          return {enabled:true,localNodeId:'local',
+            nodes:[{id:'local',name:'Home'},{id:'lab',name:'Lab'},{id:'ghost',name:'Do not report'}],
+            groups:[{id:'mixed',name:'Lab group',members:['lab','ghost']}],
+            localSnapshot:{nodeId:'local',observedAt:Date.now(),vms:[{id:'101',name:'local VM'}],containers:[],apps:[]}};
+        }}}:{})});
       servers.push(server);
       await new Promise((done,fail)=>server.once('error',fail).listen(0,'127.0.0.1',done));
       const port=server.address().port,origin='https://127.0.0.1:'+port;
@@ -40,14 +55,17 @@ test('appliance preview requires explicit startup, current owner credentials and
       });
     }
     const defaultCall=await start(false), call=await start(true);
-    const endpoint='/api/admin/cluster-preview/enrollments';
+    const endpoint='/api/admin/cluster-preview/enrollments', view='/api/admin/cluster-preview/workspace';
+    const nodeKeys=generateKeyPairSync('ed25519');
     const currentPassword=randomBytes(24).toString('hex');
     const setup=await call('/api/setup',{deviceName:'enrollment-lab',username:'owner',password:currentPassword,timezone:'UTC'});
     assert.equal(setup.status,201,JSON.stringify(setup.body));
     const owner=setup.cookie;
     const record={operation:'enroll',confirm:true,currentPassword,nodeId:'lab',expectedGeneration:0,
-      fingerprint:randomBytes(32).toString('hex'),publicKey:generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'pem'})};
+      fingerprint:randomBytes(32).toString('hex'),publicKey:nodeKeys.publicKey.export({type:'spki',format:'pem'})};
     assert.equal((await defaultCall(endpoint,record,owner)).status,404);
+    assert.equal((await defaultCall(view,undefined,owner)).status,404);
+    assert.equal((await call(view,undefined,owner)).body.code,'FEATURE_LOCKED');
     assert.equal((await call(endpoint,record,owner)).body.code,'FEATURE_LOCKED');
     await assert.rejects(stat(db),{code:'ENOENT'});
     const {instanceId}=(await call('/api/license',undefined,owner)).body;
@@ -59,6 +77,10 @@ test('appliance preview requires explicit startup, current owner credentials and
     const logged=await call('/api/login',{username:'delegate',password:currentPassword});
     assert.equal(logged.status,200,JSON.stringify(logged.body));
     assert.equal((await call(endpoint,record,logged.cookie)).status,403);
+    assert.equal((await call(view,undefined,logged.cookie)).status,403);
+    assert.equal((await call(view,undefined,owner,{authorization:'Bearer fixture'})).status,403);
+    assert.equal((await call(view+'?nodeIds=ghost',undefined,owner)).status,400);
+    assert.equal(scopeReads,0);
     assert.equal((await call(endpoint,record,owner,{authorization:'Bearer fixture'})).status,403);
     assert.equal((await call(endpoint,record,owner,{origin:'https://other.invalid'})).status,403);
     assert.equal((await call(endpoint,record,owner,{'x-lightnas-request':'0'})).status,403);
@@ -68,10 +90,30 @@ test('appliance preview requires explicit startup, current owner credentials and
     const accepted=await call(endpoint,record,owner);
     assert.deepEqual([accepted.status,accepted.body],[200,{changed:true,generation:1}]);
     assert.equal((await call(endpoint,record,owner)).body.reason,'stale');
+    peerStore=openClusterNodeEnrollments(directory,{authorizeChange:()=>false});
+    const signer=createLocalInventorySigner({audience:'controller',nodeId:'lab',
+      privateKey:nodeKeys.privateKey.export({type:'pkcs8',format:'pem'}),
+      collect:()=>({vms:[{id:'101',name:'lab VM'}],containers:[],apps:[]})});
+    const challenge=await registry.issue('lab');
+    assert.equal(await registry.submit(challenge.value,await signer(challenge)),true);
+    const selected=await call(view+'?kind=group&id=mixed',undefined,owner);
+    assert.equal(selected.status,200);
+    assert.deepEqual(selected.body.dashboard.workloads.vms.map(row=>row.name),['lab VM']);
+    assert.deepEqual(selected.body.global.workloads.vms.map(row=>row.name).sort(),['lab VM','local VM']);
+    assert.deepEqual(selected.body.sidebar.nodes.map(row=>row.id),['local','lab']);
+    assert.ok(!JSON.stringify(selected.body).includes(record.fingerprint));
     assert.deepEqual((await call(endpoint,{operation:'revoke',confirm:true,currentPassword,nodeId:'lab',expectedGeneration:1},owner)).body,
        {changed:true,generation:2});
+    const revoked=await call(view+'?kind=group&id=mixed',undefined,owner);
+    assert.equal(revoked.status,200);
+    assert.deepEqual(revoked.body.sidebar.nodes.map(row=>row.id),['local']);
+    assert.deepEqual(revoked.body.global.workloads.vms.map(row=>row.name),['local VM']);
+    assert.deepEqual(revoked.body.dashboard.scope,{kind:'node',id:'local'});
+    await rm(receipt);
+    assert.equal((await call(view,undefined,owner)).body.code,'FEATURE_LOCKED');
   }finally{
     await Promise.all(servers.map(server=>new Promise(done=>server.close(done))));
+    peerStore?.close();
     await rm(root,{recursive:true,force:true});
   }
 });
