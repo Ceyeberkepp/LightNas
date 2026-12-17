@@ -38,7 +38,6 @@ try{
   const panel=page.locator('[data-takeout-import]');
   if(blocked){
     await panel.getByRole('status').getByText(/Not configured/).waitFor();
-    assert.equal(await panel.getByRole('button',{name:'Start import'}).isVisible(),false);
     const rejected=await page.request.post(origin+'/api/photos/import/takeout/start',{
       headers:{'X-LightNAS-Request':'1'},data:{confirm:true}});
     assert.equal(rejected.status(),409);
@@ -46,7 +45,11 @@ try{
     assert.deepEqual(await readdir(destination),[]);
     assert.equal(await readFile(join(parts[0],'Album','collision.jpg'),'utf8'),'original');
     assert.equal(await readFile(join(parts[1],'Album','collision.jpg'),'utf8'),'different');
-    console.log('PASS: actual Files & media explains unavailable import, hides Start, and refuses a direct request without touching files.');
+    console.log('PASS: unavailable import returns HTTP 409 and neither source nor destination changed.');
+    const start=panel.locator('[data-takeout-start]');
+    assert.equal(await start.getAttribute('hidden'),'');
+    console.log('Takeout Start computed display: '+await start.evaluate(button=>getComputedStyle(button).display));
+    assert.equal(await start.isVisible(),false,'Takeout Start marked hidden must not be painted');
   } else {
   const run=async (expected)=>{
     page.once('dialog',dialog=>dialog.accept());
