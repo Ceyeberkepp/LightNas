@@ -27,10 +27,11 @@ def verify():
                 "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",
                 "-cdrom", str(iso), "-boot", "once=d",
                 "-qmp", f"unix:{work / 'screen.sock'},server=on,wait=off",
-                "-serial", f"file:{evidence / 'live-serial.log'}", "-nic", "none"]
-        for disk, size in zip(disks, ("40G", "11G", "13G"), strict=True):
+                "-serial", f"file:{evidence / 'live-serial.log'}", "-netdev", "user,id=lan,restrict=on", "-device", "virtio-net-pci,netdev=lan"]
+        for i, (disk, size) in enumerate(zip(disks, ("40G", "11G", "13G"), strict=True)):
             subprocess.run(["qemu-img", "create", "-f", "qcow2", str(disk), size], check=True)
-            qemu += ["-drive", f"file={disk},if=virtio,format=qcow2"]
+            qemu += ["-drive", f"file={disk},if=none,format=qcow2,id=qa{i}",
+                     "-device", f"virtio-blk-pci,drive=qa{i},serial=LIGHTNASRAIDQA{i}"]
         before = [sha(p) for p in disks]
         with (evidence / "qemu.log").open("wb") as log:
             vm = subprocess.Popen(qemu, stdout=log, stderr=log)
