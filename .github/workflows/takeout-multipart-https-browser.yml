@@ -18,3 +18,4 @@ jobs:
       - run: node test-support/takeout-multipart-https-browser.mjs
       - run: node test-support/takeout-multipart-https-browser.mjs --disabled
       - run: node test-support/takeout-multipart-https-browser.mjs --invalid-config
+      - run: node test-support/takeout-https-process-restart.mjs
