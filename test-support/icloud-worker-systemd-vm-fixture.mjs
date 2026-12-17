@@ -135,6 +135,57 @@ wait
     await exec('sudo',['-n','systemctl','stop',unit]).catch(()=>{});
     await exec('sudo',['-n','systemctl','reset-failed',unit]).catch(()=>{});
   }
+  // Independently verify an explicit user abort instead of the systemd
+  // runtime deadline. Wait until the synthetic descendant really started.
+  await rm(join(photos,'child-started'));
+  const cancelUnit='ln-icloud-cancel-'+process.pid+'.service';
+  const stop=()=>exec('sudo',['-n','systemctl','stop',cancelUnit]);
+  const controller=new AbortController();
+  let stopping;
+  const cancelImporter=await createICloudPhotoImporter({
+    executable:slowProvider,account:'fixture@example.test',poolRoot:pool,destination:photos,privateSession:appleSession,
+    launchConfined:async spec=>{
+      const onAbort=()=>{stopping=stop().then(()=>true,()=>false);};
+      spec.signal.addEventListener('abort',onAbort,{once:true});
+      try{
+        await exec('sudo',['-n','systemd-run','--quiet','--wait','--pipe','--unit='+cancelUnit,
+          '-p','User='+workerUser,'-p','PrivateNetwork=yes','-p','NoNewPrivileges=yes',
+          '-p','ProtectSystem=strict','-p','ReadWritePaths='+photos+' '+appleSession,
+          '-p','InaccessiblePaths='+unrelated,'-p','RuntimeMaxSec=10s','-p','TimeoutStopSec=1s',
+          '-p','KillMode=control-group',spec.executable,...spec.args],{timeout:15000});
+        return 0;
+      } catch {
+        return 1;
+      } finally {
+        spec.signal.removeEventListener('abort',onAbort);
+        await stopping;
+      }
+    },
+  });
+  const trial=cancelImporter.run('trial',{signal:controller.signal});
+  try {
+    const marker=join(photos,'child-started');
+    let started=false;
+    for(let i=0;i<30;i++){
+      try { started=(await readFile(marker,'utf8'))==='inherited'; } catch(e){ if(e.code!=='ENOENT') throw e; }
+      if(started) break;
+      await delay(100);
+    }
+    assert.equal(started,true,'descendant must run before cancellation');
+    controller.abort();
+    assert.deepEqual(await trial,{status:'stopped'});
+    assert.equal(await stopping,true,'real systemd stop must complete');
+    const {stdout:active}=await exec('systemctl',['show','--property=ActiveState','--value',cancelUnit]);
+    assert.equal(active.trim(),'inactive');
+    await delay(5500);
+    await assert.rejects(readFile(join(photos,'child-survived')), {code:'ENOENT'});
+    await assert.rejects(cancelImporter.run('full',{confirmedTrial:true}),/small import trial/);
+    console.log('PASS: explicit cancellation stopped the real confined unit and its child without a late write.');
+  } finally {
+    await stop().catch(()=>{});
+    await trial.catch(()=>{});
+    await exec('sudo',['-n','systemctl','reset-failed',cancelUnit]).catch(()=>{});
+  }
 } finally {
   await new Promise(resolve=>server.close(resolve));
   await rm(root,{recursive:true,force:true});
