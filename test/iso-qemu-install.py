@@ -11,6 +11,7 @@ from pathlib import Path
 import os
 import pexpect
 import re
+import json
 import shutil
 import ssl
 import subprocess
@@ -91,6 +92,7 @@ def run_installer(child, log):
         "LIGHTNAS_INSTALL_ADMIN=admin "
         "LIGHTNAS_INSTALL_PASSWORD_FILE=/run/lightnas-ci-password "
         "LIGHTNAS_INSTALL_HOSTNAME=lightnas-ci "
+        "LIGHTNAS_INSTALL_FQDN=lightnas-ci.fixture.invalid "
         "LIGHTNAS_INSTALL_TIMEZONE=Etc/UTC "
         "/bin/bash /opt/lightnas/scripts/lightnas-native-install.sh /dev/vda "
         ">/run/lightnas-ci-install.log 2>&1; "
@@ -149,6 +151,63 @@ def verify_https(child, log, timeout=600):
     raise RuntimeError(f"Installed OS did not serve HTTPS on port 3080 ({last_error}). Console: " + (tail(log) or "(no serial output)"))
 
 
+
+def verify_installer_admin(child):
+    # This string is an integration-test fixture only, not an operator secret.
+    password = "test-password-2026"
+    context = ssl._create_unverified_context()
+    origin = "https://127.0.0.1:13080"
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+    req = urllib.request.Request(origin + "/api/login",
+        data=json.dumps({"username": "admin", "password": password}).encode(),
+        headers={"Content-Type": "application/json", "Origin": origin,
+                 "X-LightNAS-Request": "1"}, method="POST")
+    try:
+        opener.open(origin + "/api/overview", timeout=8).close()
+        raise RuntimeError("Unauthenticated overview unexpectedly accessible")
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (401, 403) or b"lightnas-ci.fixture.invalid" in exc.read():
+            raise RuntimeError("Installed identity not protected by sign-in") from exc
+    with opener.open(req, timeout=15) as response:
+        if response.status != 200 or not response.headers.get("Set-Cookie"):
+            raise RuntimeError("Fresh installer administrator could not sign in to HTTPS")
+        cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+    with opener.open(urllib.request.Request(origin + "/api/overview",
+        headers={"Cookie": cookie, "X-LightNAS-Request": "1"}), timeout=35) as response:
+        appliance = json.load(response)["appliance"]
+    if (appliance.get("installedHostname"), appliance.get("installedFqdn"), appliance.get("timezone")) != (
+            "lightnas-ci", "lightnas-ci.fixture.invalid", "Etc/UTC"):
+        raise RuntimeError("Authenticated installed identity did not match native setup")
+    print("Installed identity PASS: short hostname and full hostname separated; appliance time zone retained", flush=True)
+
+    # The installed serial console already exists; no additional ports,
+    # remote shell, or root password auth are introduced by this probe.
+    child.expect(r"login:\s*$", timeout=90)
+    child.sendline("admin")
+    child.expect(r"Password:\s*$", timeout=20)
+    oldlog = child.logfile_read
+    try:
+        child.logfile_read = None
+        child.sendline(password)
+        child.expect(r"\$\s*$", timeout=30)
+    finally:
+        child.logfile_read = oldlog
+    child.sendline("id -un")
+    child.expect(r"\r?\nadmin\r?\n", timeout=15)
+    child.sendline("sudo -k; sudo id -u")
+    child.expect(r"[Pp]assword for admin:\s*$", timeout=15)
+    try:
+        child.logfile_read = None
+        child.sendline(password)
+        child.expect(r"\r?\n0\r?\n", timeout=20)
+    finally:
+        child.logfile_read = oldlog
+    child.sendline("sudo passwd -S root")
+    child.expect(r"\r?\nroot L\s+", timeout=15)
+    print("Fresh administrator PASS: same credential at HTTPS and Linux console; named sudo works and direct root remains locked", flush=True)
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: iso-qemu-install.py <LightNAS-amd64.iso>")
@@ -190,6 +249,7 @@ def main():
         vm, log = spawn_qemu(boot_args, boot_log)
         try:
             verify_https(vm, boot_log)
+            verify_installer_admin(vm)
         finally:
             vm.terminate(force=True)
             log.close()

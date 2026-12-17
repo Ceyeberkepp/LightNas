@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#15191d">
   <title>LightNAS — Control Center</title>
   <link rel="icon" href="/api/branding/favicon" type="image/png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/lightnas-shortcut-180.png">
+  <link rel="manifest" href="/lightnas.webmanifest">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/enhancements.css">
   <link rel="stylesheet" href="/hypervisor.css">
@@ -55,7 +57,8 @@
         <span class="eyebrow">WELCOME BACK</span>
         <h2>Sign in to your NAS</h2>
         <p>Manage storage, apps, and system health from one place.</p>
-        <label>Username<input name="username" required autocomplete="username"></label>
+        <p id="login-setup-notice" class="hidden" role="status"></p>
+        <label>Username<input name="username" required autocomplete="username" aria-describedby="login-setup-notice"></label>
         <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
         <section id="login-mfa" class="login-mfa hidden" aria-live="polite">
           <div class="auth-method-tabs" role="tablist" aria-label="Sign-in verification method">

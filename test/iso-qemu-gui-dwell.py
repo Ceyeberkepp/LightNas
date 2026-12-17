@@ -314,7 +314,11 @@ def gui_install(qemu, iso, work, evidence, raid_preview=False):
             display.next()
             x, y, x2, y2 = display.wait_for_erase_confirmation()
             display.click((x + x2) // 2, (y + y2) // 2)
-            display.wait('graphical progress', 'Installation progress and the final reboot', 'Preparing installation', 'Installing LightNAS')
+            display.wait('active graphical stage',
+                         'Installation started checking the selected disk',
+                         'Preparing the selected disk', 'Formatting the EFI and system partitions',
+                         'Copying LightNAS system files', 'Configuring the installed system',
+                         'Installing the bootloader and finalizing', scale=2)
             display.wait('GUI confirmed success', 'Installation completed', 'Installation complete', limit=1200)
         finally:
             vm.terminate()
