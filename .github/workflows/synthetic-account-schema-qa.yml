@@ -1,0 +1,27 @@
+name: Synthetic rollback account schema rehearsal
+on:
+  push:
+    branches: [dot/test-synthetic-account-schema]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    name: Rollback account-layout refusal on Node ${{ matrix.node }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Verify exact synthetic regression without modifying fixture bytes
+        run: |
+          git rev-parse HEAD
+          node --version
+          node --test --test-reporter=tap test/signed-release-state-compatibility.test.mjs
