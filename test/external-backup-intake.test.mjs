@@ -440,3 +440,52 @@ test('portable export rechecks on a separate directory with no original roots or
   assert.equal(run().status,1);
   assert.equal(await readFile(outside,'utf8'),contents);
 });
+
+test('rehearses a signed portable SQLite snapshot after original storage is removed', async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {verifyExternalBackupExport}=await import('../src/external-backup-intake.mjs');
+  const base=await mkdtemp(join(tmpdir(),'lightnas-sqlite-export-'));
+  t.after(()=>rm(base,{recursive:true,force:true}));
+  const root=join(base,'source'), storeRoot=join(base,'sealed'),
+    rehearsalRoot=join(base,'rehearsal'), exportRoot=join(base,'export'),
+    restore=join(base,'private-restore'), portable=join(base,'portable');
+  await Promise.all([root,storeRoot,rehearsalRoot,exportRoot,restore].map(path=>mkdir(path,{mode:0o700})));
+  const dir=join(root,sourceId,bundleId);
+  await mkdir(dir,{recursive:true,mode:0o700});
+  const name='application.sqlite', original=join(dir,name);
+  const db=new DatabaseSync(original);
+  try {
+    db.exec('PRAGMA journal_mode=DELETE; CREATE TABLE tickets(id INTEGER PRIMARY KEY,status TEXT NOT NULL,title TEXT NOT NULL)');
+    db.prepare('INSERT INTO tickets VALUES (?,?,?)').run(42,'closed','Synthetic recovery record');
+  } finally {db.close();}
+  assert.deepEqual(await readdir(dir),[name]);
+  const bytes=await readFile(original);
+  const manifest=Buffer.from(JSON.stringify({version:1,sourceId,bundleId,artifacts:[
+    {name,size:bytes.length,sha256:hash(bytes)},
+  ]}));
+  await writeFile(join(dir,'manifest.json'),manifest,{mode:0o600});
+  const proof=signed({manifestSha256:hash(manifest)});
+  const config={root,storeRoot,rehearsalRoot,exportRoot,sourceId,producerPublicKey};
+  await createExternalBackupSealer(config)(proof);
+  const exported=await createExternalBackupRecoveryExport(config)(bundleId);
+  await cp(exported.exportDirectory,portable,{recursive:true,errorOnExist:true,force:false});
+  await Promise.all([root,storeRoot,rehearsalRoot,exportRoot].map(path=>rm(path,{recursive:true,force:true})));
+  const verified=await verifyExternalBackupExport({exportDirectory:portable,sourceId,bundleId,producerPublicKey});
+  assert.equal(verified.restoreTested,false);
+  assert.equal(verified.manifestSha256,hash(manifest));
+  const exportedBytes=await readFile(join(portable,sourceId,bundleId,name));
+  assert.equal(hash(exportedBytes),hash(bytes));
+  const target=join(restore,name);
+  // Fixture-only restoration. Never unpack arbitrary archives, open network
+  // resources, run hooks, or replace anything already present.
+  await writeFile(target,exportedBytes,{mode:0o600,flag:'wx'});
+  await assert.rejects(writeFile(target,exportedBytes,{flag:'wx'}),{code:'EEXIST'});
+  const restored=new DatabaseSync(target,{readOnly:true});
+  try {
+    assert.equal(restored.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+    assert.deepEqual({...restored.prepare('SELECT id,status,title FROM tickets WHERE id=42').get()},
+      {id:42,status:'closed',title:'Synthetic recovery record'});
+  } finally {restored.close();}
+  assert.deepEqual(await readdir(restore),[name]);
+  assert.equal(hash(await readFile(join(portable,sourceId,bundleId,name))),hash(bytes));
+});
