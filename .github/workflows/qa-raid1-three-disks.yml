@@ -2,7 +2,7 @@ name: Exact 694 graphical RAID review
 on:
   push:
     branches: [dot/qa-raid1-three-disks-694]
-    paths: [.github/workflows/qa-raid1-three-disks.yml]
+    paths: [.github/workflows/qa-raid1-three-disks.yml, test/iso-qemu-raid-review.py]
 permissions:
   contents: read
   actions: read
@@ -30,6 +30,10 @@ jobs:
           digest="$(awk 'NR==1 {print $1}' "${images[0]}.sha256")"
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           python3 test/iso-qemu-raid-review.py "${images[0]}" "$digest" raid-evidence
+      - name: Print last recognized GUI words after a failure
+        if: failure()
+        run: |
+          if test -f raid-evidence/last-screen.tsv; then cut -f12 raid-evidence/last-screen.tsv | sed '/^$/d' | head -160; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
