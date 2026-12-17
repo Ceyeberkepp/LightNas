@@ -195,18 +195,33 @@ def verify_installed_vga(child, endpoint, scratch):
     # Captures stay only in the temporary VM directory, never uploaded.
     display = gui.Display(Guest(), endpoint, scratch)
     try:
-        def wait_frame(stage, match, timeout=45):
+        def wait_frame(stage, match, timeout=45, report_initial=False):
+            observations = set()
             until = time.monotonic() + timeout
             while time.monotonic() < until:
                 drain_installed_console(child)
                 lines = display.observe(min(10, max(.1, until - time.monotonic())), scale=2)
                 plain = [" ".join(gui.words(" ".join(w[0] for w in row))) for row in
                          sorted(lines, key=lambda row: min(w[2] for w in row))]
+                if report_initial:
+                    observations.add("ocr-text" if plain else "no-ocr-text")
+                    if any("lightnas appliance" in row for row in plain):
+                        observations.add("appliance-banner")
+                    if any("web console" in row for row in plain):
+                        observations.add("web-console-banner")
+                    if any(re.search(r"\blogin\b", row) for row in plain):
+                        observations.add("login-word")
+                    if any(re.search(r"\blightnas ci\b", row) for row in plain):
+                        observations.add("fixture-hostname")
+                    if any("emergency mode" in row for row in plain):
+                        observations.add("emergency-mode")
                 if match(plain):
                     print(f"Installed VGA observed: {stage}", flush=True)
                     return
                 time.sleep(.5)
             # Don't log captured pixels or OCR text from the console.
+            if report_initial:
+                print("Installed VGA initial classifications: " + ", ".join(sorted(observations)), flush=True)
             raise RuntimeError(f"Installed VGA did not confirm {stage}")
 
         def enter(text):
@@ -225,8 +240,11 @@ def verify_installed_vga(child, endpoint, scratch):
 
         # Start at a genuine login prompt, then prove an incorrect password
         # is refused before exercising the installer credentials.
-        login = r"lightnas ci login"
-        wait_frame("named console login prompt", lambda rows: last(rows, login), timeout=120)
+        # Select the shipped VT1 in the disposable VM. Never type credentials
+        # unless OCR confirms the fixture hostname and the actual login prompt.
+        display.key("ctrl", "alt", "f1")
+        login = r"lightnas ci(?: fixture invalid)? login"
+        wait_frame("named console login prompt", lambda rows: last(rows, login), timeout=120, report_initial=True)
         enter("admin")
         wait_frame("masked password prompt", lambda rows: last(rows, r"password"))
         enter("wrong-console-fixture")
