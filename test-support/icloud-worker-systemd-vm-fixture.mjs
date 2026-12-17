@@ -4,6 +4,8 @@ import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {copyFile,chmod,mkdir,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
+import {userInfo} from 'node:os';
+import {createICloudPhotoImporter} from '../src/icloud-photo-import.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {probeSupervisorLoopback} from './icloud-worker-loopback-probe.mjs';
@@ -55,6 +57,46 @@ try {
   assert.equal(await readFile(sentinel,'utf8'),'fixture-only');
   await assert.rejects(readFile(join(unrelated,'should-not-exist')), {code:'ENOENT'});
   console.log('PASS: disposable non-root worker writes only to destination/session and cannot read unrelated fixture.');
+  const pool=join(root,'pool'), photos=join(pool,'photos'), appleSession=join(root,'apple-session');
+  for(const dir of [pool,photos,appleSession]) { await mkdir(dir); await chmod(dir,0o700); }
+  const syntheticProvider=join(root,'synthetic-provider');
+  await writeFile(syntheticProvider, `#!/bin/sh
+set -eu
+test "$(id -u)" -ne 0
+test "$#" -eq 10
+test "$1" = --username
+test "$2" = fixture@example.test
+test "$3" = --directory
+test "$5" = --cookie-directory
+test "$7" = --size
+test "$8" = original
+test "$9" = --recent
+test "$\{10}" = 20
+test ! -r "${root}/unrelated/sentinel"
+if (printf forbidden >"${root}/unrelated/should-not-exist") 2>/dev/null; then exit 77; fi
+printf fixture-original >"$4/IMG_0001.JPG"
+printf fixture-session >"$6/provider-marker"
+`, {mode:0o700});
+  const workerUser=userInfo().username;
+  assert.notEqual(process.getuid(),0);
+  const importer=await createICloudPhotoImporter({
+    executable:syntheticProvider,account:'fixture@example.test',poolRoot:pool,destination:photos,privateSession:appleSession,
+    launchConfined:async spec=>{
+      assert.equal(spec.executable,syntheticProvider);
+      assert.equal(spec.destination,photos);
+      assert.equal(spec.privateSession,appleSession);
+      await promisify(execFile)('sudo',['-n','systemd-run','--quiet','--wait','--pipe','--collect',
+        '-p','User='+workerUser,'-p','PrivateNetwork=yes','-p','NoNewPrivileges=yes','-p','RuntimeMaxSec=5s',
+        '-p','ProtectSystem=strict','-p','ReadWritePaths='+photos+' '+appleSession,'-p','InaccessiblePaths='+unrelated,
+        spec.executable,...spec.args],{timeout:15000});
+      return 0;
+    },
+  });
+  assert.deepEqual(await importer.run('trial'),{status:'provider-finished'});
+  assert.equal(await readFile(join(photos,'IMG_0001.JPG'),'utf8'),'fixture-original');
+  assert.equal(await readFile(join(appleSession,'provider-marker'),'utf8'),'fixture-session');
+  await assert.rejects(readFile(join(unrelated,'should-not-exist')), {code:'ENOENT'});
+  console.log('PASS: real iCloud importer ran the synthetic provider in a confined worker through its broker.');
 } finally {
   await new Promise(resolve=>server.close(resolve));
   await rm(root,{recursive:true,force:true});
