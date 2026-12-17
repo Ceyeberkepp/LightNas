@@ -31,11 +31,12 @@ test('appliance preview requires explicit startup, current owner credentials and
     const challenges=await openInventoryChallenges(join(root,'challenges'));
     let timeOffset=0;
     const registry=createClusterInventoryRegistry({audience:'controller',challenges,clock:()=>Date.now()+timeOffset,getEnrollment:n=>peerStore?.getEnrollment(n)});
-    let scopeReads=0;
+    let scopeReads=0, scopeAvailable=true;
     async function start(enabled){
       const server=createServer({tls,...(enabled?{clusterEnrollmentPreviewDirectory:directory,
         clusterWorkspacePreview:{registry,resolveOwnerScope:username=>{
           assert.equal(username,'owner');scopeReads++;
+          if(!scopeAvailable)throw Error('Synthetic scope unavailable');
           return {enabled:true,localNodeId:'local',
             nodes:[{id:'local',name:'Home'},{id:'lab',name:'Lab'},{id:'ghost',name:'Do not report'}],
             groups:[{id:'mixed',name:'Lab group',members:['lab','ghost']}],
@@ -95,6 +96,14 @@ test('appliance preview requires explicit startup, current owner credentials and
     const before=await call(endpoint,undefined,owner);
     assert.equal(before.status,200);
     assert.deepEqual(before.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'not-enrolled',expectedGeneration:0});
+    for (const nodeId of ['local','outside']) {
+      assert.equal((await call(endpoint,{...record,nodeId},owner)).status,403);
+      assert.equal((await call(endpoint,{operation:'revoke',confirm:true,currentPassword,nodeId,expectedGeneration:0},owner)).status,403);
+    }
+    scopeAvailable=false;
+    assert.equal((await call(endpoint,record,owner)).status,503);
+    await assert.rejects(stat(db),{code:'ENOENT'});
+    scopeAvailable=true;
     const accepted=await call(endpoint,record,owner);
     assert.deepEqual([accepted.status,accepted.body],[200,{changed:true,generation:1}]);
     const after=await call(endpoint,undefined,owner);

@@ -3333,6 +3333,18 @@ export function createServer(options = {}) {
       return sendEnrollment(res,403,{error:'Cluster access changed; sign in and retry.'});
     return sendEnrollment(res,200,workspace);
   };
+  const scopedRemoteEnrollmentNodes = scope => {
+    const nodes = new Map();
+    if (scope?.enabled !== true || !Array.isArray(scope.nodes) || scope.nodes.length>512 ||
+        typeof scope.localNodeId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(scope.localNodeId))
+      return nodes;
+    for (const node of scope.nodes) {
+      if (nodes.size>=100) break;
+      if (typeof node?.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(node.id) &&
+          node.id!==scope.localNodeId && !nodes.has(node.id)) nodes.set(node.id,node);
+    }
+    return nodes;
+  };
   const clusterEnrollment = async (req,res) => {
     if (!clusterEnrollmentDirectory || !['GET','POST'].includes(req.method))
       return sendEnrollment(res,404,{error:'Unknown API endpoint.'});
@@ -3364,13 +3376,8 @@ export function createServer(options = {}) {
           authorizeChange: actor => actor === enrollmentOwner
         });
       }
-      const seen = new Set();
       const nodes = [];
-      for (const node of Array.isArray(scope.nodes) ? scope.nodes : []) {
-        if (nodes.length >= 100) break;
-        if (typeof node?.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(node.id) ||
-            node.id === scope.localNodeId || seen.has(node.id)) continue;
-        seen.add(node.id);
+      for (const node of scopedRemoteEnrollmentNodes(scope).values()) {
         const record = enrollmentStore?.getEnrollment(node.id);
         nodes.push({nodeId:node.id,name:typeof node.name === 'string' ? node.name.slice(0,200) : node.id,
           state:!record ? 'not-enrolled' : record.active ? 'enrolled' : 'revoked',
@@ -3393,6 +3400,14 @@ export function createServer(options = {}) {
     const passwordHash = context.account.passwordHash;
     if (!await verifyPassword(input.currentPassword,passwordHash))
       return sendEnrollment(res,403,{error:'Current administrator password is incorrect.'});
+    const resolveScope = options.clusterWorkspacePreview?.resolveOwnerScope;
+    if (typeof resolveScope !== 'function')
+      return sendEnrollment(res,404,{error:'Cluster enrollment scope is not enabled.'});
+    let scope;
+    try { scope = await options.clusterWorkspacePreview.resolveOwnerScope(context.username); }
+    catch { return sendEnrollment(res,503,{error:'Current cluster enrollment scope is unavailable.'}); }
+    if (!scopedRemoteEnrollmentNodes(scope).has(input.nodeId))
+      return sendEnrollment(res,403,{error:'This remote node is outside the current enrollment scope.'});
     const {openClusterNodeEnrollments} = await import('./cluster-node-enrollments.mjs');
     const currentLicense = await clusterEntitled();
     const currentContext = localContext(req);
