@@ -1,0 +1,11 @@
+/* Existing workspace already fills its available width. Paint only. */
+#content[data-current-view="ai"] .ai-workspace-v2 {
+  border-color: var(--line);
+  border-color: color-mix(in srgb, var(--line) 86%, var(--text));
+  border-radius: 12px;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--text) 9%, transparent),
+              0 12px 30px color-mix(in srgb, var(--text) 5%, transparent);
+}
+#content[data-current-view="ai"] .ai-workspace-v2 :is(.ai-chat-heading, .ai-agent-form) {
+  border-color: color-mix(in srgb, var(--line) 90%, var(--text));
+}
