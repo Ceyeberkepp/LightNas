@@ -329,3 +329,13 @@ dialog.ln-management-editor .form-error:not(:empty) {margin-top:12px;overflow-wr
   border-radius:8px;
   box-shadow:none;
 }
+
+/* Overview only: trim vertical whitespace without resizing the rings or controls. */
+#content[data-current-view="home"] .ln-compliance-dashboard:has([data-dashboard-compliance]) {
+  padding-block:10px;
+}
+@media (min-width:431px) {
+  #content[data-current-view="home"] .ln-compliance-dashboard .ln-compliance-workload {
+    padding-block:9px;
+  }
+}
