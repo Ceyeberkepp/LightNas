@@ -152,7 +152,20 @@ void app.whenReady().then(async()=>{
   assert.equal(await readFile(join(reviewFolder,'approved.txt'),'utf8'),'different NAS edit');
   assert.equal(await readFile(join(folder,'approved.txt'),'utf8'),'local offline edit');
   assert.equal(await readFile(join(f.root,'approved.txt'),'utf8'),'different NAS edit');
-  console.log('The Desktop review button saved a separate verified NAS copy.');
+  // Save the held computer version into that same review folder. Its
+  // distinct name must preserve the NAS export and both original files.
+  const computerCopy=join(reviewFolder,'Computer copy - approved.txt');
+  await assert.rejects(readFile(computerCopy),{code:'ENOENT'});
+  await click('reviewLocal');
+  await until(async()=>(await read("document.querySelector('#notice').textContent")).startsWith('Computer copy saved.'));
+  assert.equal(await readFile(computerCopy,'utf8'),'local offline edit');
+  assert.equal(await readFile(join(reviewFolder,'approved.txt'),'utf8'),'different NAS edit');
+  assert.equal(await readFile(join(folder,'approved.txt'),'utf8'),'local offline edit');
+  assert.equal(await readFile(join(f.root,'approved.txt'),'utf8'),'different NAS edit');
+  await click('reviewLocal');
+  await until(async()=>(await read("document.querySelector('#notice').textContent")).includes('already has a file with this name'));
+  assert.equal(await readFile(computerCopy,'utf8'),'local offline edit');
+  console.log('Desktop review saved both held versions separately and refused replacement.');
   console.log('Existing-file edits and conflicts: visible after sync restart, both versions preserved.');
 
   await f.desktopStore.revokeDeviceGrants('gus',deviceId);

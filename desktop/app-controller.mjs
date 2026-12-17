@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { exportDesktopNasReviewCopy } from './sync-review-copy.mjs';
+import { exportDesktopLocalReviewCopy, exportDesktopNasReviewCopy } from './sync-review-copy.mjs';
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { createDesktopPairingProof } from './pairing-proof.mjs';
@@ -168,11 +168,11 @@ export function createDesktopAppController({
       }
       return status();
     },
-    async saveReviewCopy(id) {
+    async saveReviewCopy(id, side='nas') {
       idle();
       const row=review.get(id);
-      if (!client || !folder || !row || typeof pickReviewDirectory!=='function') {
-        throw new Error('Choose a held NAS version before saving a review copy.');
+      if (!client || !folder || !row || !['nas','computer'].includes(side) || typeof pickReviewDirectory!=='function') {
+        throw new Error('Choose a held file version before saving a review copy.');
       }
       busy='saving-review-copy';
       reviewAbort=new AbortController();
@@ -181,10 +181,10 @@ export function createDesktopAppController({
         if (choice==null) return {status:'cancelled'};
         if (await fingerprintDesktopRoot(folder)!==folderFingerprint) throw new Error('Folder location changed.');
         const reviewDirectory=await existingFolder(choice);
-        const result=await exportDesktopNasReviewCopy({
-          client,localRoot:folder,stateDirectory,stagingDirectory,reviewDirectory,
-          name:row.path.split('/').at(-1),file:row.path,expectedRemote:row.remote,signal:reviewAbort.signal,
-        });
+        const copy={localRoot:folder,stateDirectory,stagingDirectory,reviewDirectory,file:row.path,signal:reviewAbort.signal};
+        const result=side==='computer'
+          ? await exportDesktopLocalReviewCopy({...copy,expectedLocal:row.local})
+          : await exportDesktopNasReviewCopy({...copy,client,name:row.path.split('/').at(-1),expectedRemote:row.remote});
         if (['version-changed','not-a-review-copy'].includes(result.status)) review.delete(id);
         return {status:result.status};
       } finally { busy=undefined; reviewAbort=undefined; }

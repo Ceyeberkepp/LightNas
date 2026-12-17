@@ -71,3 +71,34 @@ test('VirtualBox kiosk has a software rendering fallback instead of a black Chro
   assert.match(iso, /--disable-gpu-compositing/);
   assert.match(iso, /virtualbox-guest-x11/);
 });
+
+test('ISO-staged NAS Desktop routes load with only their shared client helpers', async t => {
+  const {cp,mkdir,mkdtemp,readdir,rm} = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {fileURLToPath,pathToFileURL} = await import('node:url');
+  const root = await mkdtemp(join(tmpdir(),'lightnas-iso-desktop-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const repo = fileURLToPath(new URL('../',import.meta.url));
+  const staged = join(root,'config/includes.chroot/opt/lightnas');
+  const stage = iso.match(/^# Stage only the platform-neutral Desktop helpers[^\n]*\n[\s\S]*?^fi$/m)?.[0];
+  assert.ok(stage);
+  const stageFrom = REPO_ROOT => execute('bash',['-euc',stage],
+    {cwd:root,env:{...process.env,REPO_ROOT}});
+  await mkdir(join(staged,'src'),{recursive:true});
+  for (const name of await readdir(join(repo,'src'))) {
+    if (/^desktop-.*\.mjs$/.test(name)) await cp(join(repo,'src',name),join(staged,'src',name));
+  }
+  const entry = pathToFileURL(join(staged,'src','desktop-server-preview.mjs')).href;
+  const probe = () => execute(process.execPath,['--input-type=module','-e',
+    'const entry=await import(process.argv[1]); if(typeof entry.createDesktopServerPreview!=="function") process.exit(2);',entry]);
+  await assert.rejects(probe(),{stderr:/ERR_MODULE_NOT_FOUND/});
+  await stageFrom(repo);
+  assert.deepEqual((await readdir(join(staged,'desktop'))).sort(),
+    ['pairing-proof.mjs','sync-plan.mjs','sync-scan.mjs']);
+  await probe();
+  const noDesktop = join(root,'without-desktop');
+  await mkdir(join(noDesktop,'src'),{recursive:true});
+  await cp(join(staged,'src','desktop-server-preview.mjs'),join(noDesktop,'src','desktop-server-preview.mjs'));
+  await assert.rejects(stageFrom(noDesktop),{code:1});
+});

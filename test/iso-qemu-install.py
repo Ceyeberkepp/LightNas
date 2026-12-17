@@ -8,10 +8,14 @@ that disk without the ISO and verify HTTPS answers on the forwarded host port.
 Never pass a host disk or a pre-existing disk. Not run inside the shipped ISO.
 """
 from pathlib import Path
+import base64
+import json
 import os
 import pexpect
 import re
 import shutil
+import shlex
+import socket
 import ssl
 import subprocess
 import sys
@@ -107,11 +111,125 @@ def run_installer(child, log):
     time.sleep(4)
 
 
+BOOT_PROBE_CLASSIFIER = '''#!/usr/bin/python3
+"""Disposable CI boot probe: print fixed tags only, never journal lines."""
+import re
+import subprocess
+
+PATTERNS = {
+    "MODULE_NOT_FOUND": r"\\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\\b|Cannot find (?:package|module)",
+    "MISSING_FILE": r"\\bENOENT\\b",
+    "PERMISSION_DENIED": r"\\b(?:EACCES|EPERM)\\b|Permission denied",
+    "ADDRESS_IN_USE": r"\\bEADDRINUSE\\b",
+    "BIND_ADDRESS_UNAVAILABLE": r"\\bEADDRNOTAVAIL\\b",
+    "TLS_INITIALIZATION": r"\\bERR_(?:OSSL|SSL|TLS)_[A-Z0-9_]+",
+    "DATABASE_INITIALIZATION": r"\\bSQLITE_(?:CANTOPEN|CORRUPT|BUSY|READONLY|NOTADB)\\b",
+    "JS_STARTUP_ERROR": r"\\b(?:SyntaxError|ReferenceError|TypeError|RangeError)\\b",
+    "SYSTEMD_EXEC_ERROR": r"\\bstatus=203/EXEC\\b",
+    "SYSTEMD_START_LIMIT": r"\\bStart request repeated too quickly\\b",
+}
+
+def classify(journal):
+    return [tag for tag, pattern in PATTERNS.items() if re.search(pattern, journal)]
+
+def main():
+    try:
+        result = subprocess.run(
+            ["/usr/bin/journalctl", "--boot", "--unit=lightnas.service",
+             "--lines=80", "--no-pager", "--output=cat"],
+            capture_output=True, timeout=5, check=True,
+        )
+        tags = classify(result.stdout[-65536:].decode("utf-8", errors="replace"))
+    except (OSError, subprocess.SubprocessError):
+        tags = ["JOURNAL_UNAVAILABLE"]
+    print("CI_BOOT_ERROR_CLASSES=" + (",".join(tags) if tags else "UNCLASSIFIED"))
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+BOOT_PROBE_SERVICE = r"""[Unit]
+Description=LightNAS CI read-only boot probe
+After=lightnas.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=25s
+TTYPath=/dev/ttyS0
+StandardOutput=tty
+StandardError=tty
+ExecStart=/usr/bin/echo LIGHTNAS_CI_BOOT_PROBE
+ExecStart=-/usr/bin/systemctl show lightnas.service -p ActiveState -p SubState -p Result -p ExecMainStatus
+ExecStart=-/usr/bin/python3 /etc/systemd/system/lightnas-ci-boot-probe.py
+ExecStart=-/usr/bin/ss -H -ltn sport = :3080
+ExecStart=-/usr/bin/curl --silent --show-error --insecure --max-time 4 --output /dev/null --write-out CI_LOOPBACK_HTTP=%%{http_code}\n https://127.0.0.1:3080/
+"""
+
+BOOT_PROBE_TIMER = """[Unit]
+Description=Periodically report LightNAS startup status in the disposable CI VM
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=120s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def stage_boot_probe(child):
+    """Install diagnostic-only systemd units in the newly created QEMU disk."""
+    # This is sent only to the trusted live shell on the known fixture VM.
+    # The installer put the root filesystem in partition 3 of the scratch
+    # disk. Check both the partition label and fixture hostname before writing.
+    service = base64.b64encode(BOOT_PROBE_SERVICE.encode()).decode()
+    timer = base64.b64encode(BOOT_PROBE_TIMER.encode()).decode()
+    classifier = base64.b64encode(BOOT_PROBE_CLASSIFIER.encode()).decode()
+    cleanup = 'mountpoint -q "$root" && umount "$root"; rmdir "$root"'
+    script = (
+        '( set -e; root=$(mktemp -d /run/lightnas-ci-probe.XXXXXX); '
+        f"trap {shlex.quote(cleanup)} EXIT; "
+        'test "$(blkid -s PARTLABEL -o value /dev/vda3)" = "LightNAS System"; '
+        'mount -t ext4 -o nodev,nosuid,noexec /dev/vda3 "$root"; '
+        'test "$(cat "$root/etc/hostname")" = "lightnas-ci"; '
+        'units="$root/etc/systemd/system"; test -d "$units"; '
+        'mkdir -p "$units/timers.target.wants"; '
+        f'printf %s {service} | base64 -d >"$units/lightnas-ci-boot-probe.service"; '
+        f'printf %s {timer} | base64 -d >"$units/lightnas-ci-boot-probe.timer"; '
+        f'printf %s {classifier} | base64 -d >"$units/lightnas-ci-boot-probe.py"; '
+        'ln -s ../lightnas-ci-boot-probe.timer "$units/timers.target.wants/lightnas-ci-boot-probe.timer"; '
+        'sync; umount "$root"; '
+        r'printf "\nLIGHTNAS_CI_PROBE_STAGE:%s\n" "$((19*7))" ); '
+        r'rc=$?; printf "\nLIGHTNAS_CI_PROBE_RC:%s\n" "$rc"'
+    )
+    child.sendline(script)
+    child.expect(r"LIGHTNAS_CI_PROBE_RC:([0-9]+)", timeout=30)
+    if int(child.match.group(1)) != 0 or "LIGHTNAS_CI_PROBE_STAGE:133" not in child.before:
+        raise RuntimeError("fixture boot probe did not install")
+
+
+def drain_installed_console(child, budget=65536):
+    """pexpect only writes logfile_read when it consumes the PTY."""
+    remaining = budget
+    while remaining > 0:
+        try:
+            piece = child.read_nonblocking(size=min(4096, remaining), timeout=0)
+        except (pexpect.TIMEOUT, pexpect.EOF):
+            break
+        if not piece:
+            break
+        remaining -= len(piece)
+
+
 def verify_https(child, log, timeout=600):
     end = time.monotonic() + timeout
     context = ssl._create_unverified_context()
     url = "https://127.0.0.1:13080/"
+    last_error = "no connection attempted"
     while time.monotonic() < end:
+        drain_installed_console(child)
         if not child.isalive():
             raise RuntimeError("Installed OS stopped before HTTPS response: " + tail(log))
         try:
@@ -123,9 +241,45 @@ def verify_https(child, log, timeout=600):
             # proves the installed HTTPS listener answered.
             print(f"HTTPS smoke PASS: {exc.code} from installed LightNAS", flush=True)
             return
-        except (urllib.error.URLError, TimeoutError, OSError):
-            time.sleep(5)
-    raise RuntimeError("Installed OS did not serve HTTPS on port 3080: " + tail(log))
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_error = str(exc)
+            wait_until = min(end, time.monotonic() + 5)
+            # Keep the serial PTY moving while the guest starts.
+            while time.monotonic() < wait_until:
+                drain_installed_console(child)
+                time.sleep(0.1)
+    drain_installed_console(child)
+    raise RuntimeError(f"Installed OS did not serve HTTPS on port 3080 ({last_error}). Console: " + (tail(log) or "(no serial output)"))
+
+
+def save_boot_evidence(endpoint, boot_log, evidence_dir):
+    """Save only disk-boot diagnostics from the disposable guest."""
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(boot_log, evidence_dir / "installed-boot-serial.log")
+    screen = evidence_dir / "installed-boot.ppm"
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(3)
+        connection.connect(str(endpoint))
+        with connection.makefile("rwb") as stream:
+            banner = json.loads(stream.readline(65536))
+            if "QMP" not in banner:
+                raise ValueError("invalid QEMU monitor banner")
+            for request in (
+                {"execute": "qmp_capabilities"},
+                {"execute": "screendump", "arguments": {"filename": str(screen.resolve())}},
+            ):
+                stream.write(json.dumps(request).encode() + b"\n")
+                stream.flush()
+                for _ in range(32):
+                    response = json.loads(stream.readline(65536))
+                    if "error" in response:
+                        raise RuntimeError("QEMU monitor could not capture the boot screen")
+                    if "return" in response:
+                        break
+                else:
+                    raise RuntimeError("QEMU monitor did not respond")
+    if not screen.is_file():
+        raise RuntimeError("QEMU did not produce a boot screen")
 
 
 def main():
@@ -156,12 +310,19 @@ def main():
             print("Booting real LightNAS ISO with disposable 40 GB QEMU disk...", flush=True)
             probe_live_shell(vm, live_log)
             run_installer(vm, live_log)
+            if os.environ.get("LIGHTNAS_ISO_BOOT_EVIDENCE"):
+                try:
+                    stage_boot_probe(vm)
+                except (RuntimeError, pexpect.TIMEOUT, pexpect.EOF) as exc:
+                    print(f"Optional guest boot probe not installed: {exc}", file=sys.stderr)
             print("Native disk install PASS. Booting installed disk without ISO...", flush=True)
         finally:
             vm.terminate(force=True)
             log.close()
 
+        monitor = work / "diskboot.qmp"
         boot_args = common + [
+            "-qmp", f"unix:{monitor},server=on,wait=off",
             "-netdev", "user,id=lan,hostfwd=tcp:127.0.0.1:13080-:3080",
             "-device", "virtio-net-pci,netdev=lan",
         ]
@@ -169,6 +330,14 @@ def main():
         vm, log = spawn_qemu(boot_args, boot_log)
         try:
             verify_https(vm, boot_log)
+        except Exception:
+            log.flush()
+            if evidence_dir := os.environ.get("LIGHTNAS_ISO_BOOT_EVIDENCE"):
+                try:
+                    save_boot_evidence(monitor, boot_log, Path(evidence_dir))
+                except (OSError, ValueError, RuntimeError) as capture_error:
+                    print(f"Disk-boot evidence capture incomplete: {capture_error}", file=sys.stderr)
+            raise
         finally:
             vm.terminate(force=True)
             log.close()

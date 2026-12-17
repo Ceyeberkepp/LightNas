@@ -46,7 +46,7 @@ function render(state) {
     byId('reviewFile').replaceChildren(...items.map(item=>new Option(item.path,item.id)));
   }
   byId('reviewPanel').hidden=!items.length || running;
-  byId('review').disabled=!items.length || running || blocked;
+  byId('review').disabled=byId('reviewLocal').disabled=!items.length || running || blocked;
 }
 async function refresh() {
   if (!bridge) {render({unconfigured:true});return;}
@@ -116,12 +116,12 @@ on('forget',async()=>{
   byId('uploads').checked=false;
 });
 for (const action of ['remember','folder','openFolder','start','stop']) on(action,()=>result(bridge[action]()));
-on('review',async()=>{
-  const value=await result(bridge.review(byId('reviewFile').value));
-  const messages={copied:'NAS copy saved. Both originals are unchanged.',
+for (const [action,label] of [['review','NAS'],['reviewLocal','Computer']]) on(action,async()=>{
+  const value=await result(bridge[action](byId('reviewFile').value));
+  const messages={copied:label+' copy saved. Both originals are unchanged.',
     'destination-exists':'That folder already has a file with this name. Choose a different folder.',
     'destination-name-conflict':'That folder already has a similar filename. Choose a different folder.',
-    'version-changed':'The NAS version changed. Start and stop sync again to refresh the list.',
+    'version-changed':'This version changed. Start and stop sync again to refresh the list.',
     'not-a-review-copy':'That file no longer needs a review copy.'};
   if (messages[value?.status]) byId('notice').textContent=messages[value.status];
 });

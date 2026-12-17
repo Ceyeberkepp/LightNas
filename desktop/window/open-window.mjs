@@ -72,7 +72,7 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
         if (await shell.openPath(folder)) throw new Error('Could not open the folder.');
       }),
       pickReviewDirectory:pickReviewDirectory??(async()=>{
-        const result=await dialog.showOpenDialog(win,{title:'Choose a separate folder for the NAS review copy',
+        const result=await dialog.showOpenDialog(win,{title:'Choose a separate folder for the review copy',
           properties:['openDirectory']});
         return result.canceled?null:result.filePaths[0];
       }),

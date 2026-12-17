@@ -446,3 +446,53 @@ test('worker pauses an over-budget share without changing local files or the sav
   assert.equal(await readFile(join(localRoot,'approved.txt'),'utf8'),'sample');
   await assert.rejects(readFile(join(localRoot,'large.txt')),{code:'ENOENT'});
 });
+
+test('desktop keeps both edited versions through its review controller even when the NAS goes offline',async t=>{
+ const f=await setup(t);
+ const [local,state,stage,review]=['paired-local','paired-state','paired-stage','paired-review'].map(p=>join(f.dir,p));
+ await Promise.all([local,state,stage,review].map(p=>mkdir(p)));
+ const file='approved.txt', baselineFile=join(state,'baseline.json');
+ let prompt=review;
+ const app=createDesktopAppController({
+   origin:f.client.origin,ca:f.client.ca,expectedIdentity:'fixture/share',deviceId:'review-desktop',
+   stateDirectory:state,stagingDirectory:stage,pickDirectory:async()=>local,
+   pickReviewDirectory:async name=>{assert.equal(name,file);return prompt;},
+ });
+ t.after(()=>app.stop());
+ const session={Origin:'https://fixture.nas',Cookie:'session=fixture','X-CSRF-Token':'fixture-session-proof'};
+ const approve=await pairCall(f,desktopPairApprovePath,{...app.beginPairing(),shareId:'share'},session);
+ assert.equal(approve.status,201);
+ await app.completePairing(approve.body.id);
+ await app.chooseFolder();
+ const checked=async ()=>{
+   app.start();
+   const until=Date.now()+3000;
+   while(app.status().sync.status==='starting' && Date.now()<until) await delayForApp(10);
+   assert.equal(app.status().sync.status,'checked');
+   return app.stop();
+ };
+ await checked();
+ assert.equal(await readFile(join(local,file),'utf8'),'sample');
+ await writeFile(join(local,file),'computer edited version');
+ await writeFile(join(f.root,file),'NAS edited version');
+ const held=await checked();
+ assert.deepEqual(held.review.map(row=>row.path),[file]);
+ const id=held.review[0].id;
+ const before=await readFile(baselineFile);
+ prompt=null;
+ assert.deepEqual(await app.saveReviewCopy(id,'computer'),{status:'cancelled'});
+ prompt=local;
+ await assert.rejects(app.saveReviewCopy(id,'computer'),/separate/);
+ prompt=review;
+ assert.deepEqual(await app.saveReviewCopy(id),{status:'copied'});
+ await f.takeOffline();
+ try{
+   assert.deepEqual(await app.saveReviewCopy(id,'computer'),{status:'copied'});
+   assert.deepEqual(await app.saveReviewCopy(id,'computer'),{status:'destination-exists'});
+ } finally { await f.reconnect(); }
+ assert.equal(await readFile(join(review,file),'utf8'),'NAS edited version');
+ assert.equal(await readFile(join(review,'Computer copy - '+file),'utf8'),'computer edited version');
+ assert.equal(await readFile(join(local,file),'utf8'),'computer edited version');
+ assert.equal(await readFile(join(f.root,file),'utf8'),'NAS edited version');
+ assert.deepEqual(await readFile(baselineFile),before);
+});
