@@ -4,14 +4,17 @@ import {open, link, lstat, unlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hashPassword} from '../src/auth.mjs';
 
-const [mode,username,deviceName,timezone]=process.argv.slice(2);
+const [mode,username,deviceName,timezone,installedHostname,installedFqdn]=process.argv.slice(2);
+const hostLabel=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const validFqdn=value=>value.length<=253&&value.includes('.')&&value.split('.').every(label=>hostLabel.test(label));
 const stateDir='/var/lib/lightnas';
 let temp, bytes=Buffer.alloc(256);
 try {
-  if(!['--check','--seed'].includes(mode)||process.argv.length!==6||
+  if(!['--check','--seed'].includes(mode)||process.argv.length!==8||
       !/^[a-z_][a-z0-9_-]{2,30}$/.test(username)||username==='root'||
       !/^[a-zA-Z0-9][a-zA-Z0-9-]{1,31}$/.test(deviceName)||
-      typeof timezone!=='string'||timezone.length>128) throw Error();
+      typeof timezone!=='string'||timezone.length>128||!hostLabel.test(installedHostname)||
+      (installedFqdn!==''&&!validFqdn(installedFqdn))) throw Error();
   // The protected file is already opened as stdin by root. Limit reads and
   // reject invalid line delimiters rather than changing the Linux password.
   let length=0;
@@ -29,7 +32,8 @@ try {
     const statePath=join(stateDir,'state.json');
     try{await lstat(statePath);throw Error();}catch(error){if(error.code!=='ENOENT')throw error;}
     const passwordHash=await hashPassword(password);
-    const config={username,deviceName,passwordHash,timezone,
+    const config={username,deviceName,passwordHash,timezone,installedHostname,
+      ...(installedFqdn?{installedFqdn}:{}),
       createdAt:new Date().toISOString(),instanceId:randomUUID(),totpEnabled:false};
     temp=join(stateDir,'.installer-admin-'+randomUUID());
     const out=await open(temp,'wx',0o600);

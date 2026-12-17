@@ -25,7 +25,7 @@ if [[ -n "$admin_name" ]]; then
   getent passwd "$admin_name" >/dev/null && die "Administrator name already belongs to a system account"
   web_name="${hostname_value:0:32}"
   [[ ${#web_name} -ge 2 ]] || web_name="LightNAS"
-  NODE_OPTIONS= node /opt/lightnas/scripts/lightnas-seed-installer-admin.mjs --check "$admin_name" "$web_name" "${LIGHTNAS_INSTALL_TIMEZONE:-UTC}" < "$credential" || die "Choose a new administrator (3–31 characters) and valid password"
+  NODE_OPTIONS= node /opt/lightnas/scripts/lightnas-seed-installer-admin.mjs --check "$admin_name" "$web_name" "${LIGHTNAS_INSTALL_TIMEZONE:-UTC}" "$hostname_value" "${LIGHTNAS_INSTALL_FQDN:-}" < "$credential" || die "Choose a new administrator (3–31 characters) and valid password"
 fi
 # Validate network configuration before any destructive operation.
 network_config="${LIGHTNAS_INSTALL_NETWORK_CONFIG:-}"
@@ -116,7 +116,11 @@ if [[ -n "$admin_name" ]]; then
   chroot "$target" useradd -m -s /bin/bash -G sudo "$admin_name"
   # Both consumers receive the same validated protected file via stdin.
   { printf '%s:' "$admin_name"; cat "$credential"; printf '\n'; } | chroot "$target" chpasswd
-  NODE_OPTIONS= chroot "$target" runuser -u lightnas -- /usr/bin/env node /opt/lightnas/scripts/lightnas-seed-installer-admin.mjs --seed "$admin_name" "$web_name" "${LIGHTNAS_INSTALL_TIMEZONE:-UTC}" < "$credential" || die "Cannot initialize fresh web administrator"
+  effective_zone="${LIGHTNAS_INSTALL_TIMEZONE:-}"
+  if [[ -z "$effective_zone" && -f "$target/etc/timezone" ]]; then
+    IFS= read -r effective_zone < "$target/etc/timezone" || true
+  fi
+  NODE_OPTIONS= chroot "$target" runuser -u lightnas -- /usr/bin/env node /opt/lightnas/scripts/lightnas-seed-installer-admin.mjs --seed "$admin_name" "$web_name" "${effective_zone:-UTC}" "$hostname_value" "${LIGHTNAS_INSTALL_FQDN:-}" < "$credential" || die "Cannot initialize fresh web administrator"
 fi
 chroot "$target" passwd -l root >/dev/null
 # The installed appliance is headless. The installer UI belongs only to

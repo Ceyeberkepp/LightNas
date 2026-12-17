@@ -2672,6 +2672,10 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
       appliance: {
         deviceName: isAdmin || account.showDeviceName ? store.state.config.deviceName : '',
         deviceNameVisible: Boolean(isAdmin || account.showDeviceName),
+        ...(isAdmin && context.session && !context.apiToken && store.state.config.installedHostname
+          ? {installedHostname:store.state.config.installedHostname,
+             ...(store.state.config.installedFqdn?{installedFqdn:store.state.config.installedFqdn}:{})}
+          : {}),
         online: true,
         brandName: store.state.config.brandName || 'LightNAS',
         logoMode: store.state.config.logoMode === 'text' ? 'text' : 'picture',

@@ -92,6 +92,7 @@ def run_installer(child, log):
         "LIGHTNAS_INSTALL_ADMIN=admin "
         "LIGHTNAS_INSTALL_PASSWORD_FILE=/run/lightnas-ci-password "
         "LIGHTNAS_INSTALL_HOSTNAME=lightnas-ci "
+        "LIGHTNAS_INSTALL_FQDN=lightnas-ci.fixture.invalid "
         "LIGHTNAS_INSTALL_TIMEZONE=Etc/UTC "
         "/bin/bash /opt/lightnas/scripts/lightnas-native-install.sh /dev/vda "
         ">/run/lightnas-ci-install.log 2>&1; "
@@ -141,9 +142,23 @@ def verify_installer_admin(child):
         data=json.dumps({"username": "admin", "password": password}).encode(),
         headers={"Content-Type": "application/json", "Origin": origin,
                  "X-LightNAS-Request": "1"}, method="POST")
+    try:
+        opener.open(origin + "/api/overview", timeout=8).close()
+        raise RuntimeError("Unauthenticated overview unexpectedly accessible")
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (401, 403) or b"lightnas-ci.fixture.invalid" in exc.read():
+            raise RuntimeError("Installed identity not protected by sign-in") from exc
     with opener.open(req, timeout=15) as response:
         if response.status != 200 or not response.headers.get("Set-Cookie"):
             raise RuntimeError("Fresh installer administrator could not sign in to HTTPS")
+        cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+    with opener.open(urllib.request.Request(origin + "/api/overview",
+        headers={"Cookie": cookie, "X-LightNAS-Request": "1"}), timeout=35) as response:
+        appliance = json.load(response)["appliance"]
+    if (appliance.get("installedHostname"), appliance.get("installedFqdn"), appliance.get("timezone")) != (
+            "lightnas-ci", "lightnas-ci.fixture.invalid", "Etc/UTC"):
+        raise RuntimeError("Authenticated installed identity did not match native setup")
+    print("Installed identity PASS: short hostname and full hostname separated; appliance time zone retained", flush=True)
 
     # The installed serial console already exists; no additional ports,
     # remote shell, or root password auth are introduced by this probe.
