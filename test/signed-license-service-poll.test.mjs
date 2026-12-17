@@ -59,7 +59,7 @@ test('real NAS service polls signed license and authenticated status returns Com
   let cookie;
   const api=(path,data)=>new Promise((ok,fail)=>{
     const body=data===undefined?null:JSON.stringify(data);
-    const req=request({hostname:'127.0.0.1',port,path,method:body?'POST':'GET',ca,agent:false,
+    const req=request({hostname:'127.0.0.1',port,path,method:body?'POST':'GET',ca:cert,agent:false,
       headers:{origin,'x-lightnas-request':'1',...(cookie?{cookie}:{}),
        ...(body?{'content-type':'application/json','content-length':Buffer.byteLength(body)}:{})}},res=>{
       const chunks=[];res.on('data',d=>chunks.push(d));res.on('end',()=>{
@@ -71,7 +71,23 @@ test('real NAS service polls signed license and authenticated status returns Com
    assert.equal(child.pid,pid);assert.equal(child.exitCode,null);
    if(await fn())return;await delay(450);
   }throw Error(message);};
-  await until(async()=>{try{return (await api('/api/status')).status===200;}catch{return false;}},10000,'NAS startup');
+  let lastStartupError;
+  try{
+   await until(async()=>{
+    try{
+     const {status}=await api('/api/status');
+     if(status===200)return true;
+     lastStartupError=Error('Status endpoint returned HTTP '+status);
+    }catch(error){
+     if(!['ECONNREFUSED','ECONNRESET','ETIMEDOUT'].includes(error.code))throw error;
+     lastStartupError=error;
+    }
+    return false;
+   },10000,'NAS startup');
+  }catch(error){
+   if(lastStartupError&&error.message==='NAS startup')throw Error(error.message,{cause:lastStartupError});
+   throw error;
+  }
   const auth=await api('/api/login',{username:'owner',password});
   assert.equal(auth.status,200);cookie=auth.cookie;
   await until(()=>seen.length===1,12000,'No boot-time poll');
