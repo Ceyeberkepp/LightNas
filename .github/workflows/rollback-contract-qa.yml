@@ -1,0 +1,27 @@
+name: Isolated rollback contract evaluator
+on:
+  push:
+    branches: [dot/test-rollback-contract-evaluator]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    name: Rollback metadata refusal on Node ${{ matrix.node }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Verify decisions without migration or service writes
+        run: |
+          git rev-parse HEAD
+          node --version
+          node --test --test-reporter=tap test/rollback-contract-fixture.test.mjs
