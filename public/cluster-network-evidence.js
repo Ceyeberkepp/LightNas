@@ -60,7 +60,15 @@ export function renderClusterNetworkEvidence(container, snapshot) {
     for (const value of values) tr.append(el('td',value));
     body.append(tr);
   }
-  container.replaceChildren(note,table);
+  const scroller = el('div');
+  scroller.setAttribute('class','cluster-network-evidence-scroll');
+  scroller.style.overflowX = 'auto';
+  scroller.style.maxWidth = '100%';
+  scroller.setAttribute('tabindex','0');
+  scroller.setAttribute('role','region');
+  scroller.setAttribute('aria-label','Cluster network evidence');
+  scroller.append(table);
+  container.replaceChildren(note,scroller);
 }
 
 export const CLUSTER_NETWORK_REVIEW_PATH = '/v1/cluster/network/review';

@@ -4,7 +4,7 @@ import {createClusterNetworkEvidenceView, CLUSTER_NETWORK_REVIEW_PATH} from '../
 
 const payload = JSON.parse(readFileSync(0,'utf8'));
 const doc = {createElement(tag) {
-  return {tag, ownerDocument:doc, children:[], textContent:'',
+  return {tag, ownerDocument:doc, children:[], style:{}, textContent:'',
     append(...values) { this.children.push(...values); },
     replaceChildren(...values) { this.children = values; },
     setAttribute() {},

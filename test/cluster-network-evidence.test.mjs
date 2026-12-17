@@ -4,7 +4,7 @@ import {CLUSTER_NETWORK_REVIEW_PATH, createClusterNetworkEvidenceView, renderClu
 
 function fixture() {
   const doc = {createElement(tag) {
-    return {tag, ownerDocument:doc, children:[], attrs:{}, textContent:'',
+    return {tag, ownerDocument:doc, children:[], attrs:{}, style:{}, textContent:'',
       append(...elements) { this.children.push(...elements); },
       replaceChildren(...elements) { this.children = elements; },
       setAttribute(key,value) { this.attrs[key] = value; },
