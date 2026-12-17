@@ -11,6 +11,7 @@ from pathlib import Path
 import os
 import pexpect
 import re
+import json
 import shutil
 import ssl
 import subprocess
@@ -128,6 +129,49 @@ def verify_https(child, log, timeout=600):
     raise RuntimeError("Installed OS did not serve HTTPS on port 3080: " + tail(log))
 
 
+
+def verify_installer_admin(child):
+    # This string is an integration-test fixture only, not an operator secret.
+    password = "test-password-2026"
+    context = ssl._create_unverified_context()
+    origin = "https://127.0.0.1:13080"
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+    req = urllib.request.Request(origin + "/api/login",
+        data=json.dumps({"username": "admin", "password": password}).encode(),
+        headers={"Content-Type": "application/json", "Origin": origin,
+                 "X-LightNAS-Request": "1"}, method="POST")
+    with opener.open(req, timeout=15) as response:
+        if response.status != 200 or not response.headers.get("Set-Cookie"):
+            raise RuntimeError("Fresh installer administrator could not sign in to HTTPS")
+
+    # The installed serial console already exists; no additional ports,
+    # remote shell, or root password auth are introduced by this probe.
+    child.expect(r"login:\s*$", timeout=90)
+    child.sendline("admin")
+    child.expect(r"Password:\s*$", timeout=20)
+    oldlog = child.logfile_read
+    try:
+        child.logfile_read = None
+        child.sendline(password)
+        child.expect(r"\$\s*$", timeout=30)
+    finally:
+        child.logfile_read = oldlog
+    child.sendline("id -un")
+    child.expect(r"\r?\nadmin\r?\n", timeout=15)
+    child.sendline("sudo -k; sudo id -u")
+    child.expect(r"[Pp]assword for admin:\s*$", timeout=15)
+    try:
+        child.logfile_read = None
+        child.sendline(password)
+        child.expect(r"\r?\n0\r?\n", timeout=20)
+    finally:
+        child.logfile_read = oldlog
+    child.sendline("sudo passwd -S root")
+    child.expect(r"\r?\nroot L\s+", timeout=15)
+    print("Fresh administrator PASS: same credential at HTTPS and Linux console; named sudo works and direct root remains locked", flush=True)
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: iso-qemu-install.py <LightNAS-amd64.iso>")
@@ -169,6 +213,7 @@ def main():
         vm, log = spawn_qemu(boot_args, boot_log)
         try:
             verify_https(vm, boot_log)
+            verify_installer_admin(vm)
         finally:
             vm.terminate(force=True)
             log.close()
