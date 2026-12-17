@@ -1,6 +1,8 @@
 name: Qualify delivered keyboard recovery ISO
 on:
-  workflow_dispatch:
+  push:
+    branches: [dot/verify-delivered-keyboard-17062441709]
+    paths: [.github/workflows/keyboard-recovery-artifact-test.yml]
 permissions:
   contents: read
   actions: read
@@ -30,10 +32,3 @@ jobs:
           digest=c44e297637d8b32d4a7655d6b8a3da17e973d48e68d9b7fb99635970a0c9b17a
           printf '%s  %s\n' "$digest" "${images[0]}" | sha256sum -c -
           python3 test/iso-qemu-gui-dwell.py "${images[0]}" "$digest" keyboard-evidence --keyboard-cancel
-      - name: Keep disposable VM evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: keyboard-cancel-recovery-evidence
-          path: keyboard-evidence/
-          if-no-files-found: ignore
