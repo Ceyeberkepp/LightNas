@@ -20,17 +20,24 @@ def data_row(lines, index):
     # A device token alone (including any alias) can never select a disk.
     spellings, capacity = [
         ({"devvdb", "idevivdb"}, "11.0"),
-        ({"devvdc", "idevivde"}, "13.0"),
+        ({"devvdc", "idevivde", "idevivdc"}, "13.0"),
     ][index]
     hits = []
-    for line in lines:
-        for i, item in enumerate(line):
-            name = "".join(gui.words(item[0]))
-            if name not in spellings:
-                continue
-            following = [word[0] for word in line[i + 1:] if gui.words(word[0])]
-            if following[:2] == [capacity, "GiB"]:
-                hits.append(item)
+    tokens = [word for line in lines for word in line if gui.words(word[0])]
+    for item in tokens:
+        name = "".join(gui.words(item[0]))
+        if name not in spellings:
+            continue
+        # PSM 11 can split one list row into separate OCR blocks.
+        # Bind capacity/units to the path by visual row overlap and order,
+        # never by an assumed disk position.
+        _, x, y, x2, y2 = item
+        h = y2 - y
+        neighbors = sorted((w for w in tokens if x2 <= w[1] <= x2 + 8*h
+                             and min(y2,w[4]) - max(y,w[2]) >= h/2),
+                            key=lambda w: w[1])
+        if [w[0] for w in neighbors[:2]] == [capacity, "GiB"]:
+            hits.append(item)
     if len(hits) == 1:
         _, x, y, x2, y2 = hits[0]
         return x, y, x2, y2
