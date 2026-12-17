@@ -492,7 +492,57 @@ def keyboard_cancel_before_erase(display):
     display.wait('installer menu after cancellation', 'Select next step', scale=2)
 
 
-def keyboard_boot_preview(qemu, iso, work, evidence, cancel_at_password=False):
+def keyboard_fixture_erase_ready(lines, frame):
+    # One frame must identify the exact disk, the destructive dialog, and
+    # the newly highlighted Yes button. Never accept a generic Yes dialog.
+    if not (locate(lines, 'PERMANENTLY ERASE ALL DATA') and
+            (locate(lines, '/dev/vda') or locate(lines, '7dev/vda')) and
+            locate(lines, 'install LightNAS')):
+        return False
+    yes = locate(lines, 'Yes')
+    no = locate(lines, 'No')
+    if yes is None or no is None:
+        return False
+    def highlighted(box):
+        colors = list(frame.convert('RGB').crop(box).getdata())
+        return bool(colors) and colors.count((168, 0, 0)) / len(colors) > .35
+    return highlighted(yes) and not highlighted(no)
+
+
+def keyboard_install_fixture(display):
+    from PIL import Image
+    display.key('down')
+    display.key('ret')
+    select_fixture_keyboard_disk(display)
+    display.key('ret')
+    display.wait('administrator username', 'Administrator username', scale=2)
+    display.key('ret')
+    display.wait('hostname', 'Hostname', scale=2)
+    display.key('ret')
+    display.wait('masked password prompt', 'Password at least 6 characters', scale=2)
+    for letter in 'fixtureonly':
+        display.key(letter)
+    display.key('ret')
+    display.wait('masked password verification', 'Confirm password', scale=2)
+    for letter in 'fixtureonly':
+        display.key(letter)
+    display.key('ret')
+    display.wait('explicit destructive disk review', 'PERMANENTLY ERASE ALL DATA', scale=2)
+    display.key('left')  # Default is No. Verify the chosen Yes before Enter.
+    until = time.monotonic() + 14
+    while time.monotonic() < until:
+        lines = display.observe(6, scale=2)
+        with Image.open(display.evidence / 'last-screen.ppm') as frame:
+            if keyboard_fixture_erase_ready(lines, frame):
+                break
+        time.sleep(0.4)
+    else:
+        raise RuntimeError('Explicit confirmation for /dev/vda and highlighted Yes not verified; no erase authorized')
+    display.key('ret')
+    display.wait('installer successful completion', 'LightNAS installed', limit=720, scale=2)
+
+
+def keyboard_boot_preview(qemu, iso, work, evidence, cancel_at_password=False, install_fixture=False):
     # Boot the ISO's real kernel/initrd with the keyboard menu parameters.
     # Preview mode sends no input. Cancel mode does not authorize erase.
     grub = work / 'boot/grub/grub.cfg'
@@ -520,6 +570,8 @@ def keyboard_boot_preview(qemu, iso, work, evidence, cancel_at_password=False):
             display.wait('storage menu item', 'Select destination disk and install', scale=2)
             if cancel_at_password:
                 keyboard_cancel_before_erase(display)
+            elif install_fixture:
+                keyboard_install_fixture(display)
         finally:
             try:
                 if display:
@@ -539,9 +591,9 @@ def digest_of(path):
 
 
 def main():
-    modes = {'--raid-preview', '--keyboard-preview', '--keyboard-cancel'}
+    modes = {'--raid-preview', '--keyboard-preview', '--keyboard-cancel', '--keyboard-install-fixture'}
     if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] not in modes):
-        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY [--raid-preview|--keyboard-preview|--keyboard-cancel]')
+        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY [--raid-preview|--keyboard-preview|--keyboard-cancel|--keyboard-install-fixture]')
     mode = sys.argv[4] if len(sys.argv) == 5 else None
     iso = Path(sys.argv[1]).resolve(strict=True)
     digest = sys.argv[2].lower()

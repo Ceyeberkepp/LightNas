@@ -1,7 +1,7 @@
-name: Qualify delivered keyboard recovery ISO
+name: Qualify delivered keyboard full install
 on:
   push:
-    branches: [dot/verify-delivered-keyboard-17062441709]
+    branches: [dot/verify-delivered-keyboard-install-17062441709]
     paths: [.github/workflows/keyboard-recovery-artifact-test.yml]
 permissions:
   contents: read
@@ -9,7 +9,7 @@ permissions:
 jobs:
   keyboard-cancel:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the already delivered ISO
@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-utils xorriso tesseract-ocr python3-pil
-      - name: Match highlighted fixture disk glyphs and cancel at masked password
+      - name: Install only to the verified private scratch disk, then check HTTPS
         shell: bash
         run: |
           set -euo pipefail
@@ -31,12 +31,12 @@ jobs:
           test "${#images[@]}" -eq 1
           digest=c44e297637d8b32d4a7655d6b8a3da17e973d48e68d9b7fb99635970a0c9b17a
           printf '%s  %s\n' "$digest" "${images[0]}" | sha256sum -c -
-          python3 test/iso-qemu-gui-dwell.py "${images[0]}" "$digest" keyboard-evidence --keyboard-cancel
+          python3 test/iso-qemu-gui-dwell.py "${images[0]}" "$digest" keyboard-evidence --keyboard-install-fixture
       - name: Retain the final disposable screen after a failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: keyboard-recovery-fixture-screen
+          name: keyboard-full-install-fixture-screen
           path: |
             keyboard-evidence/last-screen.ppm
             keyboard-evidence/last-screen.tsv
