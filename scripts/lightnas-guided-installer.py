@@ -121,7 +121,8 @@ class Wizard:
             style.theme_use("clam")
         style.configure("Light.TCombobox", fieldbackground=PANEL2, background=PANEL2,
                         foreground="#111e23", padding=8)
-        shell = tk.Frame(root, bg=BG)
+        shell = self.shell = tk.Frame(root, bg=BG)
+        self.active_bar = None
         shell.pack(fill="both", expand=True)
         self.sidebar = tk.Frame(shell, width=200, bg=PANEL2, padx=12, pady=16)
         self.sidebar.pack(side="left", fill="y")
@@ -241,6 +242,8 @@ class Wizard:
             pass
 
     def show_help(self):
+        if self.install_running:
+            return
         messagebox.showinfo("LightNAS installer keyboard controls",
                             "Tab / Shift+Tab: move between controls\\n"
                             "Space / Enter: activate the focused control\\n"
@@ -600,7 +603,6 @@ class Wizard:
 
     def cancel(self):
         if self.install_running:
-            messagebox.showwarning("LightNAS", "Do not interrupt disk installation. Follow the install log.")
             return
         self.root.destroy()
 
@@ -619,6 +621,7 @@ class Wizard:
         self.theme_button.configure(state="disabled")
         self.next_btn.configure(state="disabled")
         self.root.protocol("WM_DELETE_WINDOW", self.cancel)
+        self.show_active_bar()
 
         def worker():
             credential_path = None
@@ -668,6 +671,46 @@ class Wizard:
         threading.Thread(target=worker, daemon=True).start()
         self.root.after(150, self.poll)
 
+    def show_active_bar(self):
+        self.shell.pack_forget()
+        self.active_bar = tk.Canvas(self.root, bg=BG, borderwidth=0, highlightthickness=0,
+                                    takefocus=False)
+        self.active_bar.pack(fill="both", expand=True)
+        self.active_bar.bind("<Configure>", lambda _event: self.draw_active_bar())
+        self.draw_active_bar()
+
+    def draw_active_bar(self):
+        bar = self.active_bar
+        if bar is None:
+            return
+        width, height = bar.winfo_width(), bar.winfo_height()
+        if width < 4 or height < 4:
+            return
+        span = min(680, max(1, width - 32))
+        x, y = (width - span) / 2, height / 2
+        percent = int(100 * float(self.progress_bar["value"]) / INSTALL_STAGES)
+        stage_text = self.progress_label.cget("text").strip()
+        bar.delete("all")
+        bar.create_rectangle(x, y - 22, x + span, y + 22, fill=PANEL2, outline=BORDER)
+        if percent:
+            bar.create_rectangle(x, y - 22, x + span * percent / 100, y + 22, fill=GREEN, outline="")
+        # A background behind the single in-bar stage keeps it legible across
+        # both parts of the bar without a second label or any other controls.
+        text = bar.create_text(width / 2, y, text=f"{stage_text}  ·  {percent}%",
+                               fill=LIGHT, font=("DejaVu Sans", 11, "bold"),
+                               width=max(1, span - 20), justify="center", tags=("stage",))
+        box = bar.bbox(text)
+        if box:
+            plate = bar.create_rectangle(box[0] - 5, box[1] - 2, box[2] + 5, box[3] + 2,
+                                         fill=BG, outline="")
+            bar.tag_lower(plate, text)
+
+    def hide_active_bar(self):
+        if self.active_bar is not None:
+            self.active_bar.destroy()
+            self.active_bar = None
+            self.shell.pack(fill="both", expand=True)
+
     def update_install_progress(self, line):
         tag, separator, data = line.partition(":")
         if tag != "LIGHTNAS_STAGE" or not separator:
@@ -683,6 +726,7 @@ class Wizard:
         self.progress_count.configure(text=f"Stage {stage} of {INSTALL_STAGES}")
         # A stage event marks its start, not its completion.
         self.progress_bar.configure(value=stage - 1)
+        self.draw_active_bar()
 
     def poll(self):
         # File-copy logging may produce thousands of lines. Process a bounded
@@ -701,6 +745,7 @@ class Wizard:
                 self.log.configure(state="disabled")
             else:
                 self.install_running = False
+                self.hide_active_bar()
                 self.install_done = kind == "done" and value == 0
                 self.progress_label.configure(
                     text="Installation complete. Remove ISO and reboot." if self.install_done
