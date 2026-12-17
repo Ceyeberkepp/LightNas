@@ -1,0 +1,44 @@
+name: RustFS read-only HTTPS recovery fixture
+on:
+  push:
+    branches: [dot/rustfs-https-readonly-qualification]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare disposable RustFS and fixture CA
+        run: |
+          set -euo pipefail
+          docker run -d --name ln-rustfs -p 127.0.0.1:19000:9000 \
+            -e RUSTFS_ACCESS_KEY=fixtures3root -e RUSTFS_SECRET_KEY=fixture-s3-root-2026 \
+            rustfs/rustfs:1.0.7
+          for i in {1..45}; do
+            if curl -fsS http://127.0.0.1:19000/health >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:19000/health >/dev/null
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://dl.min.io/client/mc/release/linux-amd64/mc
+          curl -fsSLO https://dl.min.io/client/mc/release/linux-amd64/mc.sha256sum
+          sha256sum --check mc.sha256sum
+          chmod 700 mc
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
+            -addext 'subjectAltName=IP:127.0.0.1' -keyout fixture.key -out fixture.crt 2>/dev/null
+          {
+            echo "FIXTURE_TLS_CERT=$RUNNER_TEMP/fixture.crt"
+            echo "FIXTURE_TLS_KEY=$RUNNER_TEMP/fixture.key"
+            echo "NODE_EXTRA_CA_CERTS=$RUNNER_TEMP/fixture.crt"
+            echo "FIXTURE_MC=$RUNNER_TEMP/mc"
+          } >> "$GITHUB_ENV"
+      - name: Exercise signed-in read-only recovery
+        run: node test-support/rustfs-readonly-https-fixture.mjs
+      - name: Remove fixture container
+        if: always()
+        run: docker rm -fv ln-rustfs || true
