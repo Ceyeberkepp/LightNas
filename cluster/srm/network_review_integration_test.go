@@ -1,10 +1,14 @@
 package srm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -70,12 +74,35 @@ func TestNodeReviewAndRecoveryShareEvidenceOverHTTPS(t *testing.T) {
 					} `json:"networks"`
 				} `json:"nodes"`
 			}
-			if err := json.NewDecoder(resp.Body).Decode(&view); err != nil {
+			var body bytes.Buffer
+			if err := json.NewDecoder(io.TeeReader(resp.Body, &body)).Decode(&view); err != nil {
 				t.Fatal(err)
 			}
 			if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-store" || !view.EvidenceOnly || len(view.Nodes) != 2 {
 				t.Fatalf("unexpected evidence response: status %d, %+v", resp.StatusCode, view)
 			}
+			t.Run("standard UI and denied refresh", func(t *testing.T) {
+				node, err := exec.LookPath("node")
+				if err != nil {
+					t.Skip("Node is needed for the UI portion of the contract")
+				}
+				denied, err := srv.Client().Get(srv.URL + sdn.NodeNetworkReviewPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				denied.Body.Close()
+				if denied.StatusCode != http.StatusForbidden {
+					t.Fatalf("anonymous request status %d", denied.StatusCode)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				check := exec.CommandContext(ctx, node,
+					filepath.Join("..", "..", "test-support", "cluster-evidence-http-fixture.mjs"), tc.name)
+				check.Stdin = &body
+				if output, err := check.CombinedOutput(); err != nil {
+					t.Fatalf("UI contract failure: %v: %s", err, output)
+				}
+			})
 			report, err := DryRunWithFreshNetworkInventory(plan, config, TimedRecoveryNetworkInventory{SiteID: legacy.SiteID, VNets: observations}, now, time.Minute)
 			if err != nil {
 				t.Fatal(err)
