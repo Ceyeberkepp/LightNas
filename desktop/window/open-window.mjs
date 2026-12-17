@@ -32,7 +32,7 @@ async function readConnectionCertificate(path) {
 }
 
 // Options are main-process dependencies, never passed through IPC.
-export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads,revealDirectory,pickReviewDirectory,confirmConnection,pickConnectionCertificate}={}) {
+export async function openDesktopWindow({storageRoot=app.getPath('userData'),pickDirectory,confirmUploads,revealDirectory,pickReviewDirectory,confirmConnection,pickConnectionCertificate,previewManualReviewStatus=false}={}) {
   const page=new URL('./index.html',import.meta.url).href;
   const win=new BrowserWindow({
     title:'LightNAS Desktop',width:720,height:760,minWidth:420,minHeight:570,show:false,
@@ -68,6 +68,7 @@ export async function openDesktopWindow({storageRoot=app.getPath('userData'),pic
       } catch { pairingWarning='Protected pairing storage is unavailable. Pairing is for this session only.'; }
     }
     const next=createDesktopAppController({origin,expectedIdentity,deviceId,ca,stateDirectory,stagingDirectory,privateStorageRoot:storageRoot,pairingVault,
+      previewManualReviewStatus:previewManualReviewStatus===true,
       revealDirectory:revealDirectory??(async folder=>{
         if (await shell.openPath(folder)) throw new Error('Could not open the folder.');
       }),

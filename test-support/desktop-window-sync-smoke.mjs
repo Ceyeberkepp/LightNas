@@ -22,6 +22,7 @@ async function until(check) {
 const cleanup=[];
 const uploads=process.argv.includes('--test-upload-opt-in');
 const firstRun=process.argv.includes('--test-first-run');
+const reviewStatusPreview=process.argv.includes('--test-manual-review-status');
 const fixtureDevice='desktop-gui-fixture';
 void app.whenReady().then(async()=>{
   const packagedApp=process.env.LIGHTNAS_TEST_PACKAGED_DESKTOP_APP;
@@ -49,6 +50,7 @@ void app.whenReady().then(async()=>{
   const opened=[];
   let reviewPrompts=0;
   const win=await openDesktopWindow({storageRoot,pickDirectory:async()=>folder,
+    previewManualReviewStatus:reviewStatusPreview,
     pickReviewDirectory:async()=>++reviewPrompts===1?null:reviewFolder,
     revealDirectory:async path=>opened.push(path),
     confirmUploads:async()=>++localPrompts>1,
@@ -68,6 +70,8 @@ void app.whenReady().then(async()=>{
     await read(`${button}.click()`);
   };
   const status=()=>read("document.querySelector('#status').textContent");
+  const statusPreview=()=>read("!document.getElementById('manualReviewStatus').hidden");
+  assert.equal(await statusPreview(),false);
   assert.equal(await read("document.getElementById('openFolder').disabled"),true);
   assert.ok((await read("window.lightnasDesktop.openFolder()")).error);
   if (firstRun) {
@@ -154,6 +158,7 @@ void app.whenReady().then(async()=>{
   assert.equal(await readFile(join(f.root,'approved.txt'),'utf8'),'different NAS edit');
   // Save the held computer version into that same review folder. Its
   // distinct name must preserve the NAS export and both original files.
+  assert.equal(await statusPreview(),false,'saving a NAS copy does not claim a computer copy');
   const computerCopy=join(reviewFolder,'Computer copy - approved.txt');
   await assert.rejects(readFile(computerCopy),{code:'ENOENT'});
   await click('reviewLocal');
@@ -165,6 +170,11 @@ void app.whenReady().then(async()=>{
   await click('reviewLocal');
   await until(async()=>(await read("document.querySelector('#notice').textContent")).includes('already has a file with this name'));
   assert.equal(await readFile(computerCopy,'utf8'),'local offline edit');
+  if (reviewStatusPreview) await until(statusPreview);
+  assert.equal(await statusPreview(),reviewStatusPreview);
+  const reported=await read('window.lightnasDesktop.status()');
+  assert.equal(reported.value.manualReviewStatus,reviewStatusPreview?'computer-copy-saved-this-session':undefined);
+  console.log('Desktop manual review status '+(reviewStatusPreview?'shown after successful explicit save':'hidden by default')+'.');
   console.log('Desktop review saved both held versions separately and refused replacement.');
   console.log('Existing-file edits and conflicts: visible after sync restart, both versions preserved.');
 
@@ -173,6 +183,7 @@ void app.whenReady().then(async()=>{
   await writeFile(join(folder,'after-revoke-local.txt'),'should not upload');
   await click('start');
   await until(async()=>(await status()).startsWith('Sync paused.'));
+  assert.equal(await statusPreview(),false,'new run clears the status');
   await assert.rejects(readFile(join(f.root,'after-revoke-local.txt')),{code:'ENOENT'});
   await assert.rejects(readFile(join(folder,'after-revoke.txt')),{code:'ENOENT'});
   await rename(folder,join(f.dir,'moved-desktop-folder'));

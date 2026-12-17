@@ -22,18 +22,20 @@ async function existingFolder(path) {
 // Main process only. The connection and native picker come from trusted setup,
 // not renderer IPC. Remembering a pairing is a separate explicit action.
 export function createDesktopAppController({
-  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,privateStorageRoot,pickDirectory,revealDirectory,pickReviewDirectory,pairingVault,
+  origin,ca,expectedIdentity,deviceId,stateDirectory,stagingDirectory,privateStorageRoot,pickDirectory,revealDirectory,pickReviewDirectory,pairingVault,previewManualReviewStatus=false,
 }={}) {
   const url=new URL(origin);
   if (url.protocol!=='https:' || url.origin+'/'!==url.href || !id(expectedIdentity) ||
       !id(deviceId) || typeof pickDirectory!=='function') throw new Error('Invalid desktop app setup.');
   let proof,client,folder,folderFingerprint,worker,completion,busy;
   let uploads=false,reviewAbort,remembered=false;
-  let review=new Map();
+  let review=new Map(),savedComputerReview=false;
   let sync={status:'stopped'};
   const status=()=>({paired:!!client,folderSelected:!!folder,uploads:!!client && uploads,
     busy:busy??null,sync:{...sync},
     ...(pairingVault?{remembered}:{}),
+    ...(previewManualReviewStatus===true && client && folder && !busy && !completion && savedComputerReview
+      ?{manualReviewStatus:'computer-copy-saved-this-session'}:{}),
     ...(!completion && review.size?{review:[...review].map(([id,row])=>({id,path:row.path}))}:{}),
   });
   const idle=()=>{
@@ -127,6 +129,7 @@ export function createDesktopAppController({
           client=proof=folder=folderFingerprint=undefined;
           uploads=remembered=false;
           review.clear();
+          savedComputerReview=false;
           sync={status:'stopped'};
         }
       } finally { busy=undefined; }
@@ -144,7 +147,10 @@ export function createDesktopAppController({
         }
         const candidate=await verifyFolder(choice);
         if (remembered) await pairingVault.saveFolder?.(candidate);
-        if (candidate.path!==folder || candidate.fingerprint!==folderFingerprint) review.clear();
+        if (candidate.path!==folder || candidate.fingerprint!==folderFingerprint) {
+          review.clear();
+          savedComputerReview=false;
+        }
         folder=candidate.path;
         folderFingerprint=candidate.fingerprint;
       } catch {
@@ -186,6 +192,9 @@ export function createDesktopAppController({
           ? await exportDesktopLocalReviewCopy({...copy,expectedLocal:row.local})
           : await exportDesktopNasReviewCopy({...copy,client,name:row.path.split('/').at(-1),expectedRemote:row.remote});
         if (['version-changed','not-a-review-copy'].includes(result.status)) review.delete(id);
+        if (previewManualReviewStatus===true && side==='computer' && result.status==='copied' && !reviewAbort.signal.aborted) {
+          savedComputerReview=true;
+        }
         return {status:result.status};
       } finally { busy=undefined; reviewAbort=undefined; }
     },
@@ -193,6 +202,7 @@ export function createDesktopAppController({
       idle();
       if (!client || !folder) throw new Error('Pair and choose a local folder before starting sync.');
       review.clear();
+      savedComputerReview=false;
       sync={status:'starting'};
       worker=createDesktopSyncWorker({
         config:{client,localRoot:folder,expectedLocalFingerprint:folderFingerprint,stateDirectory,stagingDirectory,uploadEnabled:uploads},

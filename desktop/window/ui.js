@@ -46,6 +46,10 @@ function render(state) {
     byId('reviewFile').replaceChildren(...items.map(item=>new Option(item.path,item.id)));
   }
   byId('reviewPanel').hidden=!items.length || running;
+  const reviewStatus=byId('manualReviewStatus');
+  const saved=!blocked && !byId('reviewPanel').hidden && state.paired && state.folderSelected &&
+    state.manualReviewStatus==='computer-copy-saved-this-session';
+  reviewStatus.hidden=!saved;
   byId('review').disabled=byId('reviewLocal').disabled=!items.length || running || blocked;
 }
 async function refresh() {
