@@ -4,6 +4,10 @@ import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {once} from 'node:events';
+import {spawnSync} from 'node:child_process';
+import {mkdir,mkdtemp,readdir,readFile,realpath,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {planDesktopSync} from '../desktop/sync-plan.mjs';
 import {uploadMissingDesktopFile} from '../desktop/nas-create.mjs';
 
@@ -70,6 +74,7 @@ test('managed HTTP fixture rejects stale writes and revoked grant receipt replay
   assert.equal(observed().version,2);
 
   const newer='newer remote edit';
+  let reviewBytes;
   await t.test('Desktop offline planner preserves the edit after an intervening remote change', async()=>{
     // Test-only bridge consumes actual Desktop plans; the opt-in is a closure
     // created by this fixture, not a capability advertised by the remote server.
@@ -96,10 +101,43 @@ test('managed HTTP fixture rejects stale writes and revoked grant receipt replay
     const held=await tryManagedEdit(fixtureCapability,candidate,offline);
     assert.equal(held.status,'preserve-conflict');
     assert.equal(held.reviewBytes.toString(),offline);
+    reviewBytes=held.reviewBytes;
     assert.equal(observed().bytes,newer);
     const [conflict]=planDesktopSync({baseline:inv(saved.bytes),local:inv(offline),remote:inv(newer)});
     assert.equal(conflict.action,'preserve-conflict');
     assert.equal(issued,1);
+  });
+
+  await t.test('shipped review copy survives client restart without overwriting either peer',async sub=>{
+    const base=await realpath(await mkdtemp(join(tmpdir(),'ln-desktop-managed-review-')));
+    sub.after(()=>rm(base,{recursive:true,force:true}));
+    const [localRoot,stateDirectory,stagingDirectory,reviewDirectory]=
+      ['local','state','staging','review'].map(x=>join(base,x));
+    await Promise.all([localRoot,stateDirectory,stagingDirectory,reviewDirectory].map(x=>mkdir(x,{mode:0o700})));
+    const file='note.txt', offline=reviewBytes.toString();
+    await writeFile(join(localRoot,file),reviewBytes,{flag:'wx',mode:0o600});
+    const args={localRoot,stateDirectory,stagingDirectory,reviewDirectory,file,expectedLocal:hash(offline)};
+    const moduleUrl=new URL('../desktop/sync-review-copy.mjs',import.meta.url).href;
+    const run=()=>spawnSync(process.execPath,['--input-type=module','-e',`
+      import {exportDesktopLocalReviewCopy} from ${JSON.stringify(moduleUrl)};
+      let input='';
+      for await(const chunk of process.stdin) input+=chunk;
+      console.log(JSON.stringify(await exportDesktopLocalReviewCopy(JSON.parse(input))));
+    `],{input:JSON.stringify(args),encoding:'utf8',timeout:8000});
+    const first=run();
+    assert.equal(first.status,0,first.stderr);
+    assert.deepEqual(JSON.parse(first.stdout),{status:'copied',sha256:hash(offline)});
+    const output='Computer copy - note.txt';
+    assert.equal(await readFile(join(reviewDirectory,output),'utf8'),offline);
+    // A separate process retries after the first worker exits. The original
+    // review copy is readable without either worker retaining memory.
+    const retry=run();
+    assert.equal(retry.status,0,retry.stderr);
+    assert.deepEqual(JSON.parse(retry.stdout),{status:'destination-exists'});
+    assert.deepEqual(await readdir(reviewDirectory),[output]);
+    assert.equal(await readFile(join(reviewDirectory,output),'utf8'),offline);
+    assert.equal(await readFile(join(localRoot,file),'utf8'),offline);
+    assert.equal(observed().bytes,newer);
   });
   active=false;
   assert.equal((await send(...winner)).status,403);
