@@ -29,7 +29,8 @@ test('appliance preview requires explicit startup, current owner credentials and
       LIGHTNAS_UPDATE_MANIFEST_URL:'',LIGHTNAS_LICENSE_SERVER_URL:''});
     const {createServer}=await import('../src/server.mjs');
     const challenges=await openInventoryChallenges(join(root,'challenges'));
-    const registry=createClusterInventoryRegistry({audience:'controller',challenges,getEnrollment:n=>peerStore?.getEnrollment(n)});
+    let timeOffset=0;
+    const registry=createClusterInventoryRegistry({audience:'controller',challenges,clock:()=>Date.now()+timeOffset,getEnrollment:n=>peerStore?.getEnrollment(n)});
     let scopeReads=0;
     async function start(enabled){
       const server=createServer({tls,...(enabled?{clusterEnrollmentPreviewDirectory:directory,
@@ -122,7 +123,13 @@ test('appliance preview requires explicit startup, current owner credentials and
       await page.context().addCookies([{name:'nas_session',value:owner.split('=')[1],url:call.origin,httpOnly:true,secure:true,sameSite:'Strict'}]);
       await page.goto(call.origin+'/#admin');
       const enrollment=page.getByRole('region',{name:'Cluster enrollment status'});
-      await enrollment.getByText('Lab: Enrolled',{exact:true}).waitFor();
+      await enrollment.getByText('Lab: Enrolled · Fresh signed report',{exact:true}).waitFor();
+      timeOffset=180_000;
+      await enrollment.getByRole('button',{name:'Refresh enrollment status'}).click();
+      await enrollment.getByText('Lab: Enrolled · No fresh signed report',{exact:true}).waitFor();
+      timeOffset=0;
+      await enrollment.getByRole('button',{name:'Refresh enrollment status'}).click();
+      await enrollment.getByText('Lab: Enrolled · Fresh signed report',{exact:true}).waitFor();
       await enrollment.getByText('Enrollment authorizes signed reports.',{exact:false}).waitFor();
       await page.goto(call.origin+'/#home');
       await enrollment.waitFor({state:'detached'});

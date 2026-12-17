@@ -102,11 +102,15 @@ if(anchor&&consoleRoot&&content){
     if(!owner||content.dataset.currentView!=='admin')return;
     const controller=new AbortController();enrollmentRead=controller;
     try{
-      const response=await fetch('/api/admin/cluster-preview/enrollments',{
-        cache:'no-store',credentials:'same-origin',signal:controller.signal
-      });
-      if(!response.ok)return;
-      const {nodes}=await response.json();
+      const settings={cache:'no-store',credentials:'same-origin',signal:controller.signal};
+      const [response,inventory]=await Promise.all([
+        fetch('/api/admin/cluster-preview/enrollments',settings),
+        fetch('/api/admin/cluster-preview/workspace',settings)
+      ]);
+      if(!response.ok||!inventory.ok)return;
+      const [{nodes},workspace]=await Promise.all([response.json(),inventory.json()]);
+      if(workspace.availability!=='enabled'||!Array.isArray(workspace.global?.nodes))return;
+      const freshIds=new Set(workspace.global.nodes.filter(node=>node?.inventory==='fresh').map(node=>node.nodeId));
       if(enrollmentRead!==controller||currentIdentity()!==owner||content.dataset.currentView!=='admin'||!Array.isArray(nodes))return;
       const panel=make('section');panel.className='panel';panel.setAttribute('aria-label','Cluster enrollment status');
       panel.append(make('h2','Cluster enrollment status'),make('p','Enrollment authorizes signed reports. It does not activate remote management or mean a node is online.'));
@@ -114,7 +118,8 @@ if(anchor&&consoleRoot&&content){
       const states={'not-enrolled':'Not enrolled',enrolled:'Enrolled',revoked:'Revoked'};
       for(const node of nodes.slice(0,100))
         if(typeof node?.name==='string'&&Object.hasOwn(states,node.state))
-          list.append(make('li',node.name+': '+states[node.state]));
+          list.append(make('li',node.name+': '+states[node.state]+(node.state==='enrolled'
+            ? (freshIds.has(node.nodeId)?' · Fresh signed report':' · No fresh signed report') : '')));
       panel.append(list);
       const reload=make('button','Refresh enrollment status');reload.type='button';
       reload.addEventListener('click',()=>void refreshEnrollment());
