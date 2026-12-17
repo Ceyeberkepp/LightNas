@@ -1,5 +1,6 @@
 """Boot exact #694 ISO with three blank disposable disks; stop at summary."""
 import hashlib
+import io
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -120,11 +121,33 @@ def verify():
                     time.sleep(1)
                 else:
                     raise RuntimeError("Did not identify the expanded RAID menu and explicit mirror row")
-                display.wait("Btrfs mirror capacity", "Btrfs about 11.0 GiB", scale=2)
-                display.wait("mirror protects against one disk failure", "Can tolerate one disk failure", scale=2)
-                print("PASS: explicit RAID 1 preview, before Save plan", flush=True)
-                click("save RAID plan", "Save plan")
-                display.wait("saved plan", "RAID 1 Mirror 2 data drive", scale=2)
+                from PIL import Image, ImageOps
+                until = time.monotonic() + 45
+                while time.monotonic() < until:
+                    lines = display.observe(9, scale=2)
+                    capacity = gui.locate(lines, "11.0 GiB before overhead")
+                    protection = gui.locate(lines, "Can tolerate one disk failure")
+                    if (capacity and protection and abs(capacity[1] - protection[1]) <= 8
+                            and gui.locate(lines, "Choose blank data drives")
+                            and (display.width, display.height) == (1280, 800)):
+                        # Exact captured mirror modal button; verify its text
+                        # with row-focused OCR before clicking the bounded box.
+                        with Image.open(evidence / "last-screen.ppm") as frame:
+                            crop = ImageOps.autocontrast(frame.crop((320, 230, 413, 261)).convert("L"))
+                            payload = io.BytesIO()
+                            crop.resize((480, 145)).save(payload, format="PNG")
+                        result = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "7"],
+                                                input=payload.getvalue(), capture_output=True, timeout=10)
+                        if result.returncode == 0 and gui.words(result.stdout.decode()) == ["save", "plan"]:
+                            (evidence / "mirror-before-save.ppm").write_bytes(
+                                (evidence / "last-screen.ppm").read_bytes())
+                            print("PASS: explicit RAID 1 preview, before Save plan", flush=True)
+                            display.click(366, 245)
+                            break
+                    time.sleep(1)
+                else:
+                    raise RuntimeError("Could not confirm mirror preview and Save plan together")
+                display.wait("saved plan", "RAID 1 Mirror 2 data drives", "RAID 1 Mirror 2 data drive", scale=2)
                 display.next()
                 display.wait("regional settings", "Regional Settings")
                 display.next()
@@ -137,7 +160,7 @@ def verify():
                 display.wait("network settings", "Network Configuration")
                 display.next()
                 display.wait("installation summary", "Installation Summary")
-                display.wait("review data RAID", "RAID 1 Mirror 2 data drive", scale=2)
+                display.wait("review data RAID", "RAID 1 Mirror 2 data drives", "RAID 1 Mirror 2 data drive", scale=2)
                 display.wait("review separate boot disk", "/dev/vda", scale=2)
                 # Never invoke the summary's install action.
             finally:
@@ -154,6 +177,7 @@ def verify():
                 if display:
                     display.close()
                 assert [sha(p) for p in disks] == before, "One or more disk images changed before confirmation"
+                print("PASS: all three raw disk image SHA-256 hashes unchanged", flush=True)
         print("PASS: separate boot plus two Btrfs RAID 1 disks reviewed; all three disk images unchanged")
 
 if __name__ == "__main__":
