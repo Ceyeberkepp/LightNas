@@ -68,7 +68,9 @@ const decorateHtml=html=>html
  .replace('</head>','<link rel="stylesheet" href="/_demo/native.css"></head>')
  .replace('</body>','<script src="/_demo/native.js" defer></script></body>')
  .replace('<title>LightNAS — Control Center</title>','<title>LightNAS — Interactive Demo (Sample Data)</title>')
- .replace('<label>Username<input name="username" required autocomplete="username"></label>',loginPanel+'<label>Username<input name="username" required autocomplete="off"></label>')
+ .replace(/<form\b[^>]*\bid="login-form"[^>]*>[\s\S]*?<\/form>/,form=>
+   form.replace(/<label\b[^>]*>[^<]*<input\b(?=[^>]*\bname="username")[^>]*>/,label=>
+     loginPanel+label.replace(/\bautocomplete="username"/,'autocomplete="off"')))
  .replace('<span>Appliance sign-in</span>','<span>Demo account sign-in</span>');
 const headers={
   'X-Content-Type-Options':'nosniff',
