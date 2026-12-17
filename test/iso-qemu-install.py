@@ -8,6 +8,7 @@ that disk without the ISO and verify HTTPS answers on the forwarded host port.
 Never pass a host disk or a pre-existing disk. Not run inside the shipped ISO.
 """
 from pathlib import Path
+import importlib.util
 import os
 import pexpect
 import re
@@ -152,7 +153,7 @@ def verify_https(child, log, timeout=600):
 
 
 
-def verify_installer_admin(child):
+def verify_installer_admin_https():
     # This string is an integration-test fixture only, not an operator secret.
     password = "test-password-2026"
     context = ssl._create_unverified_context()
@@ -181,31 +182,76 @@ def verify_installer_admin(child):
         raise RuntimeError("Authenticated installed identity did not match native setup")
     print("Installed identity PASS: short hostname and full hostname separated; appliance time zone retained", flush=True)
 
-    # The installed serial console already exists; no additional ports,
-    # remote shell, or root password auth are introduced by this probe.
-    child.expect(r"login:\s*$", timeout=90)
-    child.sendline("admin")
-    child.expect(r"Password:\s*$", timeout=20)
-    oldlog = child.logfile_read
+def verify_installed_vga(child, endpoint, scratch):
+    # Use the shipped VGA/getty, not a test-added ttyS0 or modified GRUB.
+    spec = importlib.util.spec_from_file_location("iso_gui", Path(__file__).with_name("iso-qemu-gui-dwell.py"))
+    gui = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gui)
+
+    class Guest:
+        def poll(self):
+            return None if child.isalive() else 1
+
+    # Captures stay only in the temporary VM directory, never uploaded.
+    display = gui.Display(Guest(), endpoint, scratch)
     try:
-        child.logfile_read = None
-        child.sendline(password)
-        child.expect(r"\$\s*$", timeout=30)
+        def wait_frame(stage, match, timeout=45):
+            until = time.monotonic() + timeout
+            while time.monotonic() < until:
+                drain_installed_console(child)
+                lines = display.observe(min(10, max(.1, until - time.monotonic())), scale=2)
+                plain = [" ".join(gui.words(" ".join(w[0] for w in row))) for row in
+                         sorted(lines, key=lambda row: min(w[2] for w in row))]
+                if match(plain):
+                    print(f"Installed VGA observed: {stage}", flush=True)
+                    return
+                time.sleep(.5)
+            # Don't log captured pixels or OCR text from the console.
+            raise RuntimeError(f"Installed VGA did not confirm {stage}")
+
+        def enter(text):
+            codes = {" ": "spc", "-": "minus"}
+            for char in text:
+                if char in codes:
+                    display.key(codes[char])
+                elif char.isascii() and char.isalnum():
+                    display.key(*(("shift", char.lower()) if char.isupper() else (char,)))
+                else:
+                    raise RuntimeError("Unexpected fixture keyboard character")
+            display.key("ret")
+
+        def last(lines, pattern):
+            return bool(lines and re.fullmatch(pattern, lines[-1]))
+
+        # Start at a genuine login prompt, then prove an incorrect password
+        # is refused before exercising the installer credentials.
+        login = r"lightnas ci login"
+        wait_frame("named console login prompt", lambda rows: last(rows, login), timeout=120)
+        enter("admin")
+        wait_frame("masked password prompt", lambda rows: last(rows, r"password"))
+        enter("wrong-console-fixture")
+        wait_frame("wrong password refused", lambda rows: any("login incorrect" in r for r in rows))
+        wait_frame("login prompt after refusal", lambda rows: last(rows, login))
+        enter("admin")
+        wait_frame("fresh masked password prompt", lambda rows: last(rows, r"password"))
+        enter("test-password-2026")
+        wait_frame("administrator shell", lambda rows: last(rows, r"admin lightnas ci.*"))
+        enter("id -un")
+        wait_frame("admin account identity", lambda rows: "admin" in rows and last(rows, r"admin lightnas ci.*"))
+        enter("sudo -k")
+        wait_frame("administrator shell after sudo cache reset",
+                   lambda rows: any("sudo k" in r for r in rows) and last(rows, r"admin lightnas ci.*"))
+        enter("sudo id -u")
+        wait_frame("sudo password prompt", lambda rows: last(rows, r"sudo password for admin"))
+        enter("test-password-2026")
+        wait_frame("sudo returned effective uid zero",
+                   lambda rows: "0" in rows and last(rows, r"admin lightnas ci.*"))
+        enter("sudo passwd -S root")
+        wait_frame("root account locked", lambda rows: any(r.startswith("root l ") for r in rows)
+                   and last(rows, r"admin lightnas ci.*"))
+        print("Fresh administrator PASS: installed VGA rejects wrong password; same install credential works over HTTPS and console; named sudo works and root remains locked", flush=True)
     finally:
-        child.logfile_read = oldlog
-    child.sendline("id -un")
-    child.expect(r"\r?\nadmin\r?\n", timeout=15)
-    child.sendline("sudo -k; sudo id -u")
-    child.expect(r"[Pp]assword for admin:\s*$", timeout=15)
-    try:
-        child.logfile_read = None
-        child.sendline(password)
-        child.expect(r"\r?\n0\r?\n", timeout=20)
-    finally:
-        child.logfile_read = oldlog
-    child.sendline("sudo passwd -S root")
-    child.expect(r"\r?\nroot L\s+", timeout=15)
-    print("Fresh administrator PASS: same credential at HTTPS and Linux console; named sudo works and direct root remains locked", flush=True)
+        display.close()
 
 
 def main():
@@ -241,7 +287,9 @@ def main():
             vm.terminate(force=True)
             log.close()
 
+        console_qmp = work / "installed-vga.sock"
         boot_args = common + [
+            "-vga", "std", "-qmp", f"unix:{console_qmp},server=on,wait=off",
             "-netdev", "user,id=lan,hostfwd=tcp:127.0.0.1:13080-:3080",
             "-device", "virtio-net-pci,netdev=lan",
         ]
@@ -249,7 +297,8 @@ def main():
         vm, log = spawn_qemu(boot_args, boot_log)
         try:
             verify_https(vm, boot_log)
-            verify_installer_admin(vm)
+            verify_installer_admin_https()
+            verify_installed_vga(vm, console_qmp, work)
         finally:
             vm.terminate(force=True)
             log.close()
