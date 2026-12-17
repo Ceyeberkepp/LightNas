@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-utils xorriso tesseract-ocr python3-pil
-      - name: Install only to the verified private scratch disk, then check HTTPS
+      - name: Verify the selected Yes and exact target glyphs before installing to scratch
         shell: bash
         run: |
           set -euo pipefail

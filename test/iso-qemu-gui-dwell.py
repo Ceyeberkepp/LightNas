@@ -466,7 +466,7 @@ def select_fixture_keyboard_disk(display):
         current, target = selection
         if current == target:
             print('Verified highlighted read-only 40 GiB fixture disk', flush=True)
-            return
+            return anchor
         display.key('down' if current < target else 'up')
     raise RuntimeError('Disposable disk was not highlighted; no selection sent')
 
@@ -492,28 +492,75 @@ def keyboard_cancel_before_erase(display):
     display.wait('installer menu after cancellation', 'Select next step', scale=2)
 
 
-def keyboard_fixture_erase_ready(lines, frame):
+def normalized_yes_from_dialog(frame, no):
+    import io
+    from PIL import Image, ImageOps
+    img = frame.convert('RGB')
+    xmin, top, _, bottom = no
+    red = (168,0,0)
+    marks = [(x,y) for x in range(xmin) for y in range(max(0,top-4),min(img.height,bottom+4))
+             if img.getpixel((x,y)) == red]
+    if not marks:
+        return False
+    xs, ys = zip(*marks)
+    box = (min(xs),min(ys),max(xs)+1,max(ys)+1)
+    if not (30 <= box[2]-box[0] <= 75 and 12 <= box[3]-box[1] <= 20):
+        return False
+    patch = img.crop(box)
+    colors = set(patch.getdata())
+    if colors != {red,(168,168,168)}:
+        return False
+    mask = Image.new('L',patch.size)
+    mask.putdata([255 if px == red else 0 for px in patch.getdata()])
+    mask = ImageOps.expand(mask,border=6,fill=255).resize(((mask.width+12)*4,(mask.height+12)*4),Image.Resampling.NEAREST)
+    payload = io.BytesIO()
+    mask.save(payload,format='PNG')
+    result = subprocess.run(['tesseract','stdin','stdout','--psm','7'],
+                            input=payload.getvalue(),capture_output=True,timeout=5)
+    return result.returncode == 0 and result.stdout.strip() == b'<Yes>'
+
+
+def keyboard_fixture_erase_ready(lines, frame, disk_glyph=None):
     # One frame must identify the exact disk, the destructive dialog, and
     # the newly highlighted Yes button. Never accept a generic Yes dialog.
-    if not (locate(lines, 'PERMANENTLY ERASE ALL DATA') and
-            (locate(lines, '/dev/vda') or locate(lines, '7dev/vda')) and
-            locate(lines, 'install LightNAS')):
+    warning = locate(lines, 'PERMANENTLY ERASE ALL DATA')
+    if not warning or not locate(lines, 'install LightNAS'):
         return False
-    yes = locate(lines, 'Yes')
     no = locate(lines, 'No')
-    if yes is None or no is None:
+    if no is None or (168,0,0) in set(frame.convert('RGB').crop(no).getdata()):
         return False
-    def highlighted(box):
-        colors = list(frame.convert('RGB').crop(box).getdata())
-        return bool(colors) and colors.count((168, 0, 0)) / len(colors) > .35
-    return highlighted(yes) and not highlighted(no)
+    if disk_glyph is None:  # Raw OCR path covered by the synthetic fixture only.
+        yes = locate(lines, 'Yes')
+        return bool(locate(lines, '/dev/vda') and yes and
+                    (168,0,0) in set(frame.convert('RGB').crop(yes).getdata()))
+    if not locate(lines, 'Confirm destructive installation') or not locate(lines, 'as lightnas'):
+        return False
+    width, height, glyphs = disk_glyph
+    # OCR provides candidate coordinates, not device identity. Recover the
+    # precise /dev/vda glyph mask from its previously attested picker row.
+    matches = set()
+    for word, x, y, _, y2 in (item for line in lines for item in line):
+        if 'dev' not in ''.join(words(word)) or min(y2,warning[3]) <= max(y,warning[1]):
+            continue
+        for dx in (-1,0,1):
+            for dy in (-1,0,1):
+                box = (x+dx,y+dy,x+dx+width,y+dy+height)
+                if text_glyph_mask(frame,box) == (glyphs,False):
+                    matches.add(box)
+    return len(matches) == 1 and normalized_yes_from_dialog(frame,no)
 
 
 def keyboard_install_fixture(display):
     from PIL import Image
     display.key('down')
     display.key('ret')
-    select_fixture_keyboard_disk(display)
+    anchor = select_fixture_keyboard_disk(display)
+    x,y,x2,y2 = anchor[2]['target']
+    with Image.open(display.evidence / 'last-screen.ppm') as frame:
+        verified = text_glyph_mask(frame,(x,y,x2,y2))
+    if verified is None or not verified[1]:
+        raise RuntimeError('Could not attest target glyphs from highlighted picker row')
+    disk_glyph = (x2-x,y2-y,verified[0])
     display.key('ret')
     display.wait('administrator username', 'Administrator username', scale=2)
     display.key('ret')
@@ -533,7 +580,7 @@ def keyboard_install_fixture(display):
     while time.monotonic() < until:
         lines = display.observe(6, scale=2)
         with Image.open(display.evidence / 'last-screen.ppm') as frame:
-            if keyboard_fixture_erase_ready(lines, frame):
+            if keyboard_fixture_erase_ready(lines, frame, disk_glyph):
                 break
         time.sleep(0.4)
     else:
