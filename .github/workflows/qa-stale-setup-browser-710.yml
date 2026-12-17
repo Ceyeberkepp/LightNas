@@ -1,0 +1,30 @@
+name: Exact stale setup browser recovery
+on:
+  push:
+    branches: [dot/qa-stale-setup-browser-710]
+    paths: [.github/workflows/qa-stale-setup-browser-710.yml, test/qa-stale-setup-browser.mjs]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright
+      - run: npx playwright install --with-deps chromium
+      - name: Use actual app and sign-in over fixture-only HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          git diff --exit-code 6cb290d97a9cb9b5719856eda459b78f6ccedf67 -- src public
+          export SETUP_QA_DIR="$(mktemp -d /tmp/lightnas-setup-XXXXXX)"
+          trap 'rm -rf "$SETUP_QA_DIR"' EXIT
+          openssl req -new -newkey rsa:2048 -nodes -x509 -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout "$SETUP_QA_DIR/key.pem" -out "$SETUP_QA_DIR/cert.pem"
+          node test/qa-stale-setup-browser.mjs
