@@ -145,3 +145,25 @@ test('denial from an in-flight report before stop does not poison a restarted re
   assert.equal(calls,2);
   reporter.stop();
 });
+
+test('confirmed Community downgrade stops collection and replacement Enterprise enrollment resumes',async()=>{
+  const f=fixture(), reporter=createControlCenterReporter(f.options);
+  assert.equal((await reporter.tick()).state,'reported');
+  f.update({edition:'community',enterpriseUseAllowed:false,verified:false,credential:''});
+  assert.equal((await reporter.tick()).state,'dormant');
+  assert.equal((await reporter.tick()).state,'dormant');
+  assert.equal(f.count,1);
+  assert.equal(f.sent.length,1);
+  f.update({edition:'enterprise',enterpriseUseAllowed:true,verified:true,credential:'replacement',expiresAt:new Date(Date.now()+60000).toISOString()});
+  assert.equal((await reporter.tick()).state,'reported');
+  assert.equal(f.sent.length,2);
+});
+test('revocation during collection prevents transmission of the collected snapshot',async()=>{
+  const f=fixture();
+  const reporter=createControlCenterReporter({...f.options,collect:async()=>{
+    f.update({edition:'community',verified:false,enterpriseUseAllowed:false,credential:''});
+    return {hardware:{environment:'bare-metal-reported',physicalSockets:2}};
+  }});
+  assert.equal((await reporter.tick()).state,'dormant');
+  assert.equal(f.sent.length,0);
+});
