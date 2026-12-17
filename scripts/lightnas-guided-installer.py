@@ -424,21 +424,29 @@ class Wizard:
         actions = tk.Frame(dialog, bg=PANEL)
         actions.pack(fill="x")
         chosen = None
+        initial = self.data_pool_plan if self.data_pool_plan and self.data_pool_plan["boot_path"] == boot else None
+        # None follows the recommendation. An empty string requires a new
+        # explicit choice after a previous layout ceases to be available.
+        explicit_layout = initial["layout"] if initial else None
 
         def refresh(_event=None):
-            nonlocal chosen
+            nonlocal chosen, explicit_layout
             chosen = None
             paths = [eligible[i]["path"] for i in drives.curselection()]
             profiles = planner.layouts_for(len(paths))
             names = {planner.PROFILES[key][0]: key for key in profiles}
             modes.configure(values=list(names))
+            if explicit_layout is not None and explicit_layout not in names:
+                explicit_layout = ""
             if not profiles:
                 select.set("")
                 review.configure(text="Select eligible blank drives, or configure storage after setup."
                                       if eligible else "No eligible blank data drives detected. You can still install LightNAS.")
+            elif explicit_layout == "":
+                select.set("")
+                review.configure(text="The previous layout is no longer available. Choose a layout to review the new disk selection.")
             else:
-                if select.get() not in names:
-                    select.set(next(iter(names)))
+                select.set(explicit_layout if explicit_layout is not None else next(iter(names)))
                 chosen = planner.plan_pool(inventory, boot, paths, names[select.get()])
                 capacity = chosen["capacity_estimate_bytes"] / 1024**3
                 review.configure(text=f'Btrfs · about {capacity:.1f} GiB before overhead. {chosen["protection"]}. '
@@ -455,8 +463,12 @@ class Wizard:
         use.pack(side="right")
         self.button(actions, "Configure later", lambda: finish(False)).pack(side="left")
         drives.bind("<<ListboxSelect>>", refresh)
-        modes.bind("<<ComboboxSelected>>", refresh)
-        initial = self.data_pool_plan if self.data_pool_plan and self.data_pool_plan["boot_path"] == boot else None
+        def choose_layout(event):
+            nonlocal explicit_layout
+            explicit_layout = select.get()
+            refresh(event)
+
+        modes.bind("<<ComboboxSelected>>", choose_layout)
         def load_inventory():
             results.put(planner.probe_data_inventory())
 
