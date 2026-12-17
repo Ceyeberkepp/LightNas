@@ -6,6 +6,7 @@ import {ldsWorkspaceMarkup} from '../public/lds-workspace.js';
 
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const softwareVisibilitySource = source.slice(source.indexOf('function softwareSettingsVisible()'), source.indexOf('function licenseSummary('));
+const sidebarVisibilitySource = source.slice(source.indexOf('function applySidebarVisibility()'), source.indexOf('function adminSidebarPanel()'));
 const renderSource = source.slice(source.indexOf('function render(view) {'), source.indexOf('function openMigrationWizardWindow()'));
 
 test('render updates every navigation item and reaches action binding', () => {
@@ -18,8 +19,13 @@ test('render updates every navigation item and reaches action binding', () => {
     selector === '[data-dashboard-compliance]' ? complianceWidget : selector === '#lds-status' ? ldsStatus : null;
   const actions = [];
   const sandbox = vm.createContext({
-    state:{view:'home',uiMode:'nas',overview:{appliance:{role:'administrator'}},runtimes:{docker:{},virtualization:{},catalog:[]}},
+    state:{view:'home',uiMode:'nas',overview:{appliance:{role:'administrator',hiddenSidebar:['storage','home']}},runtimes:{docker:{},virtualization:{},catalog:[]}},
     window:{LIGHTNAS_PRODUCT_MODE:'nas'},
+    document:{querySelectorAll(selector){
+      if (selector === '.sidebar [data-view], .sidebar [data-sidebar-item]') return links;
+      if (selector === '.sidebar .nav-group') return [];
+      throw new Error('Sidebar preferences must not select outside the sidebar');
+    }},
     $:selector=>selector==='#content'?content:marker,
     $$:()=>links,
     canView:()=>true,
@@ -44,7 +50,7 @@ test('render updates every navigation item and reaches action binding', () => {
     }
   });
   const ldsViewSource = source.slice(source.indexOf('function ldsView() {'), source.indexOf('async function loadLdsCluster('));
-  vm.runInContext(ldsViewSource + softwareVisibilitySource + renderSource+';render("home");',sandbox);
+  vm.runInContext(ldsViewSource + softwareVisibilitySource + sidebarVisibilitySource + renderSource+';render("home");',sandbox);
   assert.equal(content.dataset.currentView,'home');
   assert.equal(content.innerHTML,'<h1>Overview</h1>');
   assert.deepEqual(actions,['bind','sync support navigation','load support status','load compliance']);
@@ -52,6 +58,11 @@ test('render updates every navigation item and reaches action binding', () => {
   assert.equal(links[1].classList.values.get('active'),false);
   assert.equal(links[2].classList.values.get('active'),false);
   assert.equal(links[3].classList.values.get('active'),false);
+  assert.equal(links[0].classList.values.get('ln-sidebar-preference-hidden'),false);
+  assert.equal(links[1].classList.values.get('ln-sidebar-preference-hidden'),true);
+  assert.equal(links[2].classList.values.get('ln-sidebar-preference-hidden'),false);
+  vm.runInContext('state.overview.appliance.hiddenSidebar = []; applySidebarVisibility();',sandbox);
+  assert.equal(links[1].classList.values.get('ln-sidebar-preference-hidden'),false);
 
   actions.length = 0;
   vm.runInContext('render("support");',sandbox);
@@ -66,6 +77,7 @@ test('render updates every navigation item and reaches action binding', () => {
   assert.match(content.innerHTML,/id="lds-cluster"/);
   assert.match(content.innerHTML,/id="lds-live-mount"/);
   assert.equal(links[3].classList.values.get('active'),false);
+  assert.equal(links[1].classList.values.get('ln-sidebar-preference-hidden'),false);
   assert.equal(links[4].classList.values.get('active'),true);
   assert.deepEqual(actions,['bind','sync support navigation','load support status','load LDS status']);
 
