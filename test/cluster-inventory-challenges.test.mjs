@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chmod,mkdtemp,rm,symlink} from 'node:fs/promises';
+import {chmod,mkdtemp,rm,symlink,writeFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFile} from 'node:child_process';
@@ -60,4 +60,23 @@ test('expiry, an unsafe directory, and invalid paths fail closed',async t=>{
   await assert.rejects(openExistingInventoryChallenges(join(base,'alias')),/private/);
   await chmod(directory,0o755);
   await assert.rejects(openExistingInventoryChallenges(directory),/private/);
+});
+
+test('bounded expiry maintenance retains valid records and ignores other files',async t=>{
+  const {directory}=await fixture(t);
+  let now=1000;
+  const issuer=await openInventoryChallenges(directory,{clock:()=>now});
+  const expired=await issuer.issue({nodeId:'node-1',audience:'controller',ttlMs:1});
+  const fresh=await issuer.issue({nodeId:'node-2',audience:'controller',ttlMs:200});
+  await writeFile(join(directory,'.new-unrelated'),'unchanged');
+  await symlink(join(directory,`challenge-${fresh.value}.json`),join(directory,`challenge-${'X'.repeat(43)}.json`));
+  now=1001;
+  assert.equal((await issuer.pruneExpired({scanLimit:1})).scanned,1);
+  await Promise.all([issuer.pruneExpired(),issuer.pruneExpired()]);
+  const names=await readdir(directory);
+  assert.ok(!names.includes(`challenge-${expired.value}.json`));
+  assert.ok(names.includes('.new-unrelated'));
+  assert.ok(names.includes(`challenge-${'X'.repeat(43)}.json`));
+  assert.deepEqual(await issuer.lookup(fresh.value),fresh);
+  await assert.rejects(issuer.pruneExpired({scanLimit:4097}),/Invalid expiry sweep/);
 });
