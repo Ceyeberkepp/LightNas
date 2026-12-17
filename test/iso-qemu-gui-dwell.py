@@ -363,9 +363,31 @@ def disk_only(qemu, evidence):
 
 
 
-def keyboard_boot_preview(qemu, iso, work, evidence):
+def keyboard_cancel_before_erase(display):
+    """Exercise the account prompts on a disposable, read-only guest disk."""
+    display.key('down')  # Network is the first item; disk selection is second.
+    display.key('ret')
+    display.wait('keyboard disk picker', 'Select LightNAS installation disk', scale=2)
+    display.wait('disposable target', '/dev/vda', scale=2)
+    display.key('ret')
+    display.wait('administrator username', 'Administrator username', scale=2)
+    display.key('ret')  # Keep the fixture's default login and hostname.
+    display.wait('hostname', 'Hostname', scale=2)
+    display.key('ret')
+    display.wait('masked password prompt', 'Password at least 6 characters', scale=2)
+    for letter in 'fixtureonly':
+        display.key(letter)
+    display.key('ret')
+    display.wait('masked password verification', 'Confirm password', scale=2)
+    # No input follows Escape except read-only screenshots. In particular, no
+    # second password, erase permission, or affirmative confirmation is sent.
+    display.key('esc')
+    display.wait('installer menu after cancellation', 'Select next step', scale=2)
+
+
+def keyboard_boot_preview(qemu, iso, work, evidence, cancel_at_password=False):
     # Boot the ISO's real kernel/initrd with the keyboard menu parameters.
-    # No keyboard input, disk selection, or erase authorization is sent.
+    # Preview mode sends no input. Cancel mode does not authorize erase.
     grub = work / 'boot/grub/grub.cfg'
     grub.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(['xorriso', '-osirrox', 'on', '-indev', str(iso),
@@ -389,6 +411,8 @@ def keyboard_boot_preview(qemu, iso, work, evidence):
             display = Display(vm, endpoint, evidence)
             display.wait('native keyboard-only installer menu', 'Select next step', limit=360, scale=2)
             display.wait('storage menu item', 'Select destination disk and install', scale=2)
+            if cancel_at_password:
+                keyboard_cancel_before_erase(display)
         finally:
             try:
                 if display:
@@ -408,9 +432,9 @@ def digest_of(path):
 
 
 def main():
-    modes = {'--raid-preview', '--keyboard-preview'}
+    modes = {'--raid-preview', '--keyboard-preview', '--keyboard-cancel'}
     if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] not in modes):
-        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY [--raid-preview|--keyboard-preview]')
+        raise SystemExit('usage: iso-qemu-gui-dwell.py ISO SHA256 EVIDENCE_DIRECTORY [--raid-preview|--keyboard-preview|--keyboard-cancel]')
     mode = sys.argv[4] if len(sys.argv) == 5 else None
     iso = Path(sys.argv[1]).resolve(strict=True)
     digest = sys.argv[2].lower()
@@ -429,12 +453,16 @@ def main():
                 '-display', 'none', '-monitor', 'none', '-no-reboot',
                 '-device', 'qemu-xhci,id=xhci', '-device', 'usb-tablet,bus=xhci.0',
                 '-drive', f'file={disk},if=virtio,format=qcow2']
-        if mode == '--keyboard-preview':
+        if mode in {'--keyboard-preview', '--keyboard-cancel'}:
             original = digest_of(disk)
-            keyboard_boot_preview(qemu, iso, work, evidence)
+            cancel = mode == '--keyboard-cancel'
+            if cancel:
+                qemu[-1] += ',readonly=on'  # The only fixture drive is never writable.
+            keyboard_boot_preview(qemu, iso, work, evidence, cancel_at_password=cancel)
             if original != digest_of(disk):
                 raise RuntimeError('Disposable disk changed at keyboard installer preview')
-            print('PASS: keyboard installer reached its menu without writing to the disk', flush=True)
+            result = 'canceled at masked password verification' if cancel else 'reached its menu'
+            print(f'PASS: keyboard installer {result} without writing to the disk', flush=True)
         elif mode == '--raid-preview':
             images = [disk]
             for slot, size in enumerate(('8G', '12G'), start=1):
