@@ -1,0 +1,34 @@
+name: Disposable migration kernel link review
+on:
+  push:
+    branches: [dot/verify-migration-kernel-link-review]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  link-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Verify real kernel link evidence with no real network changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          export LIGHTNAS_OUTSIDE_TEST_NETNS="$(readlink /proc/self/ns/net)"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,LIGHTNAS_OUTSIDE_TEST_NETNS              unshare --net -- bash -euc '
+               test "$(readlink /proc/self/ns/net)" != "$LIGHTNAS_OUTSIDE_TEST_NETNS"
+               ip link set lo up
+               ip link add lnlab0 type veth peer name lnlab1
+               ip link add lnspare0 type veth peer name lnspare1
+               ip link set lnlab0 mtu 9004 up
+               ip link set lnlab1 mtu 9004 up
+               ip link add link lnlab0 name lnlab0.120 type vlan id 120
+               ip link set lnlab0.120 mtu 9000 up
+               exec runuser -u "$1" -- "$2" "$3"
+             ' _ "$(id -un)" "$(command -v node)" "$PWD/test-support/migration-kernel-review.mjs"
