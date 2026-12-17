@@ -363,12 +363,63 @@ def disk_only(qemu, evidence):
 
 
 
+def fixture_picker_rows(lines, image):
+    """Recognize the real whiptail disk list and its highlighted row."""
+    if not locate(lines, 'ALL DATA on the selected disk will be erased'):
+        return None
+    box_by_device = {}
+    aliases = {'devloop0':'loop', 'devloopo':'loop', '7devloop0':'loop',
+               '7devloopo':'loop', 'devsr0':'cd', '7devsr0':'cd',
+               'devvda':'target', '7devvda':'target'}
+    tokens = [item for line in lines for item in line]
+    for text, left, top, right, bottom in tokens:
+        name = aliases.get(''.join(words(text)))
+        if name:
+            if name in box_by_device:
+                return None
+            box_by_device[name] = (left, top, right, bottom)
+    if set(box_by_device) != {'loop','cd','target'}:
+        return None
+    names = sorted(box_by_device, key=lambda name: box_by_device[name][1])
+    _, y, _, y2 = box_by_device['target']
+    if not any(''.join(words(text)) in {'40g','406'} and min(b,y2)>max(a,y)
+               for text, _, a, _, b in tokens):
+        return None
+    pixels = image.convert('RGB').load()
+    active = []
+    for name, (x,y,x2,y2) in box_by_device.items():
+        area = [(i,j) for i in range(x, x2) for j in range(y,y2)]
+        if area and sum(pixels[i,j] == (168,0,0) for i,j in area) / len(area) > .35:
+            active.append(name)
+    return (names.index(active[0]), names.index('target')) if len(active)==1 else None
+
+
+def select_fixture_keyboard_disk(display):
+    from PIL import Image
+    for _ in range(3):
+        until = time.monotonic() + 20
+        while time.monotonic() < until:
+            lines = display.observe(8, scale=2)
+            with Image.open(display.evidence / 'last-screen.ppm') as frame:
+                selection = fixture_picker_rows(lines, frame)
+            if selection:
+                break
+            time.sleep(0.5)
+        else:
+            raise RuntimeError('Could not verify disposable disk picker and highlighted row')
+        current, target = selection
+        if current == target:
+            print('Verified highlighted read-only 40 GiB fixture disk', flush=True)
+            return
+        display.key('down' if current < target else 'up')
+    raise RuntimeError('Disposable disk was not highlighted; no selection sent')
+
+
 def keyboard_cancel_before_erase(display):
     """Exercise the account prompts on a disposable, read-only guest disk."""
     display.key('down')  # Network is the first item; disk selection is second.
     display.key('ret')
-    display.wait('keyboard disk picker', 'Select LightNAS installation disk', scale=2)
-    display.wait('disposable target', '/dev/vda', scale=2)
+    select_fixture_keyboard_disk(display)
     display.key('ret')
     display.wait('administrator username', 'Administrator username', scale=2)
     display.key('ret')  # Keep the fixture's default login and hostname.

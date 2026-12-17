@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-utils xorriso tesseract-ocr python3-pil
-      - name: Verify cancellation through the masked password flow
+      - name: Verify explicit fixture-disk selection and masked password cancellation
         shell: bash
         run: |
           set -euo pipefail
