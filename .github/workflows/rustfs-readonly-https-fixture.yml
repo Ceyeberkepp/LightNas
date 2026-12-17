@@ -13,22 +13,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
       - name: Prepare disposable RustFS and fixture CA
         run: |
           set -euo pipefail
           docker run -d --name ln-rustfs -p 127.0.0.1:19000:9000 \
             -e RUSTFS_ACCESS_KEY=fixtures3root -e RUSTFS_SECRET_KEY=fixture-s3-root-2026 \
-            rustfs/rustfs:1.0.7
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
           for i in {1..45}; do
             if curl -fsS http://127.0.0.1:19000/health >/dev/null; then break; fi
             sleep 2
           done
           curl -fsS http://127.0.0.1:19000/health >/dev/null
           cd "$RUNNER_TEMP"
-          curl -fsSLO https://dl.min.io/client/mc/release/linux-amd64/mc
-          curl -fsSLO https://dl.min.io/client/mc/release/linux-amd64/mc.sha256sum
-          sha256sum --check mc.sha256sum
-          chmod 700 mc
+          GOBIN="$RUNNER_TEMP" go install github.com/minio/mc@7394ce0dd2a80935aded936b09fa12cbb3cb8096
+          "$RUNNER_TEMP/mc" --version
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
             -addext 'subjectAltName=IP:127.0.0.1' -keyout fixture.key -out fixture.crt 2>/dev/null
           {
