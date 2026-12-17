@@ -15,7 +15,7 @@ jobs:
           node-version: '22'
       - run: npm install --no-save playwright@1.57.0
       - run: npx playwright install --with-deps chromium
+      - run: node test-support/takeout-https-process-restart.mjs
       - run: node test-support/takeout-multipart-https-browser.mjs
       - run: node test-support/takeout-multipart-https-browser.mjs --disabled
       - run: node test-support/takeout-multipart-https-browser.mjs --invalid-config
-      - run: node test-support/takeout-https-process-restart.mjs
