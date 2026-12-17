@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {generateKeyPairSync,createHash,X509Certificate} from 'node:crypto';
-import {mkdtemp, readFile,rm} from 'node:fs/promises';
+import {mkdtemp, readFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {request} from 'node:https';
 import {createLocalInventorySigner} from '../src/cluster-inventory-exchange.mjs';
 import {openInventoryChallenges} from '../src/cluster-inventory-challenges.mjs';
 import {createClusterInventoryRegistry} from '../src/cluster-inventory-registry.mjs';
+import {openClusterNodeEnrollments} from '../src/cluster-node-enrollments.mjs';
 import {createClusterInventoryTransport} from '../src/cluster-inventory-transport.mjs';
 
 test('private mTLS inventory flow scopes signed reports to enrolled certificates',async t=>{
@@ -29,20 +30,24 @@ test('private mTLS inventory flow scopes signed reports to enrolled certificates
     return {cert,key:await readFile(join(root,name+'.key')),fp:createHash('sha256').update(new X509Certificate(cert).raw).digest('hex')};
   }
   const tls=await identity('server'), lab=await identity('lab'), alt=await identity('alt'), unknown=await identity('unknown');
-  const rows=new Map(), peers=new Map(), signers=new Map();
+  const directory=join(root,'enrollments');await mkdir(directory,{mode:0o700});
+  const owner=Symbol('verified-owner-fixture');
+  const authority=openClusterNodeEnrollments(directory,{authorizeChange:ctx=>ctx===owner});
+  t.after(()=>authority.close());
+  const signers=new Map();
   const audience='controller';
   for(const [nodeId,who] of [['lab',lab],['alt',alt]]){
     const {publicKey,privateKey}=generateKeyPairSync('ed25519');
     const row={nodeId,generation:1,active:true,publicKey:publicKey.export({format:'pem',type:'spki'}),fingerprint:who.fp};
-    rows.set(nodeId,row);peers.set(who.fp,row);
+    assert.deepEqual(await authority.enroll(owner,{...row,expectedGeneration:0}),{changed:true,generation:1});
     signers.set(nodeId,createLocalInventorySigner({nodeId,audience,privateKey:privateKey.export({format:'pem',type:'pkcs8'}),
        collect:()=>({vms:[{id:'101',name:nodeId+' VM'}],containers:[],apps:[]})}));
   }
   const challenges=await openInventoryChallenges(join(root,'challenges'));
-  const registry=createClusterInventoryRegistry({audience,challenges,getEnrollment:id=>rows.get(id)});
+  const registry=createClusterInventoryRegistry({audience,challenges,getEnrollment:authority.getEnrollment});
   let licensed=true;
   const server=createClusterInventoryTransport({tls:{cert:tls.cert,key:tls.key,ca},registry,
-    allowed:()=>licensed,lookupPeer:fp=>peers.get(fp)});
+    allowed:()=>licensed,lookupPeer:authority.lookupPeer});
   await new Promise((done,fail)=>server.once('error',fail).listen(0,'127.0.0.1',done));
   try{
     const call=(who,path,payload=Buffer.alloc(0),extra={})=>new Promise((done,fail)=>{
@@ -80,7 +85,7 @@ test('private mTLS inventory flow scopes signed reports to enrolled certificates
     licensed=false;
     assert.equal((await call(lab,challenge)).status,403);
     licensed=true;
-    rows.get('lab').active=false;
+    assert.deepEqual(await authority.revoke(owner,{nodeId:'lab',expectedGeneration:1}),{changed:true,generation:2});
     assert.equal((await call(lab,challenge)).status,403);
     assert.deepEqual(await names(),['alt VM']);
   }finally{await new Promise(done=>server.close(done));}
