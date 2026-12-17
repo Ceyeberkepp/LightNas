@@ -38,10 +38,16 @@ try {
    server.once('exit',code=>{clearTimeout(timer);reject(Error('app exited '+code));});
  });
  const path='/api/storage/agent/installation-plan';
- const get=(cookie,method='GET')=>fetch(base+path,{method,headers:{origin:base,...(cookie?{cookie}:{})}});
+ const get=(cookie,method='GET')=>fetch(base+path,{method,headers:{origin:base,'sec-fetch-site':'same-origin','x-lightnas-request':'1',...(cookie?{cookie}:{})}});
  assert.ok([401,403].includes((await get()).status));
  assert.deepEqual(calls,[]);
- const login=await fetch(base+'/api/login',{method:'POST',headers:{origin:base,'content-type':'application/json'},body:JSON.stringify({username:'owner',password:pw})});
+ const loginBody=JSON.stringify({username:'owner',password:pw});
+ const loginHeaders={origin:base,'sec-fetch-site':'same-origin','content-type':'application/json'};
+ const missingMarker=await fetch(base+'/api/login',{method:'POST',headers:loginHeaders,body:loginBody});
+ assert.equal(missingMarker.status,403);
+ assert.match((await missingMarker.json()).error,/must originate from the LightNAS interface/);
+ console.log('PASS missing LightNAS request marker receives the expected same-origin gate 403');
+ const login=await fetch(base+'/api/login',{method:'POST',headers:{...loginHeaders,'x-lightnas-request':'1'},body:loginBody});
  assert.equal(login.status,200,await login.clone().text());
  const cookie=login.headers.get('set-cookie')?.split(';')[0]; assert.ok(cookie);
  const ready=await get(cookie); assert.equal(ready.status,200); assert.equal(ready.headers.get('cache-control'),'no-store');
