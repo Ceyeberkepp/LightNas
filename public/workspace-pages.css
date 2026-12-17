@@ -339,3 +339,22 @@ dialog.ln-management-editor .form-error:not(:empty) {margin-top:12px;overflow-wr
     padding-block:9px;
   }
 }
+
+/* Existing ordinary workspace surfaces; do not change layout or controls.
+   Feature-specific workspaces and the shell keep their own styles. */
+#content[data-current-view="files"] :is(.file-card,.mobile-year-card,.file-quota-panel,.files-setting-box),
+#content[data-current-view="pools"] :is(.pool-summary,.dataset-card,.dataset-create-form),
+#content[data-current-view="backups"] .backup-console,
+#content:is([data-current-view="containers"],[data-current-view="vms"]) .compute-table-wrap,
+#content[data-current-view="apps"] .app-catalog-grid .app-card,
+#content[data-current-view="shares"] .share-row,
+#content[data-current-view="network"] :is(.network-table-panel,.network-secondary-grid > .panel),
+#content[data-current-view="firewall"] :is(.firewall-policy-panel,.firewall-advanced),
+#content[data-current-view="integrations"] :is(.integration-summary,.integration-list),
+#content:is([data-current-view="settings"],[data-current-view="admin"]) .settings-dashboard > .panel,
+#content:is([data-current-view="admin"],[data-current-view="support"]) .admin-center-panel,
+#content[data-current-view="logs"] .logs-panel,
+#content[data-current-view="analytics"] .analytics-bars {
+  border-radius:8px;
+  box-shadow:none;
+}
