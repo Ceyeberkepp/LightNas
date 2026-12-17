@@ -91,7 +91,40 @@ if(anchor&&consoleRoot&&content){
       sidebar.render(next);renderPanel();
     }catch{if(request===controller)clear();}
   }
+  let enrollmentPanel, enrollmentRead;
+  function clearEnrollment(){
+    enrollmentRead?.abort();enrollmentRead=undefined;
+    enrollmentPanel?.remove();enrollmentPanel=undefined;
+  }
+  async function refreshEnrollment(){
+    clearEnrollment();
+    const owner=currentIdentity();
+    if(!owner||content.dataset.currentView!=='admin')return;
+    const controller=new AbortController();enrollmentRead=controller;
+    try{
+      const response=await fetch('/api/admin/cluster-preview/enrollments',{
+        cache:'no-store',credentials:'same-origin',signal:controller.signal
+      });
+      if(!response.ok)return;
+      const {nodes}=await response.json();
+      if(enrollmentRead!==controller||currentIdentity()!==owner||content.dataset.currentView!=='admin'||!Array.isArray(nodes))return;
+      const panel=make('section');panel.className='panel';panel.setAttribute('aria-label','Cluster enrollment status');
+      panel.append(make('h2','Cluster enrollment status'),make('p','Enrollment authorizes signed reports. It does not activate remote management or mean a node is online.'));
+      const list=make('ul');
+      const states={'not-enrolled':'Not enrolled',enrolled:'Enrolled',revoked:'Revoked'};
+      for(const node of nodes.slice(0,100))
+        if(typeof node?.name==='string'&&Object.hasOwn(states,node.state))
+          list.append(make('li',node.name+': '+states[node.state]));
+      panel.append(list);
+      const reload=make('button','Refresh enrollment status');reload.type='button';
+      reload.addEventListener('click',()=>void refreshEnrollment());
+      panel.append(reload);content.prepend(panel);enrollmentPanel=panel;
+    }catch{/* No data remains visible on a failed read. */}
+    finally{if(enrollmentRead===controller)enrollmentRead=undefined;}
+  }
   function update(){
+    if(content.dataset.currentView!=='admin'||!currentIdentity())clearEnrollment();
+    else if(!enrollmentPanel?.isConnected&&!enrollmentRead)void refreshEnrollment();
     const next=currentIdentity();
     if(!next){if(identity)teardown();return;}
     if(identity!==next){
@@ -110,9 +143,9 @@ if(anchor&&consoleRoot&&content){
   const observer=new MutationObserver(update);
   observer.observe(consoleRoot,{attributes:true,attributeFilter:['class']});
   observer.observe(content,{attributes:true,attributeFilter:['data-current-view']});
-  document.querySelector('#logout')?.addEventListener('click',teardown,{capture:true});
+  document.querySelector('#logout')?.addEventListener('click',()=>{clearEnrollment();teardown();},{capture:true});
   document.addEventListener('visibilitychange',()=>{if(identity&&!document.hidden)void load();});
-  window.addEventListener('pagehide',teardown);
+  window.addEventListener('pagehide',()=>{clearEnrollment();teardown();});
   window.addEventListener('pageshow',update);
   update();
 }

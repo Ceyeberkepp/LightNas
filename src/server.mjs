@@ -3334,8 +3334,49 @@ export function createServer(options = {}) {
     return sendEnrollment(res,200,workspace);
   };
   const clusterEnrollment = async (req,res) => {
-    if (!clusterEnrollmentDirectory || req.method !== 'POST')
+    if (!clusterEnrollmentDirectory || !['GET','POST'].includes(req.method))
       return sendEnrollment(res,404,{error:'Unknown API endpoint.'});
+    if (req.method === 'GET') {
+      const preview = options.clusterWorkspacePreview;
+      if (typeof preview?.resolveOwnerScope !== 'function')
+        return sendEnrollment(res,404,{error:'Unknown API endpoint.'});
+      const context = localContext(req);
+      if (!requestIsSecure(req) || req.headers.authorization ||
+          (req.headers.origin && req.headers.origin !== `https://${req.headers.host}`) ||
+          !context?.session || !context.isAdmin)
+        return sendEnrollment(res,403,{error:'Global Admin session required.'});
+      if (!await clusterEntitled())
+        return sendEnrollment(res,403,{code:'FEATURE_LOCKED',error:'Cluster management requires Enterprise.'});
+      if (new URL(req.url,'https://localhost').search)
+        return sendEnrollment(res,400,{error:'Enrollment status does not accept node IDs.'});
+      const scope = await preview.resolveOwnerScope(context.username);
+      if (scope?.enabled !== true)
+        return sendEnrollment(res,404,{error:'Cluster preview is not enabled.'});
+      const {openClusterNodeEnrollments} = await import('./cluster-node-enrollments.mjs');
+      if (!await clusterEntitled() || !isClusterOwner(req,context))
+        return sendEnrollment(res,403,{error:'Cluster access changed; sign in and retry.'});
+      if (!enrollmentStore) {
+        const exists = await stat(join(clusterEnrollmentDirectory,'node-enrollments.sqlite3'))
+          .then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
+        if (!await clusterEntitled() || !isClusterOwner(req,context))
+          return sendEnrollment(res,403,{error:'Cluster access changed; sign in and retry.'});
+        if (exists) enrollmentStore ??= openClusterNodeEnrollments(clusterEnrollmentDirectory,{
+          authorizeChange: actor => actor === enrollmentOwner
+        });
+      }
+      const seen = new Set();
+      const nodes = [];
+      for (const node of Array.isArray(scope.nodes) ? scope.nodes : []) {
+        if (nodes.length >= 100) break;
+        if (typeof node?.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(node.id) ||
+            node.id === scope.localNodeId || seen.has(node.id)) continue;
+        seen.add(node.id);
+        const record = enrollmentStore?.getEnrollment(node.id);
+        nodes.push({nodeId:node.id,name:typeof node.name === 'string' ? node.name.slice(0,200) : node.id,
+          state:!record ? 'not-enrolled' : record.active ? 'enrolled' : 'revoked'});
+      }
+      return sendEnrollment(res,200,{nodes});
+    }
     if (!requestIsSecure(req) || req.headers.origin !== `https://${req.headers.host}` || req.headers['x-lightnas-request'] !== '1' ||
         req.headers.authorization)
       return sendEnrollment(res,403,{error:'Use the signed-in LightNAS admin interface over HTTPS.'});

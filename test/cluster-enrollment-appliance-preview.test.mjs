@@ -65,6 +65,7 @@ test('appliance preview requires explicit startup, current owner credentials and
     const record={operation:'enroll',confirm:true,currentPassword,nodeId:'lab',expectedGeneration:0,
       fingerprint:randomBytes(32).toString('hex'),publicKey:nodeKeys.publicKey.export({type:'spki',format:'pem'})};
     assert.equal((await defaultCall(endpoint,record,owner)).status,404);
+    assert.equal((await defaultCall(endpoint,undefined,owner)).status,404);
     assert.equal((await defaultCall(view,undefined,owner)).status,404);
     assert.equal((await call(view,undefined,owner)).body.code,'FEATURE_LOCKED');
     assert.equal((await call(endpoint,record,owner)).body.code,'FEATURE_LOCKED');
@@ -88,8 +89,16 @@ test('appliance preview requires explicit startup, current owner credentials and
     assert.equal((await call(endpoint,{...record,currentPassword:'wrong'},owner)).status,403);
     assert.equal((await call(endpoint,{...record,confirm:false},owner)).status,400);
     await assert.rejects(stat(db),{code:'ENOENT'});
+    assert.equal((await call(endpoint,undefined,logged.cookie)).status,403);
+    assert.equal((await call(endpoint+'?nodeId=lab',undefined,owner)).status,400);
+    const before=await call(endpoint,undefined,owner);
+    assert.equal(before.status,200);
+    assert.deepEqual(before.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'not-enrolled'});
     const accepted=await call(endpoint,record,owner);
     assert.deepEqual([accepted.status,accepted.body],[200,{changed:true,generation:1}]);
+    const after=await call(endpoint,undefined,owner);
+    assert.deepEqual(after.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'enrolled'});
+    assert.ok(!JSON.stringify(after.body).includes(record.fingerprint));
     assert.equal((await call(endpoint,record,owner)).body.reason,'stale');
     peerStore=openClusterNodeEnrollments(directory,{authorizeChange:()=>false});
     const signer=createLocalInventorySigner({audience:'controller',nodeId:'lab',
@@ -111,7 +120,12 @@ test('appliance preview requires explicit startup, current owner credentials and
       page.setDefaultTimeout(10000);
       await page.route('**/*',route=>route.request().url().startsWith(call.origin+'/')?route.continue():route.abort());
       await page.context().addCookies([{name:'nas_session',value:owner.split('=')[1],url:call.origin,httpOnly:true,secure:true,sameSite:'Strict'}]);
+      await page.goto(call.origin+'/#admin');
+      const enrollment=page.getByRole('region',{name:'Cluster enrollment status'});
+      await enrollment.getByText('Lab: Enrolled',{exact:true}).waitFor();
+      await enrollment.getByText('Enrollment authorizes signed reports.',{exact:false}).waitFor();
       await page.goto(call.origin+'/#home');
+      await enrollment.waitFor({state:'detached'});
       const sidebar=page.locator('#dashboard-node-preview');
       await sidebar.waitFor({state:'attached',timeout:10000});
       assert.equal(await sidebar.evaluate(el=>el.previousElementSibling?.dataset.view),'home');
@@ -141,6 +155,8 @@ test('appliance preview requires explicit startup, current owner credentials and
       assert.equal(await combined.getByRole('button',{name:'local VM · Home'}).count(),1);
 
     }
+    const inactive=await call(endpoint,undefined,owner);
+    assert.deepEqual(inactive.body.nodes.find(row=>row.nodeId==='lab'),{nodeId:'lab',name:'Lab',state:'revoked'});
     const revoked=await call(view+'?kind=group&id=mixed',undefined,owner);
     assert.equal(revoked.status,200);
     assert.deepEqual(revoked.body.sidebar.nodes.map(row=>row.id),['local']);
