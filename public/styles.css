@@ -93,6 +93,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 textarea { min-height: 92px; resize: vertical; }
 .check { display: flex; grid-template-columns: auto 1fr; align-items: center; gap: 10px; font-weight: 500; }
 .check input { width: 17px; height: 17px; accent-color: var(--accent); }
+/* Honor the Takeout UI's conditional controls despite shared button display rules. */
+[data-takeout-import] [hidden] { display: none !important; }
 .primary, .secondary { border: 0; border-radius: 11px; padding: 12px 17px; font-weight: 750; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
 .primary { background: var(--primary-button); color: var(--primary-button-contrast); box-shadow: 0 9px 24px color-mix(in srgb, var(--primary-button) 20%, transparent); }
 .primary:hover { background: color-mix(in srgb, var(--primary-button) 84%, white); }
