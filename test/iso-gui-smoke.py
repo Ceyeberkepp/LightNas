@@ -110,15 +110,40 @@ try:
     assert not wizard.sidebar.winfo_ismapped(), "No sidebar on the install page"
     assert wizard.progress_bar.winfo_ismapped() and int(wizard.progress_bar["value"]) == 0
     assert children[0].winfo_rooty() < wizard.progress_bar.winfo_rooty()
-    wizard.install_running = True
+    # Enter the production graphical transition without starting its worker.
+    class NoDiskThread:
+        def __init__(self, *, target, daemon):
+            assert callable(target) and daemon
+
+        def start(self):
+            pass
+
+    original_thread = module.threading.Thread
+    module.threading.Thread = NoDiskThread
+    try:
+        module.Wizard.run_install(wizard, captured[0])
+    finally:
+        module.threading.Thread = original_thread
+    root.update()
+    assert [w for w in root.winfo_children() if w.winfo_ismapped()] == [wizard.active_bar]
+    assert not wizard.sidebar.winfo_ismapped() and not wizard.footer.winfo_ismapped()
+    assert not wizard.log.winfo_ismapped()
+    assert not children[0].winfo_ismapped(), "Active install must not show the logo"
+    assert "0%" in wizard.active_bar.itemcget("stage", "text")
+    wizard.show_help()
+    wizard.cancel()
+    assert wizard.install_running and root.winfo_exists()
     wizard.events.put(("line", "LIGHTNAS_STAGE:1:Preparing the selected disk..."))
     wizard.events.put(("line", "LIGHTNAS_STAGE:3:Copying LightNAS system files..."))
     wizard.events.put(("line", "LIGHTNAS_STAGE:2:Stale stage"))
     wizard.poll()
     assert wizard.progress_count.cget("text") == "Stage 3 of 5"
     assert int(wizard.progress_bar["value"]) == 2
+    assert wizard.active_bar.itemcget("stage", "text") == "Copying LightNAS system files...  ·  40%"
     wizard.events.put(("done", 1))
     wizard.poll()
+    root.update()
+    assert wizard.active_bar is None and wizard.log.winfo_ismapped()
     assert wizard.progress_count.cget("text") == "Stopped"
     assert int(wizard.progress_bar["value"]) == 2
     assert "failed" in wizard.progress_label.cget("text").lower()
@@ -134,6 +159,6 @@ try:
         module.messagebox.showinfo = original_info
     assert wizard.progress_count.cget("text") == "Complete"
     assert int(wizard.progress_bar["value"]) == 5
-    print("LightNAS GUI smoke PASS: logo-only installation header, stage bar, and success/failure states")
+    print("LightNAS GUI smoke PASS: only active stage bar visible, and success/failure restored")
 finally:
     root.destroy()
