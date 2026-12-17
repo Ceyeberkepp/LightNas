@@ -1000,7 +1000,7 @@ function usesDefaultBranding(config = {}) {
     .some(key => /^#[0-9a-f]{6}$/i.test(String(config[key] || '')));
 }
 
-async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob) {
+async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob, clusterWorkspacePreview = false) {
   if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, { version: SOFTWARE_VERSION, setupRequired: !store.state.config });
   if (req.method === 'GET' && url.pathname === '/api/branding') {
     const config = store.state.config || {};
@@ -2690,6 +2690,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
         performanceTabsTextColor: /^#[0-9a-f]{6}$/i.test(String(store.state.config.performanceTabsTextColor || '')) ? store.state.config.performanceTabsTextColor : (store.state.config.contentTextColor || '#242b32'),
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
+        ...(clusterWorkspacePreview && isAdmin && !context.apiToken && context.session ? {clusterWorkspacePreview:true} : {}),
         ...(!context.apiToken ? {regional:validatedRegional(account.regional) ?? defaultRegional} : {}),
         ...(isAdmin && !context.apiToken && context.session && s3BackupApproval ? { nativeS3Recovery: true, ...(s3BackupApproval.fileJobsEnabled ? { nativeS3FileJobs: true } : {}) } : {}),
         permissions,
@@ -3394,7 +3395,7 @@ export function createServer(options = {}) {
       else if (url.pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(req.method) && req.headers['x-lightnas-request'] !== '1' && !bearer) send(res, 403, { error: 'This request must originate from the LightNAS interface or use a scoped API token.' });
       else if (url.pathname === clusterEnrollmentPath) await clusterEnrollment(req,res);
       else if (url.pathname === clusterWorkspacePath) await clusterWorkspace(req,res,url);
-      else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob);
+      else if (url.pathname.startsWith('/api/')) await api(req, res, url, checkS3BackupDestination, s3BackupApproval, takeoutJob, Boolean(options.clusterWorkspacePreview));
       else await staticAsset(req, res, url);
     } catch (error) {
       const status = error.status || ({ ENOENT: 404, EEXIST: 409, ENOTEMPTY: 409, EACCES: 403 }[error.code] || 500);

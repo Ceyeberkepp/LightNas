@@ -1,0 +1,118 @@
+import {createDashboardNodeSidebar} from './dashboard-node-sidebar.js';
+
+const nav=document.querySelector('#nav'), anchor=nav?.querySelector('[data-view="home"]');
+const consoleRoot=document.querySelector('#console'), content=document.querySelector('#content');
+const labels={vms:'Virtual machines',containers:'Containers',apps:'Installed apps'};
+if(anchor&&consoleRoot&&content){
+  let sidebar, section, panel, detail, scope, data, request, timer, identity, lastView;
+  const make=(tag,text)=>{
+    const el=document.createElement(tag);
+    if(text!==undefined)el.textContent=text;
+    return el;
+  };
+  function clear(){
+    data=undefined;detail?.remove();detail=undefined;
+    sidebar?.render(null);panel?.remove();panel=undefined;
+  }
+  function teardown(){
+    clear();
+    request?.abort();request=undefined;
+    clearInterval(timer);timer=undefined;
+    sidebar?.dispose();sidebar=undefined;
+    section?.remove();section=undefined;
+    scope=undefined;identity=undefined;lastView=undefined;
+  }
+  function details(item){
+    detail?.remove();
+    const nodeName=item.nodeName;
+    detail=make('dialog');
+    detail.setAttribute('aria-label','Read-only workload details');
+    const close=make('button','Close');close.type='button';
+    close.onclick=()=>detail?.close();
+    detail.append(make('h2',item.name),make('p','Node: '+nodeName),make('p','ID: '+item.id),close);
+    detail.addEventListener('close',()=>{detail?.remove();detail=undefined;},{once:true});
+    document.body.append(detail);detail.showModal();
+  }
+  function renderPanel(){
+    panel?.remove();panel=undefined;
+    if(data?.availability!=='enabled')return;
+    const view=content.dataset.currentView;
+    if(view!=='home'&&!Object.hasOwn(labels,view))return;
+    const heading=view==='home'?'Dashboard node inventory':'All nodes: '+labels[view];
+    const state=view==='home'?data.dashboard:data.global;
+    if(!state?.workloads)return;
+    panel=make('section');
+    panel.className='panel';
+    panel.id='cluster-workspace-preview';
+    panel.setAttribute('aria-label',heading);
+    panel.append(make('h2',heading));
+    panel.append(make('p','Read-only preview. Existing local controls have not changed.'));
+    if(!state.complete)panel.append(make('p','Some node inventory is unavailable or out of date.'));
+    const kinds=view==='home'?Object.keys(labels):[view];
+    for(const kind of kinds){
+      const items=state.workloads[kind];
+      if(!Array.isArray(items))continue;
+      if(view==='home')panel.append(make('h3',labels[kind]));
+      if(!items.length){panel.append(make('p','No current entries'));continue;}
+      const rows=make('ul'), more=make('button','Show more '+labels[kind]);
+      more.type='button';let offset=0;
+      function add(){
+        for(const item of items.slice(offset,offset+40)){
+          const row=make('li'), button=make('button',item.name+' · '+item.nodeName);
+          button.type='button';button.addEventListener('click',()=>details(item));row.append(button);rows.append(row);
+        }
+        offset+=40;more.hidden=offset>=items.length;
+      }
+      more.addEventListener('click',add);add();panel.append(rows,more);
+    }
+    content.prepend(panel);
+  }
+  function currentIdentity(){
+    const appliance=window.LightNASOverview?.appliance;
+    return !consoleRoot.classList.contains('hidden')&&appliance?.clusterWorkspacePreview===true&&
+      typeof appliance.username==='string'?appliance.username:undefined;
+  }
+  async function load(){
+    if(identity!==currentIdentity()||!identity){teardown();return;}
+    request?.abort();
+    const controller=new AbortController();
+    request=controller;
+    try{
+      const params=new URLSearchParams();
+      if(scope){params.set('kind',scope.kind);if(scope.id)params.set('id',scope.id);}
+      const response=await fetch('/api/admin/cluster-preview/workspace'+(params.size?'?'+params:''),{
+        cache:'no-store',credentials:'same-origin',signal:controller.signal
+      });
+      const next=response.ok?await response.json():null;
+      if(request!==controller||identity!==currentIdentity())return;
+      if(next?.availability!=='enabled'){clear();return;}
+      detail?.remove();detail=undefined;
+      data=next;scope=next.dashboard?.scope;
+      sidebar.render(next);renderPanel();
+    }catch{if(request===controller)clear();}
+  }
+  function update(){
+    const next=currentIdentity();
+    if(!next){if(identity)teardown();return;}
+    if(identity!==next){
+      teardown();identity=next;
+      section=make('div');section.id='dashboard-node-preview';section.hidden=true;
+      anchor.after(section);
+      sidebar=createDashboardNodeSidebar(section,{onSelect(selection){scope=selection;void load();},onWorkload:details});
+      timer=setInterval(()=>{if(!document.hidden)void load();},10000);
+      void load();
+    }else{
+      if(!panel?.isConnected)renderPanel();
+      if(lastView!==content.dataset.currentView){detail?.remove();detail=undefined;}
+    }
+    lastView=content.dataset.currentView;
+  }
+  const observer=new MutationObserver(update);
+  observer.observe(consoleRoot,{attributes:true,attributeFilter:['class']});
+  observer.observe(content,{attributes:true,attributeFilter:['data-current-view']});
+  document.querySelector('#logout')?.addEventListener('click',teardown,{capture:true});
+  document.addEventListener('visibilitychange',()=>{if(identity&&!document.hidden)void load();});
+  window.addEventListener('pagehide',teardown);
+  window.addEventListener('pageshow',update);
+  update();
+}

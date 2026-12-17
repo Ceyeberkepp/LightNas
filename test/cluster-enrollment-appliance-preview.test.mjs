@@ -6,6 +6,7 @@ import {mkdtemp, mkdir, rm, readFile, writeFile, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {request} from 'node:https';
+import {createRequire} from 'node:module';
 import {openClusterNodeEnrollments} from '../src/cluster-node-enrollments.mjs';
 import {openInventoryChallenges} from '../src/cluster-inventory-challenges.mjs';
 import {createClusterInventoryRegistry} from '../src/cluster-inventory-registry.mjs';
@@ -17,7 +18,7 @@ test('appliance preview requires explicit startup, current owner credentials and
   const receipt=join(root,'entitlement.json');
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   const servers=[];
-  let peerStore;
+  let peerStore,browser;
   try{
     await mkdir(directory,{mode:0o700});
     await mkdir(join(root,'shares'),{mode:0o700});
@@ -42,7 +43,7 @@ test('appliance preview requires explicit startup, current owner credentials and
       servers.push(server);
       await new Promise((done,fail)=>server.once('error',fail).listen(0,'127.0.0.1',done));
       const port=server.address().port,origin='https://127.0.0.1:'+port;
-      return (path,data,cookie,extra={})=>new Promise((done,fail)=>{
+      return Object.assign((path,data,cookie,extra={})=>new Promise((done,fail)=>{
         const body=data===undefined?null:JSON.stringify(data);
         const req=request({hostname:'127.0.0.1',port,ca:tls.cert,agent:false,path,method:body?'POST':'GET',
           headers:{origin,'x-lightnas-request':'1',...(cookie?{cookie}:{}),
@@ -52,7 +53,7 @@ test('appliance preview requires explicit startup, current owner credentials and
         });
         req.setTimeout(10000,()=>req.destroy(Error('fixture timed out')));
         req.once('error',fail);req.end(body);
-      });
+      }),{origin});
     }
     const defaultCall=await start(false), call=await start(true);
     const endpoint='/api/admin/cluster-preview/enrollments', view='/api/admin/cluster-preview/workspace';
@@ -93,7 +94,7 @@ test('appliance preview requires explicit startup, current owner credentials and
     peerStore=openClusterNodeEnrollments(directory,{authorizeChange:()=>false});
     const signer=createLocalInventorySigner({audience:'controller',nodeId:'lab',
       privateKey:nodeKeys.privateKey.export({type:'pkcs8',format:'pem'}),
-      collect:()=>({vms:[{id:'101',name:'lab VM'}],containers:[],apps:[]})});
+      collect:()=>({vms:[{id:'101',name:'lab VM'}],containers:[{id:'101',name:'lab CT'}],apps:[{id:'app1',name:'lab App'}]})});
     const challenge=await registry.issue('lab');
     assert.equal(await registry.submit(challenge.value,await signer(challenge)),true);
     const selected=await call(view+'?kind=group&id=mixed',undefined,owner);
@@ -102,8 +103,44 @@ test('appliance preview requires explicit startup, current owner credentials and
     assert.deepEqual(selected.body.global.workloads.vms.map(row=>row.name).sort(),['lab VM','local VM']);
     assert.deepEqual(selected.body.sidebar.nodes.map(row=>row.id),['local','lab']);
     assert.ok(!JSON.stringify(selected.body).includes(record.fingerprint));
+    let page;
+    if(process.env.LIGHTNAS_TEST_PLAYWRIGHT){
+      const {chromium}=createRequire(import.meta.url)(process.env.LIGHTNAS_TEST_PLAYWRIGHT);
+      browser=await chromium.launch({executablePath:process.env.LIGHTNAS_TEST_CHROMIUM});
+      page=await browser.newPage({ignoreHTTPSErrors:true,viewport:{width:390,height:740}});
+      page.setDefaultTimeout(10000);
+      await page.route('**/*',route=>route.request().url().startsWith(call.origin+'/')?route.continue():route.abort());
+      await page.context().addCookies([{name:'nas_session',value:owner.split('=')[1],url:call.origin,httpOnly:true,secure:true,sameSite:'Strict'}]);
+      await page.goto(call.origin+'/#home');
+      const sidebar=page.locator('#dashboard-node-preview');
+      await sidebar.waitFor({state:'attached',timeout:10000});
+      assert.equal(await sidebar.evaluate(el=>el.previousElementSibling?.dataset.view),'home');
+      await page.locator('#mobile-more').click();
+      await sidebar.getByRole('combobox').selectOption({label:'Lab group'});
+      await page.getByRole('region',{name:'Dashboard node inventory'}).getByRole('button',{name:'lab VM · Lab'}).waitFor();
+      await page.locator('#nav a[data-view="vms"]').click();
+      const combined=page.getByRole('region',{name:'All nodes: Virtual machines'});
+      await combined.getByRole('button',{name:'local VM · Home'}).waitFor();
+      await combined.getByRole('button',{name:'lab VM · Lab'}).click();
+      await page.getByRole('dialog',{name:'Read-only workload details'}).getByText('Node: Lab').waitFor();
+      await page.getByRole('button',{name:'Close',exact:true}).click();
+      for (const [hash,section,name] of [['containers','Containers','lab CT'],['apps','Installed apps','lab App']]){
+        await page.locator('#mobile-more').click();
+        await page.locator('#nav a[data-view="'+hash+'"]').click();
+        await page.getByRole('region',{name:'All nodes: '+section}).getByRole('button',{name:name+' · Lab'}).waitFor();
+      }
+      await page.locator('#mobile-more').click();
+      await page.locator('#nav a[data-view="vms"]').click();
+    }
     assert.deepEqual((await call(endpoint,{operation:'revoke',confirm:true,currentPassword,nodeId:'lab',expectedGeneration:1},owner)).body,
        {changed:true,generation:2});
+    if(page){
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+      const combined=page.getByRole('region',{name:'All nodes: Virtual machines'});
+      await combined.getByRole('button',{name:'lab VM · Lab'}).waitFor({state:'detached'});
+      assert.equal(await combined.getByRole('button',{name:'local VM · Home'}).count(),1);
+
+    }
     const revoked=await call(view+'?kind=group&id=mixed',undefined,owner);
     assert.equal(revoked.status,200);
     assert.deepEqual(revoked.body.sidebar.nodes.map(row=>row.id),['local']);
@@ -111,7 +148,15 @@ test('appliance preview requires explicit startup, current owner credentials and
     assert.deepEqual(revoked.body.dashboard.scope,{kind:'node',id:'local'});
     await rm(receipt);
     assert.equal((await call(view,undefined,owner)).body.code,'FEATURE_LOCKED');
+    if(page){
+      await page.locator('#mobile-more').click();
+      await page.locator('#logout').click();
+      await page.locator('#dashboard-node-preview').waitFor({state:'detached'});
+      await page.locator('#cluster-workspace-preview').waitFor({state:'detached'});
+      console.log('PASS: full LightNAS mobile UI shows scoped Dashboard, combined VM/CT/App rows and safe details; revoked node and sign-out clear preview.');
+    }
   }finally{
+    await browser?.close();
     await Promise.all(servers.map(server=>new Promise(done=>server.close(done))));
     peerStore?.close();
     await rm(root,{recursive:true,force:true});
