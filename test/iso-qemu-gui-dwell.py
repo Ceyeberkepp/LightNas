@@ -363,7 +363,7 @@ def disk_only(qemu, evidence):
 
 
 
-def fixture_picker_rows(lines, image):
+def fixture_picker_rows(lines, image, details=False):
     """Recognize the real whiptail disk list and its highlighted row."""
     if not locate(lines, 'ALL DATA on the selected disk will be erased'):
         return None
@@ -392,17 +392,72 @@ def fixture_picker_rows(lines, image):
         area = [(i,j) for i in range(x, x2) for j in range(y,y2)]
         if area and sum(pixels[i,j] == (168,0,0) for i,j in area) / len(area) > .35:
             active.append(name)
-    return (names.index(active[0]), names.index('target')) if len(active)==1 else None
+    if len(active) != 1:
+        return None
+    if details:
+        return names, box_by_device, active[0]
+    return names.index(active[0]), names.index('target')
+
+
+def text_glyph_mask(image, box):
+    # Whiptail inverts the device row from black-on-gray to gray-on-red.
+    # Normalize both palettes to the identical glyph bitmask.
+    colors = list(image.convert('RGB').crop(box).getdata())
+    plain = {(0,0,0), (168,168,168)}
+    selected = {(168,0,0), (168,168,168)}
+    found = set(colors)
+    if found == plain:
+        ink, marked = (0,0,0), False
+    elif found == selected:
+        ink, marked = (168,168,168), True
+    else:
+        return None
+    return tuple(px == ink for px in colors), marked
+
+
+def fixture_picker_anchor(lines, image):
+    selection = fixture_picker_rows(lines, image, details=True)
+    if selection is None:
+        return None
+    names, boxes, active = selection
+    left, top, right, bottom = boxes['target']
+    size = next((item for line in lines for item in line if ''.join(words(item[0])) in {'40g','406'}
+                 and min(item[4],bottom)>max(item[2],top)), None)
+    if size is None:
+        return None
+    box = (left, top, size[3], bottom)
+    target = text_glyph_mask(image, box)
+    if target is None:
+        return None
+    prompt = locate(lines, 'ALL DATA on the selected disk will be erased')
+    return (image.size, names, boxes, box, target[0], prompt, image.crop(prompt).tobytes())
+
+
+def fixture_picker_highlight(image, anchor):
+    size, names, boxes, box, glyphs, prompt, prompt_bytes = anchor
+    if image.size != size or image.crop(prompt).tobytes() != prompt_bytes:
+        return None
+    target = text_glyph_mask(image, box)
+    if target is None or target[0] != glyphs:
+        return None
+    marks = [i for i,name in enumerate(names)
+             if (row := text_glyph_mask(image, boxes[name])) is not None and row[1]]
+    if len(marks) != 1 or target[1] != (marks[0] == names.index('target')):
+        return None
+    return marks[0], names.index('target')
 
 
 def select_fixture_keyboard_disk(display):
     from PIL import Image
+    anchor = None
     for _ in range(3):
         until = time.monotonic() + 20
         while time.monotonic() < until:
             lines = display.observe(8, scale=2)
             with Image.open(display.evidence / 'last-screen.ppm') as frame:
-                selection = fixture_picker_rows(lines, frame)
+                if anchor is None:
+                    anchor = fixture_picker_anchor(lines, frame)
+                selection = fixture_picker_highlight(frame, anchor) if anchor is not None else None
             if selection:
                 break
             time.sleep(0.5)

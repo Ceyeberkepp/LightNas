@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-utils xorriso tesseract-ocr python3-pil
-      - name: Verify highlighted fixture disk and masked password cancellation
+      - name: Match highlighted fixture disk glyphs and cancel at masked password
         shell: bash
         run: |
           set -euo pipefail
