@@ -4640,7 +4640,24 @@ async function submitAuth(form, path) {
     if (path === '/api/login') data.mfaMethod = $('#login-mfa')?.dataset.method || '';
     await request(path, { method: 'POST', body: JSON.stringify(data) });
     await showConsole();
+    if (path === '/api/login') {
+      const notice = $('#login-setup-notice');
+      notice.textContent = '';
+      notice.classList.add('hidden');
+    }
   } catch (problem) {
+    // Only the appliance's specific setup conflict indicates a stale form.
+    // Other 409 responses and setup validation failures stay on this form.
+    if (path === '/api/setup' && problem.status === 409
+        && problem.payload?.error === 'This appliance is already configured.') {
+      form.elements.password.value = '';
+      form.elements.confirmPassword.value = '';
+      showAuth('login');
+      const notice = $('#login-setup-notice');
+      notice.classList.remove('hidden');
+      notice.textContent = 'Setup is complete. Sign in with the administrator username and password you already set.';
+      return;
+    }
     if (path === '/api/login' && problem.payload?.mfaRequired) {
       const methods = Array.isArray(problem.payload.methods) ? problem.payload.methods : [];
       setLoginMethods(methods);
