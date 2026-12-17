@@ -36,6 +36,13 @@ try{
   await page.goto(origin+'/#files');
   await page.locator('[data-files-settings-tab]').click();
   const panel=page.locator('[data-takeout-import]');
+  const assertHidden=async (...controls)=>{
+    for(const control of controls){
+      const element=panel.locator(`[data-takeout-${control}]`);
+      assert.equal(await element.getAttribute('hidden'),'');
+      assert.equal(await element.isVisible(),false,`Takeout ${control} marked hidden must not be painted`);
+    }
+  };
   if(blocked){
     await panel.getByRole('status').getByText(/Not configured/).waitFor();
     const rejected=await page.request.post(origin+'/api/photos/import/takeout/start',{
@@ -46,10 +53,7 @@ try{
     assert.equal(await readFile(join(parts[0],'Album','collision.jpg'),'utf8'),'original');
     assert.equal(await readFile(join(parts[1],'Album','collision.jpg'),'utf8'),'different');
     console.log('PASS: unavailable import returns HTTP 409 and neither source nor destination changed.');
-    const start=panel.locator('[data-takeout-start]');
-    assert.equal(await start.getAttribute('hidden'),'');
-    console.log('Takeout Start computed display: '+await start.evaluate(button=>getComputedStyle(button).display));
-    assert.equal(await start.isVisible(),false,'Takeout Start marked hidden must not be painted');
+    await assertHidden('start','stop','counts','error');
   } else {
   const run=async (expected)=>{
     page.once('dialog',dialog=>dialog.accept());
@@ -59,6 +63,8 @@ try{
     assert.equal(accepted.status(),202);
     assert.deepEqual(accepted.request().postDataJSON(),{confirm:true});
     await panel.getByText(expected,{exact:true}).waitFor();
+    await panel.getByRole('button',{name:'Start import'}).waitFor();
+    await assertHidden('stop','error');
   };
   await run('3 copied · 1 already present · 1 conflicts not overwritten · 0 skipped');
   await run('0 copied · 4 already present · 1 conflicts not overwritten · 0 skipped');
