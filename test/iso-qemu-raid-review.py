@@ -1,0 +1,88 @@
+"""Boot exact #694 ISO with three blank disposable disks; stop at summary."""
+import hashlib
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+spec = importlib.util.spec_from_file_location("gui", Path(__file__).with_name("iso-qemu-gui-dwell.py"))
+gui = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gui)
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+def verify():
+    iso, digest, evidence = Path(sys.argv[1]).resolve(strict=True), sys.argv[2], Path(sys.argv[3]).resolve()
+    assert sha(iso) == digest, "ISO checksum mismatch"
+    print("Exact artifact ISO SHA256:", digest, flush=True)
+    evidence.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="lightnas-raid-qa-") as folder:
+        work = Path(folder)
+        disks = [work / f"blank-{i}.qcow2" for i in range(3)]
+        qemu = ["qemu-system-x86_64", "-machine", "q35", "-m", "3072", "-smp", "2", "-vga", "std",
+                "-display", "none", "-monitor", "none", "-no-reboot",
+                "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0",
+                "-cdrom", str(iso), "-boot", "once=d",
+                "-qmp", f"unix:{work / 'screen.sock'},server=on,wait=off",
+                "-serial", f"file:{evidence / 'live-serial.log'}", "-nic", "none"]
+        for disk, size in zip(disks, ("40G", "11G", "13G"), strict=True):
+            subprocess.run(["qemu-img", "create", "-f", "qcow2", str(disk), size], check=True)
+            qemu += ["-drive", f"file={disk},if=virtio,format=qcow2"]
+        before = [sha(p) for p in disks]
+        with (evidence / "qemu.log").open("wb") as log:
+            vm = subprocess.Popen(qemu, stdout=log, stderr=log)
+            display = None
+            try:
+                display = gui.Display(vm, work / "screen.sock", evidence)
+                def click(label, phrase):
+                    x, y, x2, y2 = display.wait(label, phrase, scale=2)
+                    display.click((x + x2) // 2, (y + y2) // 2)
+                display.wait("welcome", "Welcome to LightNAS Installer", limit=420)
+                display.next()
+                display.wait("disk page", "Available installation drives")
+                click("boot disk", "/dev/vda")
+                click("data RAID button", "Plan data RAID")
+                display.wait("RAID modal", "Choose blank data drives")
+                display.wait("separate boot protected", "is protected")
+                click("first data disk", "/dev/vdb")
+                click("second data disk", "/dev/vdc")
+                display.wait("Btrfs mirror capacity", "Btrfs about 11.0 GiB", scale=2)
+                display.wait("RAID 1 mirror selection", "RAID 1 Mirror", scale=2)
+                click("save RAID plan", "Save plan")
+                display.wait("saved plan", "RAID 1 Mirror 2 data drive", scale=2)
+                display.next()
+                display.wait("regional settings", "Regional Settings")
+                display.next()
+                display.wait("administrator account", "Administrator Account")
+                display.field("Password 6 minimum", "lightnasqaguest")
+                display.key("tab")
+                for character in "lightnasqaguest":
+                    display.key(character)
+                display.next()
+                display.wait("network settings", "Network Configuration")
+                display.next()
+                display.wait("installation summary", "Installation Summary")
+                display.wait("review data RAID", "RAID 1 Mirror 2 data drive", scale=2)
+                display.wait("review separate boot disk", "/dev/vda", scale=2)
+                # Never invoke the summary's install action.
+            finally:
+                if display:
+                    try:
+                        display.command("quit")
+                    except (OSError, EOFError, RuntimeError):
+                        pass
+                try:
+                    vm.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    vm.kill()
+                    vm.wait()
+                if display:
+                    display.close()
+                assert [sha(p) for p in disks] == before, "One or more disk images changed before confirmation"
+        print("PASS: separate boot plus two Btrfs RAID 1 disks reviewed; all three disk images unchanged")
+
+if __name__ == "__main__":
+    verify()
