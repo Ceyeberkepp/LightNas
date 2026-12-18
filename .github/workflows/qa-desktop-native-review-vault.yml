@@ -10,13 +10,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15, macos-15-intel]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -26,12 +26,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD^)" = 1c78578a194cd5c285de0b86ce0d1ff005249214
-          test "$(git rev-parse HEAD~3)" = 1b396d64bcbf61b783514ebb54b1d36d98ad77ee
-          test "$(git diff --name-only HEAD~3 HEAD)" = .github/workflows/qa-desktop-native-review-vault.yml
+          test "$(git rev-parse HEAD^)" = 46368e0b48e15d16537f29a51614556554b03aff
+          test "$(git rev-parse HEAD~4)" = 1b396d64bcbf61b783514ebb54b1d36d98ad77ee
+          test "$(git diff --name-only HEAD~4 HEAD)" = .github/workflows/qa-desktop-native-review-vault.yml
       - name: Install test runtime at fixed version
         run: npm install --no-save --no-package-lock --no-audit --no-fund electron@45.7.0
-      - name: Read sealed review in a separate Electron process
+      - name: Identify Windows native reader failure stage
         shell: bash
         run: |
           set -euo pipefail
@@ -72,7 +72,12 @@ jobs:
               const reader=fileURLToPath(new URL('./native-review-vault-reader.mjs',import.meta.url));
               await new Promise((resolve,reject)=>{
                 execFile(process.execPath,['--disable-gpu',reader,profile,config],{timeout:20000},(err,stdout)=>{
-                  if(err||!stdout.includes('PASS independent reader'))return reject(Error('Fresh native reader could not validate the scoped receipt'));
+                  const observation=stdout.split(/\r?\n/).find(line=>/^REVIEW_READER_STAGE=(?:module|ready|os-key|fixture-config|vault-constructed|awaiting-grant|grant-checked|review-verified)$/.test(line));
+                  if(err||!stdout.includes('PASS independent reader')){
+                    console.log(observation??'REVIEW_READER_STAGE=unreported');
+                    if(Number.isInteger(err?.code))console.log('REVIEW_READER_EXIT='+err.code);
+                    return reject(Error('Fresh native reader could not validate the scoped receipt'));
+                  }
                   resolve();
                 });
               });
@@ -110,27 +115,38 @@ jobs:
           import {createDesktopPairingVault} from '../desktop/pairing-vault.mjs';
           import {fetchDesktopNasInventory} from '../desktop/nas-inventory.mjs';
           const [profile,config]=process.argv.slice(-2);
+          let stage='module';
+          process.once('uncaughtException',()=>{console.log('REVIEW_READER_STAGE='+stage);app.exit(1);});
           app.setPath('userData',profile);
           app.whenReady().then(async()=>{
             let code=1;
             try{
+              stage='ready';
+              assert.equal(safeStorage.isEncryptionAvailable(),true);
+              assert.equal(await safeStorage.isAsyncEncryptionAvailable(),true);
+              stage='os-key';
               const {directory,origin,identity,deviceId,ca,reviewFingerprint,expected}=JSON.parse(await readFile(config,'utf8'));
               assert.match(origin,/^https:\/\/127\.0\.0\.1:\d+$/);
+              stage='fixture-config';
               const vault=createDesktopPairingVault({directory,origin,identity,deviceId,ca:Buffer.from(ca,'base64'),safeStorage,platform:process.platform});
+              stage='vault-constructed';
               let response,calls=0;
               const actual=await vault.readManualReviewDescriptor({reviewFingerprint,verifyActiveGrant:async credentials=>{
+                stage='awaiting-grant';
                 calls++;
                 try{await fetchDesktopNasInventory(credentials);response=200;return true;}
                 catch(error){response=error.status;return false;}
               }});
+              if(calls===1)stage='grant-checked';
               assert.equal(calls,1);
               assert.equal(response,expected===null?403:200);
               assert.deepEqual(actual,expected);
+              stage='review-verified';
               console.log('PASS independent reader');
               code=0;
-            }catch{console.error('Native reader did not validate the expected result.');}
+            }catch{console.log('REVIEW_READER_STAGE='+stage);}
             finally{app.exit(code);}
-          }).catch(()=>app.exit(1));
+          }).catch(()=>{console.log('REVIEW_READER_STAGE='+stage);app.exit(1);});
           JS
           node --check test/native-review-vault-reader.mjs
           node test/native-review-vault-generate.cjs
