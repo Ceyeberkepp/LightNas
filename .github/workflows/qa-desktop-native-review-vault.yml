@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -26,12 +26,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD^)" = f4b0f9daa787ac82882bfb0eec2b2229ea7954e7
-          test "$(git rev-parse HEAD~2)" = 1b396d64bcbf61b783514ebb54b1d36d98ad77ee
-          test "$(git diff --name-only HEAD~2 HEAD)" = .github/workflows/qa-desktop-native-review-vault.yml
+          test "$(git rev-parse HEAD^)" = 1c78578a194cd5c285de0b86ce0d1ff005249214
+          test "$(git rev-parse HEAD~3)" = 1b396d64bcbf61b783514ebb54b1d36d98ad77ee
+          test "$(git diff --name-only HEAD~3 HEAD)" = .github/workflows/qa-desktop-native-review-vault.yml
       - name: Install test runtime at fixed version
         run: npm install --no-save --no-package-lock --no-audit --no-fund electron@45.7.0
-      - name: Exercise original vault and scoped HTTPS grant with native safeStorage
+      - name: Read sealed review in a separate Electron process
         shell: bash
         run: |
           set -euo pipefail
@@ -46,7 +46,13 @@ jobs:
           const needle="platform:'win32',safeStorage:mockKeyStore()";
           const original=source.trimEnd().slice(start+marker.length,-3);
           assert.equal(original.split(needle).length,2);
-          const body=original.replace(needle,'platform:process.platform,safeStorage');
+          const afterRead='assert.equal(status,200);';
+          const afterRevoke='assert.equal(status,403);';
+          assert.equal(original.split(afterRead).length,2);
+          assert.equal(original.split(afterRevoke).length,2);
+          const body=original.replace(needle,'platform:process.platform,safeStorage')
+            .replace(afterRead,afterRead+' await freshReader(options,reviewFingerprint,{name,sha256});')
+            .replace(afterRevoke,afterRevoke+' await freshReader(options,reviewFingerprint,null);');
           fs.writeFileSync('test/native-review-vault-launch.mjs',imports+'\n'+
              "import {app,safeStorage} from 'electron';\n"+
              "import {mkdtempSync} from 'node:fs';\n"+
@@ -55,6 +61,24 @@ jobs:
              fs.readFileSync('test/native-review-vault-tail.txt','utf8'),{flag:'wx'});
           JS
           cat > test/native-review-vault-tail.txt <<'JS'
+          import {execFile} from 'node:child_process';
+          import {fileURLToPath} from 'node:url';
+          async function freshReader(options,reviewFingerprint,expected){
+            const {directory,origin,identity,deviceId,ca}=options;
+            assert.match(origin,/^https:\/\/127\.0\.0\.1:\d+$/);
+            const config=join(profile,'synthetic-review-reader.json');
+            await writeFile(config,JSON.stringify({directory,origin,identity,deviceId,ca:Buffer.from(ca).toString('base64'),reviewFingerprint,expected}),{mode:0o600,flag:'wx'});
+            try{
+              const reader=fileURLToPath(new URL('./native-review-vault-reader.mjs',import.meta.url));
+              await new Promise((resolve,reject)=>{
+                execFile(process.execPath,['--disable-gpu',reader,profile,config],{timeout:20000},(err,stdout)=>{
+                  if(err||!stdout.includes('PASS independent reader'))return reject(Error('Fresh native reader could not validate the scoped receipt'));
+                  resolve();
+                });
+              });
+              console.log(expected===null?'PASS fresh process withheld review after revocation.':'PASS fresh process reopened review and checked live HTTPS grant.');
+            }finally{await rm(config,{force:true});}
+          }
           // Schedule against the app lifecycle without blocking ESM initialization.
           console.log('Native Electron module loaded.');
           const profile=mkdtempSync(join(tmpdir(),'ln-native-vault-'));
@@ -79,6 +103,36 @@ jobs:
             }
           }).catch(()=>app.exit(1));
           JS
+          cat > test/native-review-vault-reader.mjs <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFile} from 'node:fs/promises';
+          import {app,safeStorage} from 'electron';
+          import {createDesktopPairingVault} from '../desktop/pairing-vault.mjs';
+          import {fetchDesktopNasInventory} from '../desktop/nas-inventory.mjs';
+          const [profile,config]=process.argv.slice(-2);
+          app.setPath('userData',profile);
+          app.whenReady().then(async()=>{
+            let code=1;
+            try{
+              const {directory,origin,identity,deviceId,ca,reviewFingerprint,expected}=JSON.parse(await readFile(config,'utf8'));
+              assert.match(origin,/^https:\/\/127\.0\.0\.1:\d+$/);
+              const vault=createDesktopPairingVault({directory,origin,identity,deviceId,ca:Buffer.from(ca,'base64'),safeStorage,platform:process.platform});
+              let response,calls=0;
+              const actual=await vault.readManualReviewDescriptor({reviewFingerprint,verifyActiveGrant:async credentials=>{
+                calls++;
+                try{await fetchDesktopNasInventory(credentials);response=200;return true;}
+                catch(error){response=error.status;return false;}
+              }});
+              assert.equal(calls,1);
+              assert.equal(response,expected===null?403:200);
+              assert.deepEqual(actual,expected);
+              console.log('PASS independent reader');
+              code=0;
+            }catch{console.error('Native reader did not validate the expected result.');}
+            finally{app.exit(code);}
+          }).catch(()=>app.exit(1));
+          JS
+          node --check test/native-review-vault-reader.mjs
           node test/native-review-vault-generate.cjs
           node --check test/native-review-vault-launch.mjs
           cat > test/native-review-vault-run.cjs <<'JS'
