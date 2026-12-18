@@ -1,0 +1,30 @@
+name: Composed signed downgrade and feature gates
+on:
+  push:
+    branches: [dot/qa-composed-signed-downgrade]
+    paths: [.github/workflows/qa-composed-signed-downgrade.yml]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact staged sources
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = bab76cec8598424e53e2d17684d806fa1370da50
+          test "$(git rev-parse HEAD~2)" = 394709a9ee7ef1865cd8852c31ae5045ae1939b9
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-composed-signed-downgrade.yml
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm install --omit=dev --no-audit --no-fund
+      - run: node --test test/signed-license-revocation.test.mjs test/signed-license-service-poll.test.mjs test/fresh-community-enterprise-gates.test.mjs test/compliance-live-transport.test.mjs test/default-branding.test.mjs
