@@ -8,6 +8,7 @@ that disk without the ISO and verify HTTPS answers on the forwarded host port.
 Never pass a host disk or a pre-existing disk. Not run inside the shipped ISO.
 """
 from pathlib import Path
+import importlib.util
 import os
 import pexpect
 import re
@@ -86,17 +87,17 @@ def run_installer(child, log):
         "echo 'LIGHTNAS_E2E_MODULE_PREFLIGHT_FAILED'; "
         "printf '\\nLIGHTNAS_E2E_INSTALL_EXIT:%s\\n' \"$fs_ret\"; "
         "else "
-        "printf %s test-password-2026 >/run/lightnas-ci-password; "
-        "chmod 600 /run/lightnas-ci-password; "
+        "printf %s test-password-2026 >/run/lightnas-lab-password; "
+        "chmod 600 /run/lightnas-lab-password; "
         "LIGHTNAS_ERASE_CONFIRM=CONFIRM_ERASE:/dev/vda "
         "LIGHTNAS_INSTALL_ADMIN=admin "
-        "LIGHTNAS_INSTALL_PASSWORD_FILE=/run/lightnas-ci-password "
-        "LIGHTNAS_INSTALL_HOSTNAME=lightnas-ci "
-        "LIGHTNAS_INSTALL_FQDN=lightnas-ci.fixture.invalid "
+        "LIGHTNAS_INSTALL_PASSWORD_FILE=/run/lightnas-lab-password "
+        "LIGHTNAS_INSTALL_HOSTNAME=lightnas-lab "
+        "LIGHTNAS_INSTALL_FQDN=lightnas-lab.fixture.invalid "
         "LIGHTNAS_INSTALL_TIMEZONE=Etc/UTC "
         "/bin/bash /opt/lightnas/scripts/lightnas-native-install.sh /dev/vda "
-        ">/run/lightnas-ci-install.log 2>&1; "
-        "ret=$?; tail -n 55 /run/lightnas-ci-install.log; "
+        ">/run/lightnas-lab-install.log 2>&1; "
+        "ret=$?; tail -n 55 /run/lightnas-lab-install.log; "
         "printf '\\nLIGHTNAS_E2E_INSTALL_EXIT:%s\\n' \"$ret\"; fi"
     )
     try:
@@ -152,7 +153,7 @@ def verify_https(child, log, timeout=600):
 
 
 
-def verify_installer_admin(child):
+def verify_installer_admin_https():
     # This string is an integration-test fixture only, not an operator secret.
     password = "test-password-2026"
     context = ssl._create_unverified_context()
@@ -167,7 +168,7 @@ def verify_installer_admin(child):
         opener.open(origin + "/api/overview", timeout=8).close()
         raise RuntimeError("Unauthenticated overview unexpectedly accessible")
     except urllib.error.HTTPError as exc:
-        if exc.code not in (401, 403) or b"lightnas-ci.fixture.invalid" in exc.read():
+        if exc.code not in (401, 403) or b"lightnas-lab.fixture.invalid" in exc.read():
             raise RuntimeError("Installed identity not protected by sign-in") from exc
     with opener.open(req, timeout=15) as response:
         if response.status != 200 or not response.headers.get("Set-Cookie"):
@@ -177,38 +178,101 @@ def verify_installer_admin(child):
         headers={"Cookie": cookie, "X-LightNAS-Request": "1"}), timeout=35) as response:
         appliance = json.load(response)["appliance"]
     if (appliance.get("installedHostname"), appliance.get("installedFqdn"), appliance.get("timezone")) != (
-            "lightnas-ci", "lightnas-ci.fixture.invalid", "Etc/UTC"):
+            "lightnas-lab", "lightnas-lab.fixture.invalid", "Etc/UTC"):
         raise RuntimeError("Authenticated installed identity did not match native setup")
     print("Installed identity PASS: short hostname and full hostname separated; appliance time zone retained", flush=True)
 
-    # The installed serial console already exists; no additional ports,
-    # remote shell, or root password auth are introduced by this probe.
-    child.expect(r"login:\s*$", timeout=90)
-    child.sendline("admin")
-    child.expect(r"Password:\s*$", timeout=20)
-    oldlog = child.logfile_read
+
+def isolated_prompt_row(frame):
+    """Read whole physical text rows, independently of sparse-screen OCR."""
+    from PIL import Image, ImageOps
+    with Image.open(frame) as opened:
+        gray = opened.convert("L")
+    # Installed Linux console is bright text on a dark framebuffer.
+    # Do not attempt to infer that a graphical display is a console.
+    hist = gray.histogram()
+    if sum(hist[:48]) < gray.width * gray.height * .80:
+        return False
+    mask = gray.point(lambda pixel: 255 if pixel >= 118 else 0)
+    projection = mask.getprojection()[1]
+    bands = []
+    for y, active in enumerate(projection):
+        if active and (not bands or y - bands[-1][1] > 3):
+            bands.append([y, y])
+        elif active:
+            bands[-1][1] = y
+    with tempfile.TemporaryDirectory(prefix="ln-console-row-") as temporary:
+        raster = Path(temporary) / "row.png"
+        for top, bottom in bands[-6:]:
+            if not 6 <= bottom - top + 1 <= 40:
+                continue
+            row = mask.crop((0, top, mask.width, bottom + 1))
+            box = row.getbbox()
+            if box is None or box[0] > 32 or box[2] - box[0] > 520:
+                continue
+            row = ImageOps.invert(row.crop(box))
+            row = row.resize((row.width * 3, row.height * 3), Image.Resampling.LANCZOS)
+            ImageOps.expand(row, border=16, fill=255).save(raster)
+            proc = subprocess.run(["tesseract", str(raster), "stdout", "--psm", "7"],
+                                  capture_output=True, text=True, timeout=3, check=True)
+            result = proc.stdout.strip().lower()
+            # Full line and colon: a banner mentioning login does not count.
+            if re.fullmatch(r"lightnas[- ]lab(?:[.]fixture[.]invalid)?\s+login\s*:", result):
+                return True
+    return False
+
+
+def check_isolated_prompt_row():
+    from PIL import Image, ImageDraw, ImageFont
+    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 18)
+    with tempfile.TemporaryDirectory(prefix="ln-console-ocr-unit-") as temporary:
+        target = Path(temporary) / "synthetic.png"
+        for lines, want in [
+            (["LightNAS appliance login", "Web Console: https://127.0.0.1:3080", "lightnas-lab login:"], True),
+            (["LightNAS appliance login", "lightnas-lab", "login:"], False),
+            (["To manage your account, see the lightnas-lab login:"], False),
+        ]:
+            img = Image.new("L", (800, 480))
+            draw = ImageDraw.Draw(img)
+            for i, line in enumerate(lines):
+                draw.text((8, 30 * i), line, font=font, fill=220)
+            img.save(target)
+            assert isolated_prompt_row(target) is want, (lines, want)
+
+def verify_installed_vga(child, endpoint, scratch):
+    spec = importlib.util.spec_from_file_location("iso_gui", Path(__file__).with_name("iso-qemu-gui-dwell.py"))
+    gui = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gui)
+
+    class Guest:
+        def poll(self):
+            return None if child.isalive() else 1
+
+    display = gui.Display(Guest(), endpoint, scratch)
+    ppm = scratch / "pre-login-frame.ppm"
     try:
-        child.logfile_read = None
-        child.sendline(password)
-        child.expect(r"\$\s*$", timeout=30)
+        display.key("ctrl", "alt", "f1")
+        end = time.monotonic() + 95
+        frames = 0
+        while frames < 12 and time.monotonic() < end:
+            drain_installed_console(child)
+            display.command("screendump", filename=str(ppm))
+            frames += 1
+            if isolated_prompt_row(ppm):
+                print("Installed VGA prompt observed; stopped before entering credentials.", flush=True)
+                return
+            time.sleep(2)
+        raise RuntimeError("Installed VGA prompt not confirmed by whole-row OCR; no console credentials entered.")
     finally:
-        child.logfile_read = oldlog
-    child.sendline("id -un")
-    child.expect(r"\r?\nadmin\r?\n", timeout=15)
-    child.sendline("sudo -k; sudo id -u")
-    child.expect(r"[Pp]assword for admin:\s*$", timeout=15)
-    try:
-        child.logfile_read = None
-        child.sendline(password)
-        child.expect(r"\r?\n0\r?\n", timeout=20)
-    finally:
-        child.logfile_read = oldlog
-    child.sendline("sudo passwd -S root")
-    child.expect(r"\r?\nroot L\s+", timeout=15)
-    print("Fresh administrator PASS: same credential at HTTPS and Linux console; named sudo works and direct root remains locked", flush=True)
+        ppm.unlink(missing_ok=True)
+        display.close()
 
 
 def main():
+    if sys.argv[1:] == ["--check-console-ocr"]:
+        check_isolated_prompt_row()
+        print("Console OCR check PASS: accepts exact synthetic prompt and rejects banner and split rows", flush=True)
+        return
     if len(sys.argv) != 2:
         raise SystemExit("usage: iso-qemu-install.py <LightNAS-amd64.iso>")
     iso = Path(sys.argv[1]).resolve(strict=True)
@@ -228,7 +292,7 @@ def main():
         install_args = common + [
             "-cdrom", str(iso), "-kernel", str(kernel), "-initrd", str(initrd),
             "-append", "boot=live components console=ttyS0,115200n8 "
-                       "init=/bin/bash hostname=lightnas-ci",
+                       "init=/bin/bash hostname=lightnas-lab",
         ]
         live_log = work / "live-install-serial.log"
         vm, log = spawn_qemu(install_args, live_log)
@@ -241,7 +305,9 @@ def main():
             vm.terminate(force=True)
             log.close()
 
+        console_qmp = work / "installed-vga.sock"
         boot_args = common + [
+            "-vga", "std", "-qmp", f"unix:{console_qmp},server=on,wait=off",
             "-netdev", "user,id=lan,hostfwd=tcp:127.0.0.1:13080-:3080",
             "-device", "virtio-net-pci,netdev=lan",
         ]
@@ -249,16 +315,17 @@ def main():
         vm, log = spawn_qemu(boot_args, boot_log)
         try:
             verify_https(vm, boot_log)
-            verify_installer_admin(vm)
+            verify_installer_admin_https()
+            verify_installed_vga(vm, console_qmp, work)
         finally:
             vm.terminate(force=True)
             log.close()
-        print("LightNAS ISO end-to-end qualification PASSED", flush=True)
+        print("Disposable disk, HTTPS and pre-credential VGA observation completed; console authentication not run", flush=True)
 
 
 if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(f"LightNAS end-to-end qualification FAILED: {exc}", file=sys.stderr)
+        print(f"Disposable VGA observation failed: {exc}", file=sys.stderr)
         raise

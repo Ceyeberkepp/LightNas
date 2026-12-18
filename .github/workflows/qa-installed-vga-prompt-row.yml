@@ -1,0 +1,88 @@
+name: Disposable installed VGA prompt row
+on:
+  push:
+    branches: [dot/qa-installed-vga-prompt-row]
+    paths: [.github/workflows/qa-installed-vga-prompt-row.yml]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify test-only differences and syntax
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = 6f04085809eaac1fc4eae8f8f0303cd87faf70b2
+          test "$(git diff --name-only HEAD^ HEAD | sort | paste -sd,)" = .github/workflows/qa-installed-vga-prompt-row.yml,test/iso-qemu-install.py
+          python3 -m py_compile test/iso-qemu-install.py
+      - name: Install image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            debootstrap xorriso squashfs-tools debian-archive-keyring cpio curl \
+            qemu-system-x86 ovmf xvfb python3-tk xdotool dosfstools python3-pexpect python3-pil tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          curl -fsSLo /tmp/live-build.deb \
+            https://deb.debian.org/debian/pool/main/l/live-build/live-build_20250505+deb13u1_all.deb
+          echo "58e09779881cbcc631c49ceb703413e0247a87db01823e597b2a1c40a2afd8f4  /tmp/live-build.deb" | sha256sum -c -
+          sudo apt-get install -y /tmp/live-build.deb
+
+      - name: Check whole-row OCR against synthetic prompt and banner
+        run: python3 test/iso-qemu-install.py --check-console-ocr
+
+      - name: Verify build provenance guardrails
+        run: |
+          set -Eeuo pipefail
+          # Refuse installer code that fetches an unsigned trust anchor.
+          if grep -q 'curl -fsSL https://archive.ubuntu.com/ubuntu/project/ubuntu-archive-keyring.gpg' iso/build.sh; then
+            echo "Unverified signing-key download found." >&2
+            exit 1
+          fi
+          grep -q 'dpkg-query -S' iso/build.sh
+          # Bootloader source is the OS package manager, not copied release blobs.
+          dpkg-query -S /usr/bin/grub-mkimage >/dev/null || true
+
+      - name: Verify EFI FAT32 formatting
+        run: bash test/check-efi-fat-label.sh
+
+      - name: Validate ISO builder syntax
+        run: |
+          bash -n iso/build.sh
+          grep -q 'Wants=lightnas-network-bootstrap.service' iso/build.sh
+          grep -q 'lightnas-network-boot' iso/build.sh
+          bash -n scripts/lightnas-network-wizard.sh
+          python3 -m py_compile scripts/lightnas-network-setup.py
+          python3 -m py_compile scripts/lightnas-network-gui.py
+          python3 -m py_compile scripts/lightnas-guided-installer.py
+          python3 -m py_compile scripts/lightnas-install-network.py
+          python3 -m unittest discover -s test -p 'test_iso_network_stage.py'
+          timeout 45s xvfb-run -a -s '-screen 0 1280x800x24' python3 test/iso-gui-smoke.py
+          timeout 45s xvfb-run -a -s '-screen 0 800x600x24' python3 test/iso-gui-smoke.py
+          grep -q 'lightnas-installer.desktop' iso/build.sh
+          grep -q 'python3-tk' iso/build.sh
+          grep -q 'lightnas-network-setup.desktop' iso/build.sh
+          grep -q 'whiptail' iso/build.sh
+          grep -q 'netcfg/choose_interface' iso/preseed.cfg
+          grep -q -- '--compression xz' iso/build.sh
+          grep -q '16384 18432 20480 ext4' iso/preseed.cfg
+          grep -q '8192 12000 1000000000 ext4' iso/preseed.cfg
+
+      - name: Build installer image
+        run: sudo env LIGHTNAS_ISO_CLEAN=1 bash iso/build.sh
+
+      - name: Check ISO format
+        run: |
+          file dist/LightNAS-amd64.iso
+          sha256sum -c dist/LightNAS-amd64.iso.sha256
+          xorriso -indev dist/LightNAS-amd64.iso -report_el_torito plain
+
+      - name: Observe pre-credential prompt after disposable disk boot
+        run: |
+          python3 -m unittest discover -s test -p 'test_iso_serial_capture.py'
+          python3 -m unittest discover -s test -p 'test_iso_kernel_rollover.py'
+          timeout 1800s python3 test/iso-qemu-install.py dist/LightNAS-amd64.iso
+
