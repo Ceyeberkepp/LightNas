@@ -15,16 +15,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 5
+          fetch-depth: 8
           persist-credentials: false
       - name: Confirm the candidate is unchanged
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD^)" = cd9d18fad7fc3e9e04b8aa7764305ce5334252d8
-          test "$(git rev-parse HEAD~4)" = 4d4a2d5ccaf6ecaf7fe2f1e3a842f52a009fc5f6
-          test "$(git diff --name-only HEAD~4 HEAD | sort | paste -sd,)" = .github/workflows/qa-enterprise-compliance-transport.yml,test/compliance-live-transport.test.mjs,test/default-branding.test.mjs
+          test "$(git rev-parse HEAD^)" = cd5a53ea17ab6b393ffeffe543db6d1b7cce7b47
+          test "$(git rev-parse HEAD~7)" = 4d4a2d5ccaf6ecaf7fe2f1e3a842f52a009fc5f6
+          test "$(git diff --name-only HEAD~7 HEAD | sort | paste -sd,)" = .github/workflows/qa-enterprise-compliance-transport.yml,test/compliance-dashboard.test.mjs,test/compliance-live-transport.test.mjs,test/default-branding.test.mjs,test/render-navigation.test.mjs
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
       - run: npm install --omit=dev --no-audit --no-fund
-      - run: node --test test/compliance-live-transport.test.mjs test/fresh-community-enterprise-gates.test.mjs test/default-branding.test.mjs
+      - run: node --test test/compliance-live-transport.test.mjs test/fresh-community-enterprise-gates.test.mjs test/default-branding.test.mjs test/compliance-dashboard.test.mjs test/render-navigation.test.mjs
