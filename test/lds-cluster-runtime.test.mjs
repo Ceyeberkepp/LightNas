@@ -90,18 +90,18 @@ test('configured LDS cluster writes durable quorum, preserves old snapshots and 
   assert.equal(recovered.code,0,recovered.stderr);
   assert.equal((await pairRun('get',['/file'])).stdout,'writes resumed');
   // Lose exactly one durable chunk file on a stopped scratch replica.
-  const id=createHash('sha256').update('writes resumed').digest('hex');
-  const chunk=join(dirs[1],'store','chunks',id);
+  const pairChunkId=createHash('sha256').update('writes resumed').digest('hex');
+  const chunk=join(dirs[1],'store','chunks',pairChunkId);
   const metadataBefore=await readFile(join(pairPath,'metadata.wal'));
   await stop(servers[1]);
   await rm(chunk);
   servers[1]=launch(dirs[1],'serve');await servers[1].ready();
   const pairScrub=await pairRun('scrub');
   assert.equal(pairScrub.code,0,pairScrub.stderr);
-  assert.deepEqual(JSON.parse(pairScrub.stdout).results.find(x=>x.id===id).replicas.map(x=>x.status),['healthy','missing']);
+  assert.deepEqual(JSON.parse(pairScrub.stdout).results.find(x=>x.id===pairChunkId).replicas.map(x=>x.status),['healthy','missing']);
   const pairRepair=await pairRun('repair');
   assert.equal(pairRepair.code,0,pairRepair.stderr);
-  const repaired=JSON.parse(pairRepair.stdout).results.find(x=>x.id===id);
+  const repaired=JSON.parse(pairRepair.stdout).results.find(x=>x.id===pairChunkId);
   assert.deepEqual(repaired.results.map(x=>x.status),['healthy','repaired']);
   assert.equal(repaired.healthy,2);
   assert.equal((await readFile(chunk)).toString(),'writes resumed');
