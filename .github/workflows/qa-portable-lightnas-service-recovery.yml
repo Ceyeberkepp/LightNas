@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -26,8 +26,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD^)" = 080bdae11db23e26f648921a3c192f0c92633e08
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-portable-lightnas-service-recovery.yml
+          test "$(git rev-parse HEAD^)" = 01c69caa44ef29f585c5f2db09b698f4e8e4f19f
+          test "$(git rev-parse HEAD~2)" = 080bdae11db23e26f648921a3c192f0c92633e08
+          test "$(git diff --name-only HEAD~2 HEAD)" = .github/workflows/qa-portable-lightnas-service-recovery.yml
           npm install --no-audit --no-fund --no-package-lock --ignore-scripts
           cat >> test/external-backup-intake.test.mjs <<'JS'
           
@@ -53,10 +54,10 @@ jobs:
             execFileSync('openssl',['req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],{stdio:'ignore'});
             const ca=await readFile(cert);
             async function start(home){
-              const shares=join(home,'shares');await mkdir(shares,{mode:0o700,recursive:true});
+              const files=join(home,'files');await mkdir(files,{mode:0o700,recursive:true});
               const boot="import {readFile} from 'node:fs/promises'; import {createServer} from './src/server.mjs'; const tls={cert:await readFile(process.env.FIXTURE_CERT),key:await readFile(process.env.FIXTURE_KEY)}; const s=createServer({tls}); s.listen(0,'127.0.0.1',()=>console.log('RECOVERY_PORT='+s.address().port));";
               service=spawn(process.execPath,['--input-type=module','-e',boot],{env:{
-                PATH:process.env.PATH,HOME:home,NAS_DATA_FILE:join(home,'state.json'),NAS_SHARE_ROOT:shares,
+                PATH:process.env.PATH,HOME:home,NAS_DATA_FILE:join(home,'state.json'),
                 FIXTURE_CERT:cert,FIXTURE_KEY:key,LIGHTNAS_HOST_SOCKET:join(home,'no-host.sock'),
                 LIGHTNAS_STORAGE_AGENT_SOCKET:join(home,'no-storage.sock'),LIGHTNAS_MIGRATION_RESUME_DIR:join(home,'imports'),
                 LIGHTNAS_CATALOG_CACHE_DIR:join(home,'catalog'),LIGHTNAS_LICENSE_RECEIPT:join(home,'no-license.json'),
@@ -80,10 +81,14 @@ jobs:
             const filename='fixture.txt', file=Buffer.from('Original synthetic bytes recovered over authenticated HTTPS.\n');
             const first=await start(original);
             assert.equal(JSON.parse((await first('/api/status')).bytes).setupRequired,true);
-            assert.equal((await first('/api/setup',setup)).status,201);
-            await writeFile(join(original,'shares',filename),file,{flag:'wx',mode:0o600});
+            const provisioned=await first('/api/setup',setup);
+            assert.equal(provisioned.status,201);assert.ok(provisioned.cookie);
+            await writeFile(join(original,'files',filename),file,{flag:'wx',mode:0o600});
+            const before=await first('/api/files/download?path='+filename,undefined,provisioned.cookie);
+            assert.equal(before.status,200,'Original fixture must expose the file before backup');
+            assert.deepEqual(before.bytes,file);
             await stop();
-            const captures=[['nas-state.json',join(original,'state.json')],['share-fixture.txt',join(original,'shares',filename)]];
+            const captures=[['nas-state.json',join(original,'state.json')],['share-fixture.txt',join(original,'files',filename)]];
             const artifacts=[];
             for(const [name,path] of captures){
               const bytes=await readFile(path);
@@ -100,8 +105,8 @@ jobs:
             const verified=await verifyExternalBackupExport({exportDirectory:portable,sourceId,bundleId,producerPublicKey});
             assert.equal(verified.manifestSha256,hash(manifest));
             const baseExport=join(portable,sourceId,bundleId);
-            await mkdir(join(replacement,'shares'),{mode:0o700});
-            const targets=[join(replacement,'state.json'),join(replacement,'shares',filename)];
+            await mkdir(join(replacement,'files'),{mode:0o700});
+            const targets=[join(replacement,'state.json'),join(replacement,'files',filename)];
             for(let i=0;i<artifacts.length;i++){
               const {name,sha256}=artifacts[i], blob=await readFile(join(baseExport,name));
               assert.equal(hash(blob),sha256);
