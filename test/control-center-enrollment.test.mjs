@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,randomUUID,createHash,verify} from 'node:crypto';
+import {enrollmentRequest} from '../src/control-center-enrollment.mjs';
+test('enrollment proves possession and binds the appliance and activation credential',()=>{
+ const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+ const args={privateKey,instanceId:randomUUID(),licenseKey:'LA-'+'a'.repeat(64),version:'0.12.0',physicalSockets:2,now:1700000000000};
+ const {headers,body}=enrollmentRequest(args);
+ const payload=JSON.parse(body);
+ assert.equal(payload.devicePublicKey,publicKey.export({format:'jwk'}).x);
+ assert.equal(payload.physicalSockets,2);
+ assert.equal(headers['x-lightnas-device-mode'],'enroll');
+ const canonical=['lightnas-device-enrollment-v1',args.instanceId,headers['x-lightnas-device-nonce'],headers['x-lightnas-device-time'],payload.devicePublicKey,createHash('sha256').update(args.licenseKey).digest('base64url')].join('\n');
+ const sig=Buffer.from(headers['x-lightnas-device-signature'],'base64url');
+ assert.equal(verify(null,Buffer.from(canonical),publicKey,sig),true);
+ assert.equal(verify(null,Buffer.from(canonical.replace(args.instanceId,randomUUID())),publicKey,sig),false);
+ assert.notEqual(enrollmentRequest(args).headers['x-lightnas-device-nonce'],headers['x-lightnas-device-nonce']);
+ assert.throws(()=>enrollmentRequest({...args,physicalSockets:0}));
+ assert.throws(()=>enrollmentRequest({...args,licenseKey:'invalid'}));
+});

@@ -1,5 +1,5 @@
 import {readFile} from 'node:fs/promises';
-import {supportAuthorization} from './license.mjs';
+import {supportRequestAuthorization} from './license.mjs';
 
 const fail=(status,message)=>Object.assign(Error(message),{status});
 export const SUPPORT_GUIDES=Object.freeze([
@@ -50,14 +50,16 @@ async function boundedJson(response) {
   return JSON.parse(Buffer.concat(chunks,size).toString('utf8'));
  }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
 }
-export async function supportTickets({instanceId,input,fetchImpl=fetch,authorize=supportAuthorization,endpoint=supportEndpoint()}){
- const credential=await authorize({instanceId});
+export async function supportTickets({instanceId,input,fetchImpl=fetch,authorize=supportRequestAuthorization,endpoint=supportEndpoint()}){
  if(!endpoint)throw fail(409,'Control Center support endpoint is not configured.');
  const body=input===undefined?undefined:ticketInput(input);
+ const authorization=await authorize({instanceId});
+ // Keep the injected legacy authorization contract for callers/tests.
+ const {credential,proofHeaders={}}=typeof authorization==='string'?{credential:authorization}:authorization;
  let response;
  try{
   response=await fetchImpl(endpoint,{method:body?'POST':'GET',redirect:'error',
-   signal:AbortSignal.timeout(15000),headers:{Accept:'application/json',Authorization:'Bearer '+credential,
+   signal:AbortSignal.timeout(15000),headers:{...proofHeaders,Accept:'application/json',Authorization:'Bearer '+credential,
    ...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
  }catch{throw fail(502,'Unable to reach LightNAS Control Center.');}
  if(!response.ok){
