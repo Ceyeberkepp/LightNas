@@ -1,0 +1,92 @@
+name: Portable SQLite WAL recovery snapshot
+on:
+  push:
+    branches: [dot/qa-portable-wal-snapshot]
+    paths: [.github/workflows/qa-portable-wal-snapshot.yml]
+permissions:
+  contents: read
+jobs:
+  wal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Verify committed data survives signed export, with pending changes excluded
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = 080bdae11db23e26f648921a3c192f0c92633e08
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-portable-wal-snapshot.yml
+          cat >> test/external-backup-intake.test.mjs <<'JS'
+          
+          test('signed portable WAL snapshot keeps committed data and excludes an in-flight transaction', {timeout:18000}, async t=>{
+            const {DatabaseSync,backup}=await import('node:sqlite');
+            const {verifyExternalBackupExport}=await import('../src/external-backup-intake.mjs');
+            const base=await mkdtemp(join(tmpdir(),'lightnas-open-wal-'));
+            t.after(()=>rm(base,{recursive:true,force:true}));
+            const datadir=join(base,'active'),root=join(base,'ingest'),storeRoot=join(base,'sealed'),
+              rehearsalRoot=join(base,'rehearsal'),exportRoot=join(base,'exports'),portable=join(base,'portable'),restore=join(base,'restore');
+            const dir=join(root,sourceId,bundleId);
+            await Promise.all([datadir,dir,storeRoot,rehearsalRoot,exportRoot,restore].map(path=>mkdir(path,{recursive:true,mode:0o700})));
+            const original=join(datadir,'app.sqlite'), name='app-snapshot.sqlite', target=join(dir,name);
+            const writer=new DatabaseSync(original);
+            try{
+              writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE records(id INTEGER PRIMARY KEY, state TEXT NOT NULL)');
+              writer.exec("INSERT INTO records VALUES (1, 'committed')");
+              const wal=join(datadir,'app.sqlite-wal');
+              assert.ok((await readFile(wal)).length>32,'fixture must have WAL records');
+              writer.exec("BEGIN IMMEDIATE; INSERT INTO records VALUES (2, 'pending')");
+              assert.equal(writer.prepare('SELECT count(*) AS n FROM records').get().n,2);
+              const reader=new DatabaseSync(original,{readOnly:true});
+              try {
+                assert.equal(reader.prepare('SELECT count(*) AS n FROM records').get().n,1);
+                await backup(reader,target,{rate:16});
+              }finally{reader.close();}
+              // Finalize only the copied database so the portable file needs no sidecars.
+              const copy=new DatabaseSync(target);
+              try{
+                assert.equal(copy.prepare('PRAGMA journal_mode=DELETE').get().journal_mode,'delete');
+                assert.equal(copy.prepare('SELECT count(*) AS n FROM records').get().n,1);
+              }finally{copy.close();}
+              // The original writer can still commit normally; that later row must not appear in the snapshot.
+              writer.exec('COMMIT');
+              assert.equal(writer.prepare('SELECT count(*) AS n FROM records').get().n,2);
+            }finally{writer.close();}
+            assert.deepEqual(await readdir(dir),[name]);
+            const bytes=await readFile(target);
+            const manifest=Buffer.from(JSON.stringify({version:1,sourceId,bundleId,artifacts:[{name,size:bytes.length,sha256:hash(bytes)}]}));
+            await writeFile(join(dir,'manifest.json'),manifest,{mode:0o600});
+            const config={root,storeRoot,rehearsalRoot,exportRoot,sourceId,producerPublicKey};
+            await createExternalBackupSealer(config)(signed({manifestSha256:hash(manifest)}));
+            const exported=await createExternalBackupRecoveryExport(config)(bundleId);
+            await cp(exported.exportDirectory,portable,{recursive:true,force:false,errorOnExist:true});
+            await Promise.all([datadir,root,storeRoot,rehearsalRoot,exportRoot].map(path=>rm(path,{recursive:true,force:true})));
+            const verdict=await verifyExternalBackupExport({exportDirectory:portable,sourceId,bundleId,producerPublicKey});
+            assert.equal(verdict.manifestSha256,hash(manifest));
+            const exportedFile=join(portable,sourceId,bundleId,name);
+            const exportedBytes=await readFile(exportedFile);
+            assert.equal(hash(exportedBytes),hash(bytes));
+            const restoredPath=join(restore,name);
+            await writeFile(restoredPath,exportedBytes,{mode:0o600,flag:'wx'});
+            const restored=new DatabaseSync(restoredPath,{readOnly:true});
+            try{
+              assert.equal(restored.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+              assert.deepEqual(restored.prepare('SELECT id,state FROM records').all().map(row=>({...row})),[{id:1,state:'committed'}]);
+            }finally{restored.close();}
+            assert.deepEqual(await readdir(restore),[name]);
+            assert.equal(hash(await readFile(exportedFile)),hash(bytes));
+          });
+          JS
+          node --check test/external-backup-intake.test.mjs
+          node --test --test-name-pattern='signed portable WAL snapshot' test/external-backup-intake.test.mjs
