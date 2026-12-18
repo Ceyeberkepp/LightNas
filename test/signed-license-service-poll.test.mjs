@@ -20,6 +20,11 @@ test('real NAS service polls signed license and authenticated status returns Com
  const envelope=claims=>{const bytes=Buffer.from(JSON.stringify(claims));return {payload:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')};};
  const enterprise=envelope({instanceId:config.instanceId,licenseId,expiresAt,edition:'enterprise',features:{support:true,compliance_assessments:true,distributed_lds:true,advanced_kubernetes:true,branding:true}});
  const original=enterprise.payload+'.'+enterprise.signature;
+ const replacementId=randomUUID();
+ const replacement=envelope({instanceId:config.instanceId,licenseId:replacementId,expiresAt,edition:'enterprise',
+   features:{support:true,compliance_assessments:true,distributed_lds:true,advanced_kubernetes:true,branding:true}});
+ const reissueKeys={old:'fixture-revoked-key',fresh:'fixture-replacement-key'};
+ let reissueRequests=0;
  const receiptPath=join(dir,'receipt.json'), certPath=join(dir,'cert.pem'), keyPath=join(dir,'key.pem');
  function bind(server){return new Promise((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',()=>ok(server.address().port)));}
  const seen=[];let invalidRequests=0;
@@ -29,6 +34,16 @@ test('real NAS service polls signed license and authenticated status returns Com
   const {request}=await import('node:https');
   manager=https({cert,key},async(req,res)=>{
     try{
+     if(req.method==='POST'&&req.url==='/api/v1/license/verify'){
+       const chunks=[];for await(const chunk of req)chunks.push(chunk);
+       const activation=JSON.parse(Buffer.concat(chunks).toString());
+       assert.equal(activation.instanceId,config.instanceId);
+       assert.ok([reissueKeys.old,reissueKeys.fresh].includes(activation.licenseKey));
+       reissueRequests++;
+       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(
+         activation.licenseKey===reissueKeys.old?enterprise:replacement));
+       return;
+     }
      if(req.method!=='POST'||req.url!=='/api/v1/license/status'||req.headers.authorization!=='Bearer '+original){
        invalidRequests++;return res.writeHead(403).end();
      }
@@ -127,7 +142,25 @@ test('real NAS service polls signed license and authenticated status returns Com
   const blocked=await api(compliance);
   assert.equal(blocked.status,403);assert.equal(blocked.data.code,'FEATURE_LOCKED');
   console.log('PASS same-process signed downgrade relocks all four Enterprise features and blocks the formerly allowed Compliance route');
+  const revokedBytes=await readFile(receiptPath,'utf8');
+  const stale=await api('/api/license/verify',{licenseKey:reissueKeys.old});
+  assert.equal(stale.status,409);
+  assert.match(stale.data.error,/revoked/);
+  assert.equal(await readFile(receiptPath,'utf8'),revokedBytes);
+  assert.equal((await api('/api/license')).data.edition,'community');
+  assert.equal((await api(compliance)).status,403);
+  const activated=await api('/api/license/verify',{licenseKey:reissueKeys.fresh});
+  assert.equal(activated.status,200);assert.equal(activated.data.edition,'enterprise');
+  assert.equal(activated.data.instanceId,config.instanceId);
+  const activeReceipt=JSON.parse(await readFile(receiptPath,'utf8'));
+  assert.equal(activeReceipt.payload,replacement.payload);
+  assert.equal(activeReceipt.signature,replacement.signature);
+  const recovered=await api('/api/features');
+  for(const feature of gatedFeatures)assert.equal(recovered.data.premium.features[feature],true);
+  assert.equal((await api(compliance)).status,200);
+  assert.equal(reissueRequests,2);
   process.kill(pid,0);
+  console.log('PASS old signed activation cannot undo revocation; a newly issued entitlement restores access in the same NAS process');
   console.log('PASS recurring poll applies verified downgrade; authenticated same-process license status returns Community');
  }finally{
   if(child?.pid&&child.exitCode===null){child.kill();await new Promise(ok=>child.once('exit',ok));}
