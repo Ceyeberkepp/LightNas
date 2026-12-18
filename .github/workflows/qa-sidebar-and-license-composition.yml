@@ -1,0 +1,48 @@
+name: Compose Sidebar and Enterprise locks on disposable checkout
+on:
+  push:
+    branches: [dot/qa-sidebar-and-license-composition]
+    paths: [.github/workflows/qa-sidebar-and-license-composition.yml]
+permissions:
+  contents: read
+jobs:
+  composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Check if exact product changes compose cleanly without changing either branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          LICENSE_HEAD=6f04085809eaac1fc4eae8f8f0303cd87faf70b2
+          SIDEBAR_HEAD=a24c55d283d92b97cc8d4818489a30f6a4523007
+          COMMON=ac760a789d8c5e8a3661c9e82c76c2ead8b00f48
+          test "$(git rev-parse HEAD^)" = "$LICENSE_HEAD"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-sidebar-and-license-composition.yml
+          git fetch --no-tags origin "$SIDEBAR_HEAD"
+          test "$(git rev-parse FETCH_HEAD)" = "$SIDEBAR_HEAD"
+          test "$(git merge-base "$LICENSE_HEAD" "$SIDEBAR_HEAD")" = "$COMMON"
+          # This creates a temporary local result tree only. No push or branch update.
+          if ! git merge-tree --write-tree "$LICENSE_HEAD" "$SIDEBAR_HEAD" > "$RUNNER_TEMP/composition.txt"; then
+            sed -n '/^CONFLICT /p' "$RUNNER_TEMP/composition.txt"
+            exit 1
+          fi
+          read -r tree < "$RUNNER_TEMP/composition.txt"
+          git cat-file -e "$tree^{tree}"
+          git read-tree --reset -u "$tree"
+          node --check public/app.js
+          node --check src/server.mjs
+          npm install --no-package-lock --ignore-scripts --no-audit --no-fund
+          node --test test/sidebar-visibility-api.test.mjs test/render-navigation.test.mjs test/signed-license-revocation.test.mjs
