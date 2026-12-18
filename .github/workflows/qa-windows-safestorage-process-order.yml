@@ -1,0 +1,111 @@
+name: Windows native vault process-order diagnostic
+on:
+  push:
+    branches: [dot/qa-windows-safestorage-process-order]
+    paths: [.github/workflows/qa-windows-safestorage-process-order.yml]
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify test-only change and install fixed runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = 1b396d64bcbf61b783514ebb54b1d36d98ad77ee
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-windows-safestorage-process-order.yml
+          npm install --no-save --no-package-lock --no-audit --no-fund electron@45.7.0
+      - name: Check native encryption after writer shutdown versus concurrent open
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset ELECTRON_RUN_AS_NODE
+          cat > test/windows-native-order.mjs <<'JS'
+          import {app,safeStorage} from 'electron';
+          import {readFile,writeFile} from 'node:fs/promises';
+          import {join} from 'node:path';
+          import {once} from 'node:events';
+          const [mode,profile]=process.argv.slice(-2);
+          const sentinel='lightnas synthetic native encryption diagnostic';
+          const sealed=join(profile,'known-fixture.sealed');
+          app.setPath('userData',profile);
+          app.whenReady().then(async()=>{
+            try{
+              if(!await safeStorage.isAsyncEncryptionAvailable()){
+                console.log('RESULT=unavailable');app.exit(2);return;
+              }
+              if(mode==='write'){
+                await writeFile(sealed,await safeStorage.encryptStringAsync(sentinel),{mode:0o600,flag:'wx'});
+                process.stdin.resume();
+                const release=once(process.stdin,'data');
+                console.log('WRITER_READY');
+                await release;
+                process.stdin.pause();
+                app.quit();
+              }else if(mode==='read'){
+                let outcome;
+                try {
+                  const result=await safeStorage.decryptStringAsync(await readFile(sealed));
+                  outcome=result?.result!==sentinel?'wrong-result':result.shouldReEncrypt?'re-encryption-required':'readable';
+                }catch{outcome='decrypt-refused';}
+                console.log('RESULT='+outcome);
+                app.exit(0);
+              }else{app.exit(3);}
+            }catch{console.log('RESULT=unexpected');app.exit(4);}
+          }).catch(()=>app.exit(5));
+          JS
+          cat > test/windows-native-order.cjs <<'JS'
+          const {spawn}=require('node:child_process');
+          const {mkdtemp,rm}=require('node:fs/promises');
+          const {join}=require('node:path');
+          const {tmpdir}=require('node:os');
+          const assert=require('node:assert/strict');
+          const children=new Set();
+          function start(mode,profile){
+            const child=spawn(require('electron'),['--disable-gpu','test/windows-native-order.mjs',mode,profile],{stdio:['pipe','pipe','ignore']});
+            children.add(child);
+            let output='', ready;
+            const running=new Promise(ok=>{ready=ok;});
+            child.stdout.on('data',chunk=>{output+=chunk.toString();if(output.includes('WRITER_READY'))ready();});
+            const closed=new Promise((ok,no)=>{
+              child.once('error',no);
+              child.once('close',code=>{children.delete(child);ok({code,output});});
+            });
+            return {child,running,closed};
+          }
+          async function read(profile){
+            const {code,output}=await start('read',profile).closed;
+            assert.equal(code,0,'reader exited without an observation');
+            const result=output.split(/\r?\n/).find(line=>/^RESULT=(?:wrong-result|re-encryption-required|readable|decrypt-refused)$/.test(line));
+            assert.ok(result,'reader did not emit an allowlisted result');
+            return result;
+          }
+          async function trial(serial){
+            const profile=await mkdtemp(join(tmpdir(),'ln-win-native-order-'));
+            try{
+              const writer=start('write',profile);
+              await Promise.race([writer.running,writer.closed.then(()=>{throw Error('writer did not produce sealed fixture');})]);
+              if(serial){writer.child.stdin.end('exit\n');assert.equal((await writer.closed).code,0);}
+              const state=await read(profile);
+              if(!serial){writer.child.stdin.end('exit\n');assert.equal((await writer.closed).code,0);}
+              console.log((serial?'AFTER_ORDERLY_EXIT ':'WHILE_WRITER_LIVE ')+state);
+            }finally{await rm(profile,{force:true,recursive:true}).catch(()=>{});}
+          }
+          const deadline=setTimeout(()=>{for(const child of children)child.kill();console.error('Process-order diagnostic timed out');process.exitCode=1;},80000);
+          (async()=>{await trial(true);await trial(false);})().catch(e=>{
+            console.error(e.message);process.exitCode=1;
+          }).finally(()=>{clearTimeout(deadline);for(const child of children)child.kill();});
+          JS
+          node --check test/windows-native-order.mjs
+          node --check test/windows-native-order.cjs
+          node test/windows-native-order.cjs
