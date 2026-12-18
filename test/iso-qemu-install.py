@@ -183,7 +183,7 @@ def verify_installer_admin_https():
     print("Installed identity PASS: short hostname and full hostname separated; appliance time zone retained", flush=True)
 
 
-def isolated_prompt_row(frame):
+def isolated_prompt_row(frame, run_ocr=subprocess.run, budget=20):
     """Read whole physical text rows, independently of sparse-screen OCR."""
     from PIL import Image, ImageOps
     with Image.open(frame) as opened:
@@ -201,9 +201,13 @@ def isolated_prompt_row(frame):
             bands.append([y, y])
         elif active:
             bands[-1][1] = y
+    deadline = time.monotonic() + budget
     with tempfile.TemporaryDirectory(prefix="ln-console-row-") as temporary:
         raster = Path(temporary) / "row.png"
-        for top, bottom in bands[-6:]:
+        for top, bottom in reversed(bands[-6:]):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             if not 6 <= bottom - top + 1 <= 40:
                 continue
             row = mask.crop((0, top, mask.width, bottom + 1))
@@ -213,8 +217,13 @@ def isolated_prompt_row(frame):
             row = ImageOps.invert(row.crop(box))
             row = row.resize((row.width * 3, row.height * 3), Image.Resampling.LANCZOS)
             ImageOps.expand(row, border=16, fill=255).save(raster)
-            proc = subprocess.run(["tesseract", str(raster), "stdout", "--psm", "7"],
-                                  capture_output=True, text=True, timeout=3, check=True)
+            try:
+                proc = run_ocr(["tesseract", str(raster), "stdout", "--psm", "7"],
+                               capture_output=True, text=True, timeout=min(7, remaining),
+                               check=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                # A skipped row cannot establish a prompt. Try other rows/frames.
+                continue
             result = proc.stdout.strip().lower()
             # Full line and colon: a banner mentioning login does not count.
             if re.fullmatch(r"lightnas[- ]lab(?:[.]fixture[.]invalid)?\s+login\s*:", result):
@@ -238,6 +247,20 @@ def check_isolated_prompt_row():
                 draw.text((8, 30 * i), line, font=font, fill=220)
             img.save(target)
             assert isolated_prompt_row(target) is want, (lines, want)
+        img = Image.new("L", (800, 480))
+        draw = ImageDraw.Draw(img)
+        draw.text((8, 30), "lightnas-lab login:", font=font, fill=220)
+        draw.text((8, 65), "unrelated row", font=font, fill=220)
+        img.save(target)
+        calls = []
+        def first_row_times_out(args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            return subprocess.run(args, **kwargs)
+        assert isolated_prompt_row(target, run_ocr=first_row_times_out)
+        assert len(calls) == 2
+        assert all(c["env"]["OMP_THREAD_LIMIT"] == "1" for c in calls)
 
 def verify_installed_vga(child, endpoint, scratch):
     spec = importlib.util.spec_from_file_location("iso_gui", Path(__file__).with_name("iso-qemu-gui-dwell.py"))
@@ -258,7 +281,7 @@ def verify_installed_vga(child, endpoint, scratch):
             drain_installed_console(child)
             display.command("screendump", filename=str(ppm))
             frames += 1
-            if isolated_prompt_row(ppm):
+            if isolated_prompt_row(ppm, budget=min(20, max(0, end - time.monotonic()))):
                 print("Installed VGA prompt observed; stopped before entering credentials.", flush=True)
                 return
             time.sleep(2)
@@ -271,7 +294,7 @@ def verify_installed_vga(child, endpoint, scratch):
 def main():
     if sys.argv[1:] == ["--check-console-ocr"]:
         check_isolated_prompt_row()
-        print("Console OCR check PASS: accepts exact synthetic prompt and rejects banner and split rows", flush=True)
+        print("Console OCR check PASS: accepts exact prompt, rejects banner and split rows, and tolerates one row timeout", flush=True)
         return
     if len(sys.argv) != 2:
         raise SystemExit("usage: iso-qemu-install.py <LightNAS-amd64.iso>")
