@@ -1,0 +1,127 @@
+name: Disposable LightNAS service recovery from portable export
+on:
+  push:
+    branches: [dot/qa-portable-lightnas-service-recovery]
+    paths: [.github/workflows/qa-portable-lightnas-service-recovery.yml]
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Reopen restored LightNAS with original account and byte-exact stored file
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = 080bdae11db23e26f648921a3c192f0c92633e08
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-portable-lightnas-service-recovery.yml
+          npm install --no-audit --no-fund --no-package-lock --ignore-scripts
+          cat >> test/external-backup-intake.test.mjs <<'JS'
+          
+          test('signed portable export restores a fresh LightNAS service login settings and file', {timeout:45000}, async t=>{
+            const {execFileSync,spawn}=await import('node:child_process');
+            const {once}=await import('node:events');
+            const {request}=await import('node:https');
+            const {setTimeout:delay}=await import('node:timers/promises');
+            const {verifyExternalBackupExport}=await import('../src/external-backup-intake.mjs');
+            const base=await mkdtemp(join(tmpdir(),'lightnas-portable-service-'));
+            let service;
+            async function stop(){
+              if(!service || service.exitCode!==null||service.signalCode!==null)return;
+              const done=once(service,'exit');
+              service.kill();await done;
+            }
+            t.after(async()=>{await stop();await rm(base,{recursive:true,force:true});});
+            const root=join(base,'source'),storeRoot=join(base,'sealed'),rehearsalRoot=join(base,'rehearsal'),
+              exportRoot=join(base,'exports'),portable=join(base,'portable'),original=join(base,'original'),replacement=join(base,'replacement');
+            const dir=join(root,sourceId,bundleId);
+            await Promise.all([dir,storeRoot,rehearsalRoot,exportRoot,original,replacement].map(p=>mkdir(p,{recursive:true,mode:0o700})));
+            const cert=join(base,'loopback.pem'),key=join(base,'loopback.key');
+            execFileSync('openssl',['req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],{stdio:'ignore'});
+            const ca=await readFile(cert);
+            async function start(home){
+              const shares=join(home,'shares');await mkdir(shares,{mode:0o700,recursive:true});
+              const boot="import {readFile} from 'node:fs/promises'; import {createServer} from './src/server.mjs'; const tls={cert:await readFile(process.env.FIXTURE_CERT),key:await readFile(process.env.FIXTURE_KEY)}; const s=createServer({tls}); s.listen(0,'127.0.0.1',()=>console.log('RECOVERY_PORT='+s.address().port));";
+              service=spawn(process.execPath,['--input-type=module','-e',boot],{env:{
+                PATH:process.env.PATH,HOME:home,NAS_DATA_FILE:join(home,'state.json'),NAS_SHARE_ROOT:shares,
+                FIXTURE_CERT:cert,FIXTURE_KEY:key,LIGHTNAS_HOST_SOCKET:join(home,'no-host.sock'),
+                LIGHTNAS_STORAGE_AGENT_SOCKET:join(home,'no-storage.sock'),LIGHTNAS_MIGRATION_RESUME_DIR:join(home,'imports'),
+                LIGHTNAS_CATALOG_CACHE_DIR:join(home,'catalog'),LIGHTNAS_LICENSE_RECEIPT:join(home,'no-license.json'),
+                LIGHTNAS_LICENSE_SERVER_URL:'',LIGHTNAS_UPDATE_MANIFEST_URL:'',LIGHTNAS_CONTROL_CENTER_SUPPORT_URL:''
+              },stdio:['ignore','pipe','ignore']});
+              let port,output='';service.stdout.on('data',chunk=>{output=(output+chunk).slice(-8192);port=Number(/RECOVERY_PORT=(\d+)/.exec(output)?.[1]??0);});
+              const end=Date.now()+9000;while(!port&&Date.now()<end&&service.exitCode===null)await delay(75);
+              assert.ok(port,'fixture service failed to bind');
+              const origin='https://127.0.0.1:'+port;
+              return (path,data,cookie)=>new Promise((resolve,reject)=>{
+                const bytes=data===undefined?undefined:JSON.stringify(data);
+                const req=request(origin+path,{ca,agent:false,method:bytes?'POST':'GET',headers:{origin,'x-lightnas-request':'1',
+                  ...(cookie?{Cookie:cookie}:{}),...(bytes?{'content-type':'application/json','content-length':Buffer.byteLength(bytes)}:{})}},res=>{
+                  const body=[];res.on('data',data=>body.push(data));res.on('end',()=>resolve({status:res.statusCode,cookie:res.headers['set-cookie']?.[0]?.split(';')[0],bytes:Buffer.concat(body)}));
+                });
+                req.setTimeout(3000,()=>req.destroy());req.on('error',reject);req.end(bytes);
+              });
+            }
+            const password='fixture-only-restore-password-42';
+            const setup={deviceName:'restore-fixture',username:'restore-owner',password,timezone:'UTC'};
+            const filename='fixture.txt', file=Buffer.from('Original synthetic bytes recovered over authenticated HTTPS.\n');
+            const first=await start(original);
+            assert.equal(JSON.parse((await first('/api/status')).bytes).setupRequired,true);
+            assert.equal((await first('/api/setup',setup)).status,201);
+            await writeFile(join(original,'shares',filename),file,{flag:'wx',mode:0o600});
+            await stop();
+            const captures=[['nas-state.json',join(original,'state.json')],['share-fixture.txt',join(original,'shares',filename)]];
+            const artifacts=[];
+            for(const [name,path] of captures){
+              const bytes=await readFile(path);
+              await writeFile(join(dir,name),bytes,{flag:'wx',mode:0o600});
+              artifacts.push({name,size:bytes.length,sha256:hash(bytes)});
+            }
+            const manifest=Buffer.from(JSON.stringify({version:1,sourceId,bundleId,artifacts}));
+            await writeFile(join(dir,'manifest.json'),manifest,{flag:'wx',mode:0o600});
+            const config={root,storeRoot,rehearsalRoot,exportRoot,sourceId,producerPublicKey};
+            await createExternalBackupSealer(config)(signed({manifestSha256:hash(manifest)}));
+            const exported=await createExternalBackupRecoveryExport(config)(bundleId);
+            await cp(exported.exportDirectory,portable,{recursive:true,errorOnExist:true,force:false});
+            await Promise.all([original,root,storeRoot,rehearsalRoot,exportRoot].map(p=>rm(p,{recursive:true,force:true})));
+            const verified=await verifyExternalBackupExport({exportDirectory:portable,sourceId,bundleId,producerPublicKey});
+            assert.equal(verified.manifestSha256,hash(manifest));
+            const baseExport=join(portable,sourceId,bundleId);
+            await mkdir(join(replacement,'shares'),{mode:0o700});
+            const targets=[join(replacement,'state.json'),join(replacement,'shares',filename)];
+            for(let i=0;i<artifacts.length;i++){
+              const {name,sha256}=artifacts[i], blob=await readFile(join(baseExport,name));
+              assert.equal(hash(blob),sha256);
+              await writeFile(targets[i],blob,{flag:'wx',mode:0o600});
+            }
+            const app=await start(replacement);
+            assert.equal(JSON.parse((await app('/api/status')).bytes).setupRequired,false);
+            const endpoint='/api/files/download?path='+filename;
+            assert.equal((await app(endpoint)).status,401);
+            assert.equal((await app('/api/login',{username:setup.username,password:'not-the-original-pass'})).status,401);
+            const login=await app('/api/login',{username:setup.username,password});
+            assert.equal(login.status,200);assert.ok(login.cookie);
+            const settings=await app('/api/settings',undefined,login.cookie);
+            assert.equal(settings.status,200);
+            const page=JSON.parse(settings.bytes);
+            assert.equal(page.username,setup.username);assert.equal(page.deviceName,setup.deviceName);
+            const download=await app(endpoint,undefined,login.cookie);
+            assert.equal(download.status,200);assert.deepEqual(download.bytes,file);
+            for(const rec of artifacts)assert.equal(hash(await readFile(join(baseExport,rec.name))),rec.sha256);
+          });
+          JS
+          node --check test/external-backup-intake.test.mjs
+          node --test --test-name-pattern='signed portable export restores a fresh LightNAS service' test/external-backup-intake.test.mjs
