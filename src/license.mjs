@@ -150,6 +150,23 @@ export async function supportRequestAuthorization({instanceId}) {
   }
 }
 
+// Enterprise reporting never borrows the Community support entitlement.
+export async function agentAuthorization({instanceId}) {
+  try {
+    if (typeof instanceId !== 'string' || !instanceId.trim() || !exactControlCenterEndpoint()) throw Error('not configured');
+    const receipt = JSON.parse(await readFile(receiptFile,'utf8'));
+    const payload = signedReceiptPayload(receipt,instanceId,await configuredPublicKey());
+    if (payload.edition !== 'enterprise' || !payload.expiresAt || Date.parse(payload.expiresAt) <= Date.now()) throw Error('not entitled');
+    const credential=receipt.payload+'.'+receipt.signature;
+    if (!deviceEnrollmentEnabled) return {credential,proofHeaders:{}};
+    const {privateKey}=await loadDeviceIdentity(deviceIdentityDirectory);
+    return {credential,proofHeaders:deviceProofHeaders({privateKey,licenseId:payload.licenseId,
+      instanceId,purpose:'paid',credential})};
+  } catch {
+    throw Object.assign(Error('An active Enterprise entitlement and configured appliance identity are required.'),{status:403});
+  }
+}
+
 export async function licenseStatus({ instanceId, version }) {
   const verificationKey = await configuredPublicKey();
   let payload = null;

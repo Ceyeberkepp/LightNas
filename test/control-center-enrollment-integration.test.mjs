@@ -4,6 +4,8 @@ import {createHash,createPublicKey,generateKeyPairSync,randomUUID,sign,verify} f
 import {mkdtemp,readFile,rm,stat,unlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {createControlCenterReporter} from '../src/control-center-agent-lifecycle.mjs';
+import {sendAgentReport} from '../src/control-center-agent.mjs';
 import {supportTickets} from '../src/control-center-support.mjs';
 
 let caseNumber=0;
@@ -103,3 +105,57 @@ test('enrollment rejects another HTTPS path before creating an identity or sendi
  await assert.rejects(module.verifyLicense({licenseKey:key,instanceId,version}),{status:409});
  await assert.rejects(stat(join(dir,'device-identity')),{code:'ENOENT'});
 },{url:'https://manager.example/verify'}));
+
+test('Enterprise reporter signs each outbound request and remains dormant after opt-out, downgrade or missing identity',()=>fixture(async({module,dir,file,receipt})=>{
+ let publicKey;
+ globalThis.fetch=async(url,req)=>{
+  const body=JSON.parse(req.body);
+  publicKey=createPublicKey({format:'jwk',key:{kty:'OKP',crv:'Ed25519',x:body.devicePublicKey}});
+  return Response.json(receipt());
+ };
+ await module.verifyLicense({licenseKey:key,instanceId,version});
+ const active=await readFile(file,'utf8');
+ let optIn=true, calls=0, collects=0;
+ const nonces=new Set();
+ const reporter=createControlCenterReporter({
+  agentVersion:version,
+  getEnrollment:async()=>{
+   if(!optIn)return null;
+   const license=await module.licenseStatus({instanceId,version});
+   try{return {...license,...await module.agentAuthorization({instanceId}),reportingEnabled:true,trustedLicenseUrl:managerUrl};}
+   catch{return null;}
+  },
+  collect:async()=>{collects++;return {hardware:{environment:'virtualized',physicalSockets:2}};},
+  send:options=>sendAgentReport({...options,fetchImpl:async(url,req)=>{
+   calls++;
+   assert.equal(url,'https://manager.example/api/v1/agent/report');
+   assert.equal(req.redirect,'error');
+   const r=JSON.parse(active),credential=r.payload+'.'+r.signature;
+   assert.equal(req.headers.get('Authorization'),'Bearer '+credential);
+   const nonce=req.headers.get('x-lightnas-device-nonce');
+   assert.ok(!nonces.has(nonce));nonces.add(nonce);
+   const canonical=['lightnas-device-proof-v1','paid',licenseId,instanceId,nonce,req.headers.get('x-lightnas-device-time'),digest(credential)].join('\n');
+   assert.ok(verify(null,Buffer.from(canonical),publicKey,Buffer.from(req.headers.get('x-lightnas-device-signature'),'base64url')));
+   assert.deepEqual(JSON.parse(req.body),{agent_version:version});
+   return Response.json({});
+  }})
+ });
+ assert.deepEqual(await reporter.tick(),{state:'reported'});
+ assert.deepEqual(await reporter.tick(),{state:'reported'});
+ optIn=false;
+ assert.deepEqual(await reporter.tick(),{state:'dormant'});
+ optIn=true;
+ await writeFile(file,JSON.stringify(receipt({edition:'community'})));
+ assert.deepEqual(await reporter.tick(),{state:'dormant'});
+ await writeFile(file,active);
+ await unlink(join(dir,'device-identity','device.pem'));
+ assert.deepEqual(await reporter.tick(),{state:'dormant'});
+ assert.equal(calls,2);assert.equal(collects,2);
+ await assert.rejects(stat(join(dir,'device-identity','device.pem')),{code:'ENOENT'});
+}));
+test('legacy Enterprise agent uses signed bearer only; Community never gets an agent credential',()=>fixture(async({module,file,receipt})=>{
+ await writeFile(file,JSON.stringify(receipt()));
+ assert.deepEqual((await module.agentAuthorization({instanceId})).proofHeaders,{});
+ await writeFile(file,JSON.stringify(receipt({edition:'community'})));
+ await assert.rejects(module.agentAuthorization({instanceId}),{status:403});
+},{enabled:false}));
