@@ -2535,3 +2535,17 @@ dialog:not(.embedded-terminal-dialog) {
     backdrop-filter: none;
   }
 }
+
+/* Visibility preferences are separate from permission and feature classes. */
+.sidebar .ln-sidebar-preference-hidden { display:none !important; }
+[data-sidebar-visibility-form] .check { display:flex; align-items:center; gap:8px; margin:8px 0; }
+
+/* Keep the sidebar form's final control above the fixed mobile navigation. */
+@media (max-width: 760px) {
+  [data-sidebar-visibility-form] {
+    padding-block-end: calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+  [data-sidebar-visibility-form] > button[type="submit"] {
+    scroll-margin-block-end: calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+}
