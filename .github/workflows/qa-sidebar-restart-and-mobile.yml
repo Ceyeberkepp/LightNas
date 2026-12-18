@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 2
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -22,8 +22,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD^)" = 45996b27384d94df672b1f5605a2a4314530eb69
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-sidebar-restart-and-mobile.yml
+          test "$(git rev-parse HEAD^)" = 47e8f84093ab142784c6fb264b07380ba145ce51
+          test "$(git rev-parse HEAD~3)" = 45996b27384d94df672b1f5605a2a4314530eb69
+          test "$(git diff --name-only HEAD~3 HEAD | sort | paste -sd,)" = .github/workflows/qa-sidebar-restart-and-mobile.yml,public/styles.css
           npm install --no-audit --no-fund --no-package-lock --ignore-scripts playwright@1.51.1
           npx --no-install playwright install --with-deps chromium
           cat > test-support/sidebar-restart-browser.mjs <<'JS'
