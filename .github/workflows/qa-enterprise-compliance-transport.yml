@@ -1,0 +1,30 @@
+name: Signed Enterprise compliance TLS regression
+on:
+  push:
+    branches: [dot/qa-enterprise-compliance-transport]
+    paths: [.github/workflows/qa-enterprise-compliance-transport.yml]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Confirm the candidate is unchanged
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = 7ba98c9ad731f512c585c3904593e9eba0aafddf
+          test "$(git rev-parse HEAD~2)" = 4d4a2d5ccaf6ecaf7fe2f1e3a842f52a009fc5f6
+          test "$(git diff --name-only HEAD~2 HEAD | sort | paste -sd,)" = .github/workflows/qa-enterprise-compliance-transport.yml,test/compliance-live-transport.test.mjs
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm install --omit=dev --no-audit --no-fund
+      - run: node --test test/compliance-live-transport.test.mjs test/fresh-community-enterprise-gates.test.mjs
