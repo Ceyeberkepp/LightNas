@@ -3719,13 +3719,24 @@ function bindViewActions() {
       softwareLicenseRevision++;
       softwareLicenseLoad = null;
       state.softwareLoadedAt = 0;
-      state.overview = await request('/api/overview');
-      syncPremiumNavigation();
       refreshVisibleLicenseSummary();
+      let overviewRefreshed = false;
+      try {
+        state.overview = await request('/api/overview');
+        overviewRefreshed = true;
+      } catch {
+        // The signed activation already succeeded. Do not display stale unlocks
+        // or imply that the user must submit the key again.
+        if (state.overview?.appliance) {
+          state.overview = {...state.overview, appliance:{...state.overview.appliance, premiumFeatures:{}}};
+        }
+      }
+      syncPremiumNavigation();
       resetSupportStatus();
       void loadSupportStatus(true);
       if (softwareSettingsVisible()) void loadSoftwareAndLicense().catch(() => {});
-      toast(`LightNAS ${activatedEdition} edition verified.`);
+      toast(`LightNAS ${activatedEdition} edition verified.` +
+        (overviewRefreshed ? '' : ' Feature status could not refresh.'));
     } catch (problem) {
       if (form.isConnected) error.textContent = problem.message;
       else toast(problem.message);
