@@ -4,7 +4,7 @@ import {execFileSync,spawn} from 'node:child_process';
 import {createHash,generateKeyPairSync,randomBytes,randomUUID,sign,verify} from 'node:crypto';
 import {createServer as https} from 'node:https';
 import {createServer as tcp} from 'node:net';
-import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {chmod,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -25,6 +25,7 @@ test('real NAS service polls signed license and authenticated status returns Com
    features:{support:true,compliance_assessments:true,distributed_lds:true,advanced_kubernetes:true,branding:true}});
  const reissueKeys={old:'fixture-revoked-key',fresh:'fixture-replacement-key'};
  let reissueRequests=0;
+ const activationNonces=new Set();
  const receiptPath=join(dir,'receipt.json'), certPath=join(dir,'cert.pem'), keyPath=join(dir,'key.pem');
  function bind(server){return new Promise((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',()=>ok(server.address().port)));}
  const seen=[];let invalidRequests=0;
@@ -39,6 +40,20 @@ test('real NAS service polls signed license and authenticated status returns Com
        const activation=JSON.parse(Buffer.concat(chunks).toString());
        assert.equal(activation.instanceId,config.instanceId);
        assert.ok([reissueKeys.old,reissueKeys.fresh].includes(activation.licenseKey));
+       const expectedPublic=device.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
+       assert.equal(activation.devicePublicKey,expectedPublic);
+       const nonce=req.headers['x-lightnas-device-nonce'];
+       const timestamp=req.headers['x-lightnas-device-time'];
+       const signature=req.headers['x-lightnas-device-signature'];
+       assert.match(nonce,/^[a-f0-9-]{36}$/i);
+       assert.ok(!activationNonces.has(nonce)&&!seen.some(item=>item.deviceNonce===nonce));
+       assert.match(timestamp,/^[0-9]{10,11}$/);
+       assert.ok(Math.abs(Math.floor(Date.now()/1000)-Number(timestamp))<=60);
+       assert.match(signature,/^[A-Za-z0-9_-]{86}$/);
+       const digest=createHash('sha256').update(activation.licenseKey).digest('base64url');
+       const enrollmentMessage=['lightnas-device-enrollment-v1',config.instanceId,nonce,timestamp,expectedPublic,digest].join('\n');
+       assert.equal(verify(null,Buffer.from(enrollmentMessage),device.publicKey,Buffer.from(signature,'base64url')),true);
+       activationNonces.add(nonce);
        reissueRequests++;
        res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(
          activation.licenseKey===reissueKeys.old?enterprise:replacement));
@@ -149,6 +164,14 @@ test('real NAS service polls signed license and authenticated status returns Com
   assert.equal(await readFile(receiptPath,'utf8'),revokedBytes);
   assert.equal((await api('/api/license')).data.edition,'community');
   assert.equal((await api(compliance)).status,403);
+  await chmod(deviceKeyPath,0o644);
+  try {
+    const unsafeKey=await api('/api/license/verify',{licenseKey:reissueKeys.fresh});
+    assert.equal(unsafeKey.status,409);
+    assert.match(unsafeKey.data.error,/device key/);
+    assert.equal(reissueRequests,1);
+    assert.equal(await readFile(receiptPath,'utf8'),revokedBytes);
+  } finally { await chmod(deviceKeyPath,0o600); }
   const activated=await api('/api/license/verify',{licenseKey:reissueKeys.fresh});
   assert.equal(activated.status,200);assert.equal(activated.data.edition,'enterprise');
   assert.equal(activated.data.instanceId,config.instanceId);
@@ -159,6 +182,9 @@ test('real NAS service polls signed license and authenticated status returns Com
   for(const feature of gatedFeatures)assert.equal(recovered.data.premium.features[feature],true);
   assert.equal((await api(compliance)).status,200);
   assert.equal(reissueRequests,2);
+  assert.equal(invalidRequests,0);
+  assert.equal(activationNonces.size,2);
+  console.log('PASS reissue binds activation to the enrolled device, refusing an unsafe configured key before any request');
   process.kill(pid,0);
   console.log('PASS old signed activation cannot undo revocation; a newly issued entitlement restores access in the same NAS process');
   console.log('PASS recurring poll applies verified downgrade; authenticated same-process license status returns Community');
