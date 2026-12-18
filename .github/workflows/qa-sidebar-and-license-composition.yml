@@ -29,19 +29,58 @@ jobs:
           LICENSE_HEAD=6f04085809eaac1fc4eae8f8f0303cd87faf70b2
           SIDEBAR_HEAD=a24c55d283d92b97cc8d4818489a30f6a4523007
           COMMON=ac760a789d8c5e8a3661c9e82c76c2ead8b00f48
-          test "$(git rev-parse HEAD^)" = "$LICENSE_HEAD"
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-sidebar-and-license-composition.yml
+          test "$(git rev-parse HEAD^)" = d109debb83062050eb0e67d2c86a1e72620d4baf
+          test "$(git rev-parse HEAD~2)" = "$LICENSE_HEAD"
+          test "$(git diff --name-only HEAD~2 HEAD)" = .github/workflows/qa-sidebar-and-license-composition.yml
           git fetch --no-tags origin "$SIDEBAR_HEAD"
           test "$(git rev-parse FETCH_HEAD)" = "$SIDEBAR_HEAD"
           test "$(git merge-base "$LICENSE_HEAD" "$SIDEBAR_HEAD")" = "$COMMON"
           # This creates a temporary local result tree only. No push or branch update.
-          if ! git merge-tree --write-tree "$LICENSE_HEAD" "$SIDEBAR_HEAD" > "$RUNNER_TEMP/composition.txt"; then
-            sed -n '/^CONFLICT /p' "$RUNNER_TEMP/composition.txt"
-            exit 1
-          fi
+          set +e
+          git merge-tree --write-tree "$LICENSE_HEAD" "$SIDEBAR_HEAD" > "$RUNNER_TEMP/composition.txt"
+          result=$?
+          set -e
+          test "$result" -eq 1
+          test "$(sed -n 's/^CONFLICT (content): Merge conflict in //p' "$RUNNER_TEMP/composition.txt" | sort | paste -sd,)" = public/app.js,test/render-navigation.test.mjs
           read -r tree < "$RUNNER_TEMP/composition.txt"
           git cat-file -e "$tree^{tree}"
           git read-tree --reset -u "$tree"
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          tag = re.compile(r"^<<<<<<< [^\n]+\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]+\n", re.M | re.S)
+          def replace(path, expected, resolver):
+              file = Path(path)
+              old = file.read_text()
+              parts = list(tag.finditer(old))
+              assert len(parts) == expected, (path, len(parts))
+              source = tag.sub(lambda m: resolver(m.group(1), m.group(2)), old)
+              assert not re.search(r"^(<<<<<<< |=======|>>>>>>> )", source, re.M), path
+              file.write_text(source)
+          def app(lic,side):
+              assert lic == "  syncPremiumNavigation();\n" and side == "  applySidebarVisibility();\n"
+              return lic + side
+          def test(lic,side):
+              if "state:{view:" in lic:
+                  assert "document,escapeHtml:String," in lic and "hiddenSidebar:['storage','home']" in side
+                  state = side.splitlines(keepends=True)[0]
+                  return state + "    window:{LIGHTNAS_PRODUCT_MODE:'nas'},document,escapeHtml:String,\n"
+              assert "function premiumAllowed(" in lic and "sidebarVisibilitySource + renderSource" in side
+              return lic.replace("softwareVisibilitySource + renderSource","softwareVisibilitySource + sidebarVisibilitySource + renderSource")
+          replace("public/app.js",1,app)
+          replace("test/render-navigation.test.mjs",2,test)
+          p=Path("test/render-navigation.test.mjs")
+          old=p.read_text()
+          needle="  const document = {\n"
+          assert old.count(needle)==1
+          source=old.replace(needle,needle+"""    querySelectorAll(selector){
+                if (selector === '.sidebar [data-view], .sidebar [data-sidebar-item]') return links;
+                if (selector === '.sidebar .nav-group') return [];
+                throw new Error('Sidebar preferences must not select outside the sidebar');
+              },
+          """)
+          p.write_text(source)
+          PY
           node --check public/app.js
           node --check src/server.mjs
           npm install --no-package-lock --ignore-scripts --no-audit --no-fund
