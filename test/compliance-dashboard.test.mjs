@@ -46,17 +46,29 @@ test('markup has a ring for each status and one workload color key',async()=>{
   assert.match(render,/stroke-dashoffset/);
 });
 
-test('Admin Center shows Compliance beside General for admins and opens its scan form', async () => {
+test('Compliance stays visible but locked for Community and requires admin plus its entitlement to scan', async () => {
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  const state = { overview: { appliance: { role: 'administrator' } }, adminSection: 'general' };
-  const ctx = vm.createContext({ state, canView: () => true, escapeHtml: String, complianceProfiles: {baseline:{label:'Baseline'}} });
-  vm.runInContext(app.slice(app.indexOf('const ADMIN_CENTER_SECTIONS'), app.indexOf('function appThumbnail')), ctx);
-  const render = () => vm.runInContext('adminView()', ctx);
+  const appliance = {role:'administrator',premiumFeatures:{}};
+  const state = {overview:{appliance},adminSection:'general'};
+  const ctx = vm.createContext({state,canView:()=>true,escapeHtml:String,complianceProfiles:{baseline:{label:'Baseline'}}});
+  const premium = app.slice(app.indexOf('function premiumAllowed('), app.indexOf('function syncPremiumNavigation('));
+  const admin = app.slice(app.indexOf('const ADMIN_CENTER_SECTIONS'), app.indexOf('function appThumbnail'));
+  vm.runInContext(premium + admin,ctx);
+  const render = () => vm.runInContext('adminView()',ctx);
   const general = render();
-  assert.match(general, /data-admin-section="general">General<\/button>\s*<button[^>]*data-admin-section="compliance">Compliance<\/button>/);
-  assert.match(general, /data-admin-section="compliance">Open compliance<\/button>/);
-  state.adminSection = 'compliance';
-  assert.match(render(), /data-admin-content="compliance"[\s\S]*data-compliance-scan/);
-  state.overview.appliance.role = 'operator';
-  assert.doesNotMatch(render(), /data-admin-section="compliance"|data-compliance-scan/);
+  assert.match(general,/data-admin-section="general">General<\/button>\s*<button[^>]*data-admin-section="compliance">Compliance<\/button>/);
+  assert.match(general,/🔒 Compliance/);
+  assert.match(general,/data-admin-section="compliance">Open compliance<\/button>/);
+  state.adminSection='compliance';
+  assert.match(render(),/data-admin-content="compliance"[\s\S]*Enterprise unlocks/);
+  assert.doesNotMatch(render(),/data-compliance-scan/);
+  appliance.premiumFeatures={branding:true};
+  assert.doesNotMatch(render(),/data-compliance-scan/);
+  appliance.premiumFeatures={compliance_assessments:true};
+  assert.match(render(),/data-admin-content="compliance"[\s\S]*data-compliance-scan/);
+  appliance.premiumFeatures={};
+  assert.doesNotMatch(render(),/data-compliance-scan/);
+  appliance.premiumFeatures={compliance_assessments:true};
+  appliance.role='operator';
+  assert.doesNotMatch(render(),/data-admin-section="compliance"|data-compliance-scan/);
 });
