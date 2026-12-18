@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -26,8 +26,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD^)" = 1b396d64bcbf61b783514ebb54b1d36d98ad77ee
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-desktop-native-review-vault.yml
+          test "$(git rev-parse HEAD^)" = f4b0f9daa787ac82882bfb0eec2b2229ea7954e7
+          test "$(git rev-parse HEAD~2)" = 1b396d64bcbf61b783514ebb54b1d36d98ad77ee
+          test "$(git diff --name-only HEAD~2 HEAD)" = .github/workflows/qa-desktop-native-review-vault.yml
       - name: Install test runtime at fixed version
         run: npm install --no-save --no-package-lock --no-audit --no-fund electron@45.7.0
       - name: Exercise original vault and scoped HTTPS grant with native safeStorage
@@ -35,48 +36,56 @@ jobs:
         run: |
           set -euo pipefail
           unset ELECTRON_RUN_AS_NODE
-          cat > test/native-review-vault-launch.mjs <<'JS'
-          import assert from 'node:assert/strict';
-          import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
-          import {tmpdir} from 'node:os';
-          import {join} from 'node:path';
-          import {fileURLToPath} from 'node:url';
-          import {run} from 'node:test';
-          import {app,safeStorage} from 'electron';
-          const profile=await mkdtemp(join(tmpdir(),'ln-native-vault-'));
-          const target=fileURLToPath(new URL('./native-review-vault-fixture.test.mjs',import.meta.url));
-          app.setPath('userData',profile);
-          let code=1;
-          try{
-            await app.whenReady();
-            assert.ok(['darwin','win32'].includes(process.platform));
-            assert.equal(safeStorage.isEncryptionAvailable(),true,'Native account key protection unavailable');
-            assert.equal(typeof safeStorage.encryptStringAsync,'function');
-            assert.equal(typeof safeStorage.decryptStringAsync,'function');
-            globalThis.nativeReviewSafeStorage=safeStorage;
-            const source=await readFile(new URL('./desktop-pairing-vault.test.mjs',import.meta.url),'utf8');
-            const needle="platform:'win32',safeStorage:mockKeyStore()";
-            const spot=source.lastIndexOf(needle);
-            assert.ok(spot>source.indexOf("test('sealed review descriptor"));
-            const instrumented=source.slice(0,spot)+"platform:process.platform,safeStorage:globalThis.nativeReviewSafeStorage"+source.slice(spot+needle.length);
-            await writeFile(target,instrumented,{flag:'wx'});
-            let passed=0, failed=0;
-            for await(const event of run({files:[target],isolation:'none',testNamePatterns:[/^sealed review descriptor uses a freshly accepted grant and does not modify saved copies$/]})){
-              if(event.type==='test:pass'&&event.data.name.startsWith('sealed review descriptor'))passed++;
-              if(event.type==='test:fail'){failed++;console.error(event.data.details?.error?.message??'Native test failed');}
-            }
-            assert.equal(failed,0);
-            assert.equal(passed,1,'exact scoped review case must run once');
-            console.log('PASS native safeStorage preserved an explicitly saved review descriptor and refused revoked grants without changing file bytes.');
-            code=0;
-          } catch(error){
-            console.error(error?.message??'Native test runner could not qualify this platform.');
-          } finally {
-            delete globalThis.nativeReviewSafeStorage;
-            await rm(target,{force:true}).catch(()=>{});
-            await rm(profile,{recursive:true,force:true}).catch(()=>{});
-            app.exit(code);
-          }
+          cat > test/native-review-vault-generate.cjs <<'JS'
+          const fs=require('node:fs'), assert=require('node:assert/strict');
+          const source=fs.readFileSync('test/desktop-pairing-vault.test.mjs','utf8');
+          const marker="test('sealed review descriptor uses a freshly accepted grant and does not modify saved copies',async t=>{";
+          const start=source.indexOf(marker);
+          assert.ok(start>0&&source.trimEnd().endsWith('});'));
+          const imports=source.split('\n').filter(line=>line.startsWith('import ')&&!line.includes("'node:test'")).join('\n');
+          const needle="platform:'win32',safeStorage:mockKeyStore()";
+          const original=source.trimEnd().slice(start+marker.length,-3);
+          assert.equal(original.split(needle).length,2);
+          const body=original.replace(needle,'platform:process.platform,safeStorage');
+          fs.writeFileSync('test/native-review-vault-launch.mjs',imports+'\n'+
+             "import {app,safeStorage} from 'electron';\n"+
+             "import {mkdtempSync} from 'node:fs';\n"+
+             "import {tmpdir} from 'node:os';\n"+
+             "const review=async t=>{"+body+"};\n"+
+             fs.readFileSync('test/native-review-vault-tail.txt','utf8'),{flag:'wx'});
           JS
+          cat > test/native-review-vault-tail.txt <<'JS'
+          // Schedule against the app lifecycle without blocking ESM initialization.
+          console.log('Native Electron module loaded.');
+          const profile=mkdtempSync(join(tmpdir(),'ln-native-vault-'));
+          app.setPath('userData',profile);
+          app.whenReady().then(async()=>{
+            const cleanups=[];
+            let code=1;
+            try{
+              assert.ok(['darwin','win32'].includes(process.platform));
+              console.log('Electron ready; checking OS encryption availability.');
+              assert.equal(safeStorage.isEncryptionAvailable(),true,'OS encryption unavailable');
+              assert.equal(await safeStorage.isAsyncEncryptionAvailable(),true,'Async OS encryption unavailable');
+              console.log('Native encryption available; exercising scoped vault and HTTPS grant.');
+              await review({after(fn){cleanups.push(fn);}});
+              console.log('PASS native review vault retained consent and refused revoked grants without changing file bytes.');
+              code=0;
+            } catch(error){console.error(error?.message??'Native review failed');}
+            finally {
+              for(const cleanup of cleanups.reverse()){try{await cleanup();}catch{code=1;}}
+              if(profile)await rm(profile,{recursive:true,force:true}).catch(()=>{});
+              app.exit(code);
+            }
+          }).catch(()=>app.exit(1));
+          JS
+          node test/native-review-vault-generate.cjs
           node --check test/native-review-vault-launch.mjs
-          npx --no-install electron --disable-gpu test/native-review-vault-launch.mjs
+          cat > test/native-review-vault-run.cjs <<'JS'
+          const {spawn}=require('node:child_process');
+          const child=spawn(require('electron'),['--disable-gpu','test/native-review-vault-launch.mjs'],{stdio:'inherit'});
+          const limit=setTimeout(()=>{console.error('Native Electron did not complete within 90 seconds');child.kill();process.exitCode=1;},90000);
+          child.once('error',e=>{clearTimeout(limit);console.error(e.message);process.exitCode=1;});
+          child.once('exit',code=>{clearTimeout(limit);if(process.exitCode!==1)process.exitCode=code===0?0:1;});
+          JS
+          node test/native-review-vault-run.cjs
