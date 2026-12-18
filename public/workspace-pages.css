@@ -310,3 +310,51 @@ dialog.ln-management-editor .form-error:not(:empty) {margin-top:12px;overflow-wr
   #content[data-current-view="home"] .ln-compliance-dashboard-grid {gap:6px;}
   #content[data-current-view="home"] .ln-compliance-workload {padding:6px;}
 }
+/* Dashboard and Storage: flatten the existing work surfaces without moving
+   cards, resizing controls, or changing the shell or specialized workspaces. */
+#content[data-current-view="home"] :is(
+  .ln-home-kpis > .ln-kpi,
+  .node-overview-grid > .node-summary-card,
+  .overview-graph-panel > .overview-chart,
+  .ln-guided-workflows,
+  .overview-bottom-grid > .panel
+),
+#content[data-current-view="storage"] :is(
+  #storage-manager .storage-manager-hero,
+  #storage-manager :is(.storage-pool-card,.available-volume-card,.detected-disk-card),
+  .storage-spaces-section .storage-row
+) {
+  background-color:var(--panel);
+  border-color:var(--line);
+  border-radius:8px;
+  box-shadow:none;
+}
+
+/* Overview only: trim vertical whitespace without resizing the rings or controls. */
+#content[data-current-view="home"] .ln-compliance-dashboard:has([data-dashboard-compliance]) {
+  padding-block:10px;
+}
+@media (min-width:431px) {
+  #content[data-current-view="home"] .ln-compliance-dashboard .ln-compliance-workload {
+    padding-block:9px;
+  }
+}
+
+/* Existing ordinary workspace surfaces; do not change layout or controls.
+   Feature-specific workspaces and the shell keep their own styles. */
+#content[data-current-view="files"] :is(.file-card,.mobile-year-card,.file-quota-panel,.files-setting-box),
+#content[data-current-view="pools"] :is(.pool-summary,.dataset-card,.dataset-create-form),
+#content[data-current-view="backups"] .backup-console,
+#content:is([data-current-view="containers"],[data-current-view="vms"]) .compute-table-wrap,
+#content[data-current-view="apps"] .app-catalog-grid .app-card,
+#content[data-current-view="shares"] .share-row,
+#content[data-current-view="network"] :is(.network-table-panel,.network-secondary-grid > .panel),
+#content[data-current-view="firewall"] :is(.firewall-policy-panel,.firewall-advanced),
+#content[data-current-view="integrations"] :is(.integration-summary,.integration-list),
+#content:is([data-current-view="settings"],[data-current-view="admin"]) .settings-dashboard > .panel,
+#content:is([data-current-view="admin"],[data-current-view="support"]) .admin-center-panel,
+#content[data-current-view="logs"] .logs-panel,
+#content[data-current-view="analytics"] .analytics-bars {
+  border-radius:8px;
+  box-shadow:none;
+}
