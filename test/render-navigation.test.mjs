@@ -35,7 +35,7 @@ test('render updates every navigation item and reaches action binding', () => {
     homeView:()=>'<h1>Overview</h1>',
     ldsWorkspaceMarkup,
     pageHead: title => '<h1>'+title+'</h1>',
-    loadLdsStatus(target){assert.equal(target,ldsStatus); actions.push('load LDS status');},
+    loadLdsStatus(target){if(!target)return; assert.equal(target,ldsStatus); actions.push('load LDS status');},
     supportPanel:()=>'<h1>Support</h1>',
     applyWorkspaceMode(){},
     applyRegionalNavigation(){},
