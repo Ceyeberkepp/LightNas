@@ -1,7 +1,8 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { atomic } from './storage-agent/persistence.js';
+import { licenseStatusProofHeaders, deviceEnrollmentProof } from './license-device-status-proof.mjs';
 import { dirname, resolve } from 'node:path';
-import { createPublicKey, verify as verifySignature } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, verify as verifySignature } from 'node:crypto';
 
 const receiptFile = resolve(process.env.LIGHTNAS_LICENSE_RECEIPT || '/var/lib/lightnas/license-receipt.json');
 const licenseServer = String(process.env.LIGHTNAS_LICENSE_SERVER_URL || '').trim();
@@ -28,7 +29,7 @@ async function configuredPublicKey() {
  * that the license server signed those privileges.
  * Legacy unsigned receipts fail closed and require reactivation.
  */
-function signedReceiptPayload(receipt, instanceId, verificationKey) {
+function signedReceiptPayload(receipt, instanceId, verificationKey, { allowExpired = false } = {}) {
   if (!verificationKey || typeof receipt?.payload !== 'string' || typeof receipt.signature !== 'string') {
     throw new Error('A signed license receipt and verification key are required.');
   }
@@ -53,7 +54,7 @@ function signedReceiptPayload(receipt, instanceId, verificationKey) {
   if (!validReceiptPayload(payload, instanceId)) {
     throw new Error('The license response does not match this LightNAS appliance.');
   }
-  if (payload.expiresAt && Date.parse(payload.expiresAt) <= Date.now()) {
+  if (!allowExpired && payload.expiresAt && Date.parse(payload.expiresAt) <= Date.now()) {
     throw new Error('The license has expired.');
   }
   return payload;
@@ -128,13 +129,23 @@ export async function licenseStatus({ instanceId, version }) {
   }
   const edition = payload ? payload.edition : 'community';
   const paidProduction = Boolean(payload && ['pro', 'enterprise'].includes(edition));
+  const supportAvailable = hasPaidSupport(payload);
+  // Community receipts are a support add-on, never an Enterprise feature source.
+  const receiptFeatures = payload?.features;
+  const features = edition === 'community'
+    ? (supportAvailable ? {
+      support: true,
+      ...(receiptFeatures.priority_support === true ? { priority_support: true } : {}),
+      ...(receiptFeatures.premium_support === true ? { premium_support: true } : {})
+    } : {})
+    : (receiptFeatures && typeof receiptFeatures === 'object' && !Array.isArray(receiptFeatures) ? receiptFeatures : {});
   return {
     edition,
     verified: Boolean(payload),
     expiresAt: payload?.expiresAt || null,
-    features: payload && payload.features && typeof payload.features === 'object' ? payload.features : {},
+    features,
     serverConfigured: Boolean(licenseServer && verificationKey),
-    supportAvailable: hasPaidSupport(payload),
+    supportAvailable,
     instanceId,
     version,
     licenseName: 'LightNAS Development and Community Evaluation License',
@@ -143,6 +154,89 @@ export async function licenseStatus({ instanceId, version }) {
     enterpriseUseAllowed: edition === 'enterprise' && Boolean(payload),
     communityUse: edition === 'community' && !paidProduction
   };
+}
+
+// All writers in the appliance service share this queue. A delayed status
+// response must not replace a different license activated in the meantime.
+let receiptWrites = Promise.resolve();
+function withReceiptWrite(operation) {
+  const result = receiptWrites.then(operation);
+  receiptWrites = result.catch(() => {});
+  return result;
+}
+
+function currentReceiptDigest(receipt) {
+  return createHash('sha256').update(receipt.payload + '.' + receipt.signature).digest('hex');
+}
+
+// Consumer for a signed Control Center revocation proof. The caller supplies
+// the one-use nonce it sent alongside the receipt to the configured manager.
+// A rejection HTTP code alone is never sufficient evidence for a downgrade.
+export async function applyVerifiedRevocation({ proof, instanceId, nonce }) {
+  if (typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) return false;
+  const verificationKey = await configuredPublicKey();
+  const replacement = { payload: proof?.payload, signature: proof?.signature };
+  return withReceiptWrite(async () => {
+    let original, previous, downgraded;
+    try {
+      original = JSON.parse(await readFile(receiptFile, 'utf8'));
+      previous = signedReceiptPayload(original, instanceId, verificationKey);
+      downgraded = signedReceiptPayload(replacement, instanceId, verificationKey);
+    } catch { return false; }
+    if (previous.edition !== 'enterprise' || !previous.licenseId ||
+        downgraded.edition !== 'community' || downgraded.reason !== 'revoked' ||
+        downgraded.licenseId !== previous.licenseId || downgraded.nonce !== nonce ||
+        downgraded.replaces !== currentReceiptDigest(original) ||
+        !downgraded.expiresAt || !downgraded.features ||
+        Object.keys(downgraded.features).length !== 0) return false;
+    await atomic(receiptFile, JSON.stringify({ ...replacement, verifiedAt: new Date().toISOString() }, null, 2));
+    return true;
+  });
+}
+
+let currentPoll;
+export function pollLicenseRevocation({ instanceId, version }) {
+  if (currentPoll) return currentPoll;
+  currentPoll = checkRevocation({ instanceId, version }).finally(() => { currentPoll = undefined; });
+  return currentPoll;
+}
+
+async function checkRevocation({ instanceId, version }) {
+  if (!instanceId || !licenseServer) return false;
+  let endpoint, receipt, entitlement;
+  try {
+    endpoint = new URL(licenseServer);
+    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password ||
+        endpoint.search || endpoint.hash || endpoint.pathname !== '/api/v1/license/verify') return false;
+    endpoint.pathname = '/api/v1/license/status';
+    receipt = JSON.parse(await readFile(receiptFile, 'utf8'));
+    entitlement = signedReceiptPayload(receipt, instanceId, await configuredPublicKey());
+    if (entitlement.edition !== 'enterprise' || !entitlement.licenseId) return false;
+  } catch { return false; }
+  const credential = receipt.payload + '.' + receipt.signature;
+  if (credential.length > 8192) return false;
+  const nonce = randomBytes(32).toString('hex');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  timer.unref?.();
+  try {
+    const proof = await licenseStatusProofHeaders({ keyFile: process.env.LIGHTNAS_LICENSE_DEVICE_KEY_FILE,
+      licenseId: entitlement.licenseId, instanceId, credential, nonce });
+    const response = await fetch(endpoint.href, {
+      method: 'POST', redirect: 'error', signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential,
+        'User-Agent': `LightNAS/${version}`, ...proof },
+      body: JSON.stringify({ nonce }),
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return false;
+    }
+    const result = await readBoundedLicenseResponse(response, controller.signal);
+    if (result?.status !== 'revoked') return false;
+    return applyVerifiedRevocation({ proof: result.proof, instanceId, nonce });
+  } catch { return false; }
+  finally { clearTimeout(timer); }
 }
 
 export async function verifyLicense({ licenseKey, instanceId, version }) {
@@ -158,6 +252,12 @@ export async function verifyLicense({ licenseKey, instanceId, version }) {
     throw Object.assign(new Error('Enter a valid license key.'), { status: 400 });
   }
 
+  const deviceKey = process.env.LIGHTNAS_LICENSE_DEVICE_KEY_FILE;
+  let binding;
+  if (deviceKey) {
+    try { binding = await deviceEnrollmentProof({keyFile:deviceKey,instanceId,licenseKey:key}); }
+    catch { throw Object.assign(new Error('The configured appliance device key could not authorize activation.'), {status:409}); }
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   let body;
@@ -166,18 +266,30 @@ export async function verifyLicense({ licenseKey, instanceId, version }) {
       method: 'POST',
       redirect: 'error',
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', 'User-Agent': `LightNAS/${version}` },
-      body: JSON.stringify({ licenseKey: key, instanceId, version })
+      headers: { 'Content-Type': 'application/json', 'User-Agent': `LightNAS/${version}`, ...binding?.headers },
+      body: JSON.stringify({ licenseKey:key, instanceId, version, ...(binding ? {devicePublicKey:binding.devicePublicKey} : {}) })
     });
     if (!response.ok) throw Object.assign(new Error(`License verification failed with HTTP ${response.status}.`), { status: 409 });
     body = await readBoundedLicenseResponse(response, controller.signal);
   } finally { clearTimeout(timer); }
   const receipt = { payload: body?.payload, signature: body?.signature };
-  try { signedReceiptPayload(receipt, instanceId, verificationKey); }
+  let verified;
+  try { verified = signedReceiptPayload(receipt, instanceId, verificationKey); }
   catch (error) { throw Object.assign(error, { status: 409 }); }
 
-  await mkdir(dirname(receiptFile), { recursive: true, mode: 0o700 });
-  // Preserve the previous signed entitlement if activation crashes before rename.
-  await atomic(receiptFile, JSON.stringify({ ...receipt, verifiedAt: new Date().toISOString() }, null, 2));
-  return await licenseStatus({ instanceId, version });
+  return withReceiptWrite(async () => {
+    // An activation response already in flight cannot undo a confirmed revocation.
+    let current;
+    try {
+      current = signedReceiptPayload(JSON.parse(await readFile(receiptFile, 'utf8')), instanceId,
+        verificationKey, { allowExpired: true });
+    } catch {}
+    if (verified.edition === 'enterprise' && verified.licenseId && current?.edition === 'community' &&
+        current.reason === 'revoked' && current.licenseId === verified.licenseId)
+      throw Object.assign(new Error('This Enterprise license has been revoked.'), { status: 409 });
+    await mkdir(dirname(receiptFile), { recursive: true, mode: 0o700 });
+    // Preserve the previous signed entitlement if activation crashes before rename.
+    await atomic(receiptFile, JSON.stringify({ ...receipt, verifiedAt: new Date().toISOString() }, null, 2));
+    return licenseStatus({ instanceId, version });
+  });
 }
