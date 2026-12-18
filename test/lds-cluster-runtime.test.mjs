@@ -6,7 +6,7 @@ import {join,resolve} from 'node:path';
 import {spawn,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {createServer,createConnection} from 'node:net';
-import {X509Certificate} from 'node:crypto';
+import {createHash,X509Certificate} from 'node:crypto';
 
 import {ldsStatus} from '../src/lds-status.mjs';
 import {createLdsManagement} from '../src/lds-management.mjs';
@@ -89,6 +89,29 @@ test('configured LDS cluster writes durable quorum, preserves old snapshots and 
   const recovered=await pairRun('put',['/file'],'writes resumed');
   assert.equal(recovered.code,0,recovered.stderr);
   assert.equal((await pairRun('get',['/file'])).stdout,'writes resumed');
+  // Lose exactly one durable chunk file on a stopped scratch replica.
+  const pairChunkId=createHash('sha256').update('writes resumed').digest('hex');
+  const chunk=join(dirs[1],'store','chunks',pairChunkId);
+  const metadataBefore=await readFile(join(pairPath,'metadata.wal'));
+  await stop(servers[1]);
+  await rm(chunk);
+  servers[1]=launch(dirs[1],'serve');await servers[1].ready();
+  const pairScrub=await pairRun('scrub');
+  assert.equal(pairScrub.code,0,pairScrub.stderr);
+  assert.deepEqual(JSON.parse(pairScrub.stdout).results.find(x=>x.id===pairChunkId).replicas.map(x=>x.status),['healthy','missing']);
+  const pairRepair=await pairRun('repair');
+  assert.equal(pairRepair.code,0,pairRepair.stderr);
+  const repaired=JSON.parse(pairRepair.stdout).results.find(x=>x.id===pairChunkId);
+  assert.deepEqual(repaired.results.map(x=>x.status),['healthy','repaired']);
+  assert.equal(repaired.healthy,2);
+  assert.equal((await readFile(chunk)).toString(),'writes resumed');
+  assert.deepEqual(await readFile(join(pairPath,'metadata.wal')),metadataBefore);
+  // Verify the restored replica alone now serves the original committed file.
+  await stop(servers[0]);
+  const restored=await pairRun('get',['/file']);
+  assert.equal(restored.code,0,restored.stderr);
+  assert.equal(restored.stdout,'writes resumed');
+  servers[0]=launch(dirs[0],'serve');await servers[0].ready();
   pairConfig.peers=peers;
   await savePair();
   assert.deepEqual(await pairManagement.status(),{phase:'binding-error'});
