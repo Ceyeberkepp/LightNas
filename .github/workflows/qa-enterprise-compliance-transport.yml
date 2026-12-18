@@ -15,16 +15,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 10
+          fetch-depth: 13
           persist-credentials: false
-      - name: Confirm the candidate is unchanged
+      - name: Confirm only the scoped UI fix and its fixtures changed
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD^)" = 1dbc11f1a4b3607a384a80399b5d15f0073fcfa9
-          test "$(git rev-parse HEAD~9)" = 4d4a2d5ccaf6ecaf7fe2f1e3a842f52a009fc5f6
-          test "$(git diff --name-only HEAD~9 HEAD | sort | paste -sd,)" = .github/workflows/qa-enterprise-compliance-transport.yml,test/compliance-dashboard.test.mjs,test/compliance-live-transport.test.mjs,test/default-branding.test.mjs,test/render-navigation.test.mjs
+          test "$(git rev-parse HEAD^)" = 26ad62ab967bc3f9fbe7c692292615bd3eefcb13
+          test "$(git rev-parse HEAD~12)" = 4d4a2d5ccaf6ecaf7fe2f1e3a842f52a009fc5f6
+          test "$(git diff --name-only HEAD~12 HEAD | sort | paste -sd,)" = .github/workflows/qa-enterprise-compliance-transport.yml,public/app.js,test/compliance-dashboard.test.mjs,test/compliance-live-transport.test.mjs,test/default-branding.test.mjs,test/license-settings-first-load.test.mjs,test/render-navigation.test.mjs
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
       - run: npm install --omit=dev --no-audit --no-fund
-      - run: node --test test/compliance-live-transport.test.mjs test/fresh-community-enterprise-gates.test.mjs test/default-branding.test.mjs test/compliance-dashboard.test.mjs test/render-navigation.test.mjs
+      - run: node --test test/compliance-live-transport.test.mjs test/fresh-community-enterprise-gates.test.mjs test/default-branding.test.mjs test/compliance-dashboard.test.mjs test/render-navigation.test.mjs test/license-settings-first-load.test.mjs
