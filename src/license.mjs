@@ -1,6 +1,6 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { atomic } from './storage-agent/persistence.js';
-import { licenseStatusProofHeaders } from './license-device-status-proof.mjs';
+import { licenseStatusProofHeaders, deviceEnrollmentProof } from './license-device-status-proof.mjs';
 import { dirname, resolve } from 'node:path';
 import { createHash, createPublicKey, randomBytes, verify as verifySignature } from 'node:crypto';
 
@@ -252,6 +252,12 @@ export async function verifyLicense({ licenseKey, instanceId, version }) {
     throw Object.assign(new Error('Enter a valid license key.'), { status: 400 });
   }
 
+  const deviceKey = process.env.LIGHTNAS_LICENSE_DEVICE_KEY_FILE;
+  let binding;
+  if (deviceKey) {
+    try { binding = await deviceEnrollmentProof({keyFile:deviceKey,instanceId,licenseKey:key}); }
+    catch { throw Object.assign(new Error('The configured appliance device key could not authorize activation.'), {status:409}); }
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   let body;
@@ -260,8 +266,8 @@ export async function verifyLicense({ licenseKey, instanceId, version }) {
       method: 'POST',
       redirect: 'error',
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', 'User-Agent': `LightNAS/${version}` },
-      body: JSON.stringify({ licenseKey: key, instanceId, version })
+      headers: { 'Content-Type': 'application/json', 'User-Agent': `LightNAS/${version}`, ...binding?.headers },
+      body: JSON.stringify({ licenseKey:key, instanceId, version, ...(binding ? {devicePublicKey:binding.devicePublicKey} : {}) })
     });
     if (!response.ok) throw Object.assign(new Error(`License verification failed with HTTP ${response.status}.`), { status: 409 });
     body = await readBoundedLicenseResponse(response, controller.signal);
