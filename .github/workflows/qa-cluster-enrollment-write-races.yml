@@ -1,0 +1,115 @@
+name: Cluster enrollment durability and process concurrency
+on:
+  push:
+    branches: [dot/qa-cluster-enrollment-write-races]
+    paths: [.github/workflows/qa-cluster-enrollment-write-races.yml]
+permissions:
+  contents: read
+jobs:
+  trust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Verify concurrent enrollment generations and real loopback mTLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = 161ceafd07a593769fe48368cec692c9b7e9f63e
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-cluster-enrollment-write-races.yml
+          cat > test/cluster-enrollment-race-worker.mjs <<'JS'
+          import {openClusterNodeEnrollments} from '../src/cluster-node-enrollments.mjs';
+          const root=process.argv[2];
+          const administrator={fixture:true};
+          let db;
+          try{
+            db=openClusterNodeEnrollments(root,{authorizeChange:actor=>actor===administrator});
+            process.once('message',async ({operation,input})=>{
+              try {
+                if(!['enroll','revoke'].includes(operation))throw Error('unsupported action');
+                const out=await db[operation](administrator,input);
+                db.close();
+                process.send({result:out},()=>process.disconnect());
+              }catch{
+                db.close();
+                process.send({infrastructureFailure:true},()=>process.disconnect());
+              }
+            });
+            process.send({ready:true});
+          }catch{
+            db?.close();
+            process.send({infrastructureFailure:true},()=>process.disconnect());
+          }
+          JS
+          cat >> test/cluster-node-enrollments.test.mjs <<'JS'
+          import { fork } from 'node:child_process';
+          import { once } from 'node:events';
+          import { fileURLToPath } from 'node:url';
+          
+          test('concurrent controllers commit only current generation and unique enrollment credentials',{timeout:25000},async t=>{
+            const root=await mkdtemp(join(tmpdir(),'ln-trust-write-race-'));
+            const admin={fixture:true};
+            const open=()=>openClusterNodeEnrollments(root,{authorizeChange:actor=>actor===admin});
+            const workers=new Set();
+            t.after(async()=>{
+              await Promise.all([...workers].map(async child=>{
+                if(child.exitCode===null&&child.signalCode===null){const done=once(child,'exit');child.kill();await done;}
+              }));
+              await rm(root,{recursive:true,force:true});
+            });
+            async function race(inputs){
+              const workerPath=fileURLToPath(new URL('./cluster-enrollment-race-worker.mjs',import.meta.url));
+              const states=inputs.map(()=>{
+                const child=fork(workerPath,[root],{stdio:['ignore','ignore','ignore','ipc']});
+                workers.add(child);
+                child.once('exit',()=>workers.delete(child));
+                return {child,ready:once(child,'message')};
+              });
+              for(const [msg] of await Promise.all(states.map(state=>state.ready)))assert.equal(msg.ready,true);
+              const results=states.map(({child})=>once(child,'message'));
+              states.forEach(({child},i)=>child.send(inputs[i]));
+              return (await Promise.all(results)).map(([msg])=>{assert.ok(msg.result,'worker failed before commit');return msg.result;});
+            }
+            // Initialize the same private SQLite-WAL store before exercising multi-process writes.
+            open().close();
+            const a=credentials(),b=credentials();
+            const first=await race([a,b].map(c=>({operation:'enroll',input:{...c,nodeId:'lab',expectedGeneration:0}})));
+            assert.equal(first.filter(x=>x.changed&&x.generation===1).length,1);
+            assert.equal(first.filter(x=>!x.changed&&x.reason==='stale').length,1);
+            const picked=first[0].changed?a:b, rejected=first[0].changed?b:a;
+            const observer=open();
+            try{
+              assert.equal(observer.getEnrollment('lab').generation,1);
+              assert.equal(observer.lookupPeer(picked.fingerprint).nodeId,'lab');
+              assert.equal(observer.lookupPeer(rejected.fingerprint),null);
+              const reused=credentials();
+              const other=await race(['east','west'].map(nodeId=>({operation:'enroll',input:{...reused,nodeId,expectedGeneration:0}})));
+              assert.equal(other.filter(x=>x.changed).length,1);
+              assert.equal(other.filter(x=>x.reason==='credentials-already-used').length,1);
+              assert.equal(observer.lookupPeer(reused.fingerprint).nodeId,other[0].changed?'east':'west');
+              const revoke=await race(Array.from({length:2},()=>({operation:'revoke',input:{nodeId:'lab',expectedGeneration:1}})));
+              assert.equal(revoke.filter(x=>x.changed&&x.generation===2).length,1);
+              assert.equal(revoke.filter(x=>x.reason==='stale').length,1);
+              assert.equal(observer.lookupPeer(picked.fingerprint),null);
+            }finally{observer.close();}
+            const reopened=open();
+            try{
+              assert.equal(reopened.getEnrollment('lab').generation,2);
+              assert.equal(reopened.getEnrollment('lab').active,false);
+              assert.equal(reopened.lookupPeer(picked.fingerprint),null);
+            }finally{reopened.close();}
+          });
+          JS
+          node --check test/cluster-enrollment-race-worker.mjs
+          node --test test/cluster-node-enrollments.test.mjs test/cluster-inventory-transport.test.mjs
