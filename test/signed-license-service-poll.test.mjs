@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {execFileSync,spawn} from 'node:child_process';
-import {createHash,generateKeyPairSync,randomBytes,randomUUID,sign} from 'node:crypto';
+import {createHash,generateKeyPairSync,randomBytes,randomUUID,sign,verify} from 'node:crypto';
 import {createServer as https} from 'node:https';
 import {createServer as tcp} from 'node:net';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
@@ -16,6 +16,7 @@ test('real NAS service polls signed license and authenticated status returns Com
  const config={instanceId:randomUUID(),deviceName:'signed-fixture',username:'owner',timezone:'UTC'};
  const licenseId=randomUUID(),expiresAt=new Date(Date.now()+600000).toISOString();
  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+ const device=generateKeyPairSync('ed25519'),deviceKeyPath=join(dir,'enrolled-device.pem');
  const envelope=claims=>{const bytes=Buffer.from(JSON.stringify(claims));return {payload:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')};};
  const enterprise=envelope({instanceId:config.instanceId,licenseId,expiresAt,edition:'enterprise',features:{support:true,compliance_assessments:true,distributed_lds:true,advanced_kubernetes:true,branding:true}});
  const original=enterprise.payload+'.'+enterprise.signature;
@@ -34,7 +35,18 @@ test('real NAS service polls signed license and authenticated status returns Com
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
      const {nonce}=JSON.parse(Buffer.concat(chunks).toString());
      assert.match(nonce,/^[a-f0-9]{64}$/);
-     seen.push({nonce,time:Date.now()});
+     const deviceNonce=req.headers['x-lightnas-device-nonce'];
+     const deviceTime=req.headers['x-lightnas-device-time'];
+     const signature=req.headers['x-lightnas-device-signature'];
+     assert.match(deviceNonce,/^[a-f0-9-]{36}$/i);
+     assert.match(deviceTime,/^[0-9]{10,11}$/);
+     assert.ok(Math.abs(Math.floor(Date.now()/1000)-Number(deviceTime))<=60);
+     assert.match(signature,/^[A-Za-z0-9_-]{86}$/);
+     assert.ok(!seen.some(item=>item.deviceNonce===deviceNonce));
+     const digest=createHash('sha256').update(original+'.'+nonce).digest('base64url');
+     const proofMessage=['lightnas-device-proof-v1','license-status',licenseId,config.instanceId,deviceNonce,deviceTime,digest].join('\n');
+     assert.equal(verify(null,Buffer.from(proofMessage),device.publicKey,Buffer.from(signature,'base64url')),true);
+     seen.push({nonce,deviceNonce,time:Date.now()});
      const proof=envelope({instanceId:config.instanceId,licenseId,edition:'community',reason:'revoked',features:{},expiresAt,
        replaces:createHash('sha256').update(original).digest('hex'),nonce});
      if(seen.length===1)proof.signature=Buffer.alloc(64).toString('base64url');
@@ -48,12 +60,14 @@ test('real NAS service polls signed license and authenticated status returns Com
   const file=join(dir,'state.json');
   await writeFile(file,JSON.stringify({config:{...config,passwordHash:await hashPassword(password)}}),{mode:0o600});
   await writeFile(receiptPath,JSON.stringify(enterprise),{mode:0o600});
+  await writeFile(deviceKeyPath,device.privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
   const env={PATH:process.env.PATH,HOME:dir,NODE_EXTRA_CA_CERTS:certPath,
     NAS_HOST:'127.0.0.1',NAS_PORT:String(port),NAS_DATA_FILE:file,NAS_SHARE_ROOT:join(dir,'shares'),
     LIGHTNAS_TLS_CERT_FILE:certPath,LIGHTNAS_TLS_KEY_FILE:keyPath,LIGHTNAS_HOST_SOCKET:join(dir,'absent-host.sock'),
     LIGHTNAS_STORAGE_AGENT_SOCKET:join(dir,'absent-storage.sock'),
     LIGHTNAS_MIGRATION_RESUME_DIR:join(dir,'resume'),LIGHTNAS_CATALOG_CACHE_DIR:join(dir,'cache'),
     LIGHTNAS_UPDATE_MANIFEST_URL:'',LIGHTNAS_LICENSE_SERVER_URL:'https://127.0.0.1:'+managerPort+'/api/v1/license/verify',
+    LIGHTNAS_LICENSE_DEVICE_KEY_FILE:deviceKeyPath,
     LIGHTNAS_LICENSE_RECEIPT:receiptPath,LIGHTNAS_LICENSE_PUBLIC_KEY_PEM:publicKey.export({type:'spki',format:'pem'})};
   child=spawn(process.execPath,['src/server.mjs'],{env,stdio:'inherit'});const pid=child.pid;
   let cookie;
@@ -104,6 +118,7 @@ test('real NAS service polls signed license and authenticated status returns Com
   assert.equal(seen.length,2);assert.notEqual(seen[0].nonce,seen[1].nonce);
   assert.ok(seen[1].time-seen[0].time>=55000,'Likely triggered outside intended cadence');
   assert.equal(invalidRequests,0);
+  console.log('PASS fixture authority verified separate, fresh device-bound status signatures for both polls');
   const result=(await api('/api/license')).data;
   assert.equal(result.verified,true);assert.equal(result.instanceId,config.instanceId);
   assert.equal(result.supportAvailable,false);assert.deepEqual(result.features,{});
