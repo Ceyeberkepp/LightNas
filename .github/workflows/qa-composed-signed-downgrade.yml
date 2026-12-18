@@ -15,14 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 7
+          fetch-depth: 11
           persist-credentials: false
       - name: Verify exact staged sources
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD^)" = dea3ba7fad18301dcd86f8c2793bc298dc10cca0
-          test "$(git rev-parse HEAD~6)" = 394709a9ee7ef1865cd8852c31ae5045ae1939b9
-          test "$(git diff --name-only HEAD~2 HEAD | sort | paste -sd,)" = .github/workflows/qa-composed-signed-downgrade.yml,test/signed-license-service-poll.test.mjs
+          test "$(git rev-parse HEAD^)" = 57631faa29d3a2fa0ada4b6ca56ebc1da33cc4ab
+          test "$(git rev-parse HEAD~10)" = 394709a9ee7ef1865cd8852c31ae5045ae1939b9
+          test "$(git diff --name-only HEAD~4 HEAD | sort | paste -sd,)" = .github/workflows/qa-composed-signed-downgrade.yml,src/license-device-status-proof.mjs,src/license.mjs,test/signed-license-service-poll.test.mjs
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
