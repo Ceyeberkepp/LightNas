@@ -72,8 +72,12 @@ test('background settings lookup does not erase a key being typed',async()=>{
   assert.equal(f.input.value,'typed-data');
 });
 
-test('submitting a license keeps Settings selected and blocks duplicate verification across remounts', async () => {
-  const state={view:'admin',adminSection:'settings',software:{version:'test'}};
+for (const overviewFails of [false,true]) test(
+  overviewFails ? 'successful verification survives an overview error and clears stale unlocks'
+    : 'submitting a license keeps Settings selected and blocks duplicate verification across remounts', async () => {
+  const state={view:'admin',adminSection:'settings',software:{version:'test'},
+    overview:{appliance:{deviceName:'keep-name',premiumFeatures:{branding:true}}}};
+  const navigation=[];
   const rendered=[], messages=[], supportRefresh=[], fields={};
   const makeForm=(key)=>({error:{textContent:'old error'},button:{disabled:false},isConnected:true,elements:{licenseKey:{value:key}},
     reset(){this.elements.licenseKey.value='';},
@@ -91,12 +95,17 @@ test('submitting a license keeps Settings selected and blocks duplicate verifica
         posts++;
         return new Promise(resolve=>{finishVerification=resolve;});
       }
+      if (path === '/api/overview') {
+        if (overviewFails) throw new Error('Fixture overview unavailable');
+        return {appliance:{deviceName:'keep-name',premiumFeatures:{distributed_lds:true}}};
+      }
       if (path === '/api/license') return {edition:'enterprise',verified:true,instanceId:'test-instance'};
       assert.equal(path,'/api/software');
       return {version:'0.12.0'};
 
     },
     render:view=>rendered.push(view), toast:message=>messages.push(message),
+    syncPremiumNavigation:()=>navigation.push({...state.overview.appliance.premiumFeatures}),
     resetSupportStatus:()=>supportRefresh.push('reset'),
     loadSupportStatus:async force=>supportRefresh.push(force)
   });
@@ -125,5 +134,10 @@ test('submitting a license keeps Settings selected and blocks duplicate verifica
   assert.equal(fields['[data-license-status="instance"]'].textContent,'test-instance');
   assert.equal(state.license.verified,true);
   assert.equal(target.elements.licenseKey.value,'');
-  assert.match(messages[0],/verified/);
+  assert.deepEqual(navigation,overviewFails ? [{}] : [{distributed_lds:true}]);
+  assert.equal(state.overview.appliance.deviceName,'keep-name');
+  assert.equal(target.error.textContent,'');
+  assert.deepEqual(messages,[overviewFails
+    ? 'LightNAS enterprise edition verified. Feature status could not refresh.'
+    : 'LightNAS enterprise edition verified.']);
 });

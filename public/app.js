@@ -656,6 +656,7 @@ function dashboardComplianceContent(report, inventoryReady = true) {
 }
 
 function dashboardCompliancePanel() {
+  if(!premiumAllowed('compliance_assessments'))return premiumLockPanel('Compliance readiness','Enterprise unlocks readiness checks and evidence exports.');
   const {warnings} = guidedWorkflowModel({overview:state.overview,canView});
   const canReview = state.overview?.appliance?.role === 'administrator';
   if (!canReview && !warnings.length) return '';
@@ -1056,7 +1057,30 @@ function storageView() {
     ${spaces.length ? `<section class="ln-page-section storage-spaces-section"><div class="ln-section-title"><div><span class="eyebrow">FILE STORAGE</span><h2>Storage spaces</h2></div><span class="ln-section-caption">${spaces.length} available</span></div><div class="storage-list">${spaces.map(space => `<article class="storage-row"><div><h3>${escapeHtml(space.label)}</h3><p>Spaces/${escapeHtml(space.name)}</p></div><button class="secondary" data-open-space="${escapeHtml(space.name)}">Open</button></article>`).join('')}</div></section>` : ''}`;
 }
 
+function premiumAllowed(feature, appliance=state.overview?.appliance){
+  return appliance?.premiumFeatures?.[feature]===true;
+}
+function premiumLockPanel(name, summary){
+  return `<section class="panel"><h2>🔒 ${escapeHtml(name)}</h2><p class="muted">${escapeHtml(summary)}</p><p>Activate a verified Enterprise license in Software Updates &amp; Licensing.</p></section>`;
+}
+function syncPremiumNavigation(){
+  for(const [view,label,feature] of [['lds','LDS','distributed_lds'],['kubernetes','Kubernetes','advanced_kubernetes']]){
+    const link=document.querySelector('#nav [data-view="'+view+'"]');
+    if(!link)continue;
+    const locked=!premiumAllowed(feature);
+    link.title=locked?label+' — Enterprise required':label;
+    link.setAttribute('aria-label',link.title);
+    let marker=link.querySelector('[data-premium-lock]');
+    if(!marker){
+      marker=document.createElement('small');marker.dataset.premiumLock='';
+      marker.textContent='🔒';marker.setAttribute('aria-hidden','true');link.append(marker);
+    }
+    marker.hidden=!locked;
+  }
+}
 function ldsView() {
+  if(!premiumAllowed('distributed_lds'))return `${pageHead('LDS','LightNAS Distributed Storage')}
+    ${premiumLockPanel('LDS management','Enterprise unlocks setup, mount and unmount controls. Existing mounts are left running.')}`;
   const admin = state.overview.appliance.role === 'administrator';
   return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
     ${ldsWorkspaceMarkup(admin)}`;
@@ -1607,6 +1631,8 @@ function runtimeResourceSummary(items = [], label = 'guests') {
 }
 
 function kubernetesView(){
+  if(!premiumAllowed('advanced_kubernetes'))return `${pageHead('Kubernetes','Manage the built-in K3s cluster and its workloads.')}
+    ${premiumLockPanel('Kubernetes management','Enterprise unlocks cluster setup and workload controls. Existing Kubernetes workloads are left running.')}`;
   return `${pageHead('Kubernetes','Manage the built-in K3s cluster and its workloads.','<button class="secondary refresh-icon-button" type="button" data-k8s-refresh aria-label="Refresh" title="Refresh">↻</button>')}<section class="panel" id="kubernetes-panel"><p class="muted">Loading Kubernetes…</p></section>`;
 }
 
@@ -2774,7 +2800,7 @@ function settingsView() {
         <div class="settings-section-body" ${settingsSectionCollapsed('general') ? 'hidden' : ''}>
         <div class="settings-general-grid branding-settings-grid">
           <label>Device name<input name="deviceName" value="${escapeHtml(appliance.deviceName)}" required minlength="2" maxlength="32" autocomplete="off"><small>System name shown in administration views.</small></label>
-          <label>Logo type<select name="logoMode"><option value="text" ${appliance.logoMode !== 'picture' ? 'selected' : ''}>Text logo</option><option value="picture" ${appliance.logoMode === 'picture' ? 'selected' : ''}>Picture logo</option></select><small>Only one logo type is displayed at a time.</small></label>
+${appliance.brandingUnlocked ? `          <label>Logo type<select name="logoMode"><option value="text" ${appliance.logoMode !== 'picture' ? 'selected' : ''}>Text logo</option><option value="picture" ${appliance.logoMode === 'picture' ? 'selected' : ''}>Picture logo</option></select><small>Only one logo type is displayed at a time.</small></label>
           <label data-text-logo-field>Brand name<input name="brandName" value="${escapeHtml(appliance.brandName || 'LightNAS')}" minlength="2" maxlength="32" autocomplete="off" placeholder="LightNAS"><small>Shown only when Text logo is selected.</small></label>
           <label>Site accent color<div class="accent-color-control"><input name="accentColor" type="color" value="${escapeHtml(appliance.accentColor || '#00b83f')}" aria-label="Site accent color"><input name="accentHex" value="${escapeHtml(appliance.accentColor || '#00b83f')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}" spellcheck="false"></div><small>Buttons, menus, graphs, badges, and focus colors.</small></label>
           <label>Sidebar color<div class="accent-color-control"><input name="sidebarColor" type="color" value="${escapeHtml(appliance.sidebarColor || '#ffffff')}" aria-label="Sidebar color"><input name="sidebarHex" value="${escapeHtml(appliance.sidebarColor || '#ffffff')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}" spellcheck="false"></div><small>Left navigation background and login brand side.</small></label>
@@ -2789,9 +2815,9 @@ function settingsView() {
           <label>Performance tabs color<div class="accent-color-control"><input name="performanceTabsColor" type="color" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}"><input name="performanceTabsHex" value="${escapeHtml(appliance.performanceTabsColor || appliance.panelColor || '#ffffff')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Background behind CPU, Load, Memory, Storage, and Network tabs.</small></label>
           <label>Active performance tab<div class="accent-color-control"><input name="performanceTabsActiveColor" type="color" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}"><input name="performanceTabsActiveHex" value="${escapeHtml(appliance.performanceTabsActiveColor || appliance.accentColor || '#00b83f')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Selected performance tab background.</small></label>
           <label>Performance tab text<div class="accent-color-control"><input name="performanceTabsTextColor" type="color" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}"><input name="performanceTabsTextHex" value="${escapeHtml(appliance.performanceTabsTextColor || appliance.contentTextColor || '#242b32')}" maxlength="7" pattern="#[0-9A-Fa-f]{6}"></div><small>Text on unselected performance tabs.</small></label>
-          <label>Appliance time zone<select name="timezone">${zones.map(([value, label]) => `<option value="${value}" ${appliance.timezone === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+` : ''}          <label>Appliance time zone<select name="timezone">${zones.map(([value, label]) => `<option value="${value}" ${appliance.timezone === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
         </div>
-        <div class="general-branding-row branding-card">
+${appliance.brandingUnlocked ? `        <div class="general-branding-row branding-card">
           <div class="branding-preview compact-branding-preview" data-branding-preview>
             <div class="brand-logo-preview ${appliance.logo ? 'has-logo' : ''}" style="${appliance.logo ? `background-image:url('/api/branding/logo?v=${Date.now()}')` : ''}">${appliance.logo ? '' : '<span class="brand-mark small"><span></span><span></span><span></span></span>'}</div>
             <div><b data-brand-preview-name>${escapeHtml(appliance.brandName || 'LightNAS')}</b><p class="muted">${appliance.logoMode === 'picture' ? 'Picture logo only' : 'Text logo only'}</p></div>
@@ -2807,7 +2833,7 @@ function settingsView() {
           <button class="secondary" type="button" id="favicon-reset">Restore default favicon</button>
         </div>
         <div class="form-error" data-favicon-error role="alert"></div>
-        <div class="settings-save-row"><button class="primary" type="submit">Save general settings</button></div>
+` : premiumLockPanel('Custom branding','Enterprise unlocks custom logos, favicons and brand colors. Device name and time zone remain available.')}        <div class="settings-save-row"><button class="primary" type="submit">Save general settings</button></div>
         <div class="form-error" role="alert"></div>
         </div>
       </form>` : ''}
@@ -3005,7 +3031,7 @@ function adminGeneralPanel() {
 
       <div class="admin-center-section">
         <h3>Appliance and services</h3>
-        ${adminCenterSectionAllowed('compliance') ? adminCenterRow('Compliance', 'Run read-only checks and export local evidence.', adminAction('compliance','Open compliance')) : ''}
+        ${adminCenterSectionAllowed('compliance') ? adminCenterRow(premiumAllowed('compliance_assessments')?'Compliance':'🔒 Compliance', premiumAllowed('compliance_assessments')?'Run read-only checks and export local evidence.':'Requires Enterprise', adminAction('compliance','Open compliance')) : ''}
         ${adminCenterRow('Settings & security', `${appliance.deviceName || 'LightNAS'} · ${appliance.timezone || 'UTC'}`, adminAction('settings','Open settings'))}
         ${adminCenterRow('Email / SMTP', 'Configure outbound email delivery and notification relay settings.', adminAction('smtp','Configure SMTP'))}
         ${adminCenterRow('Integrations', 'Identity providers, API automation, webhooks, runtimes, and external services.', adminAction('integrations','Open integrations'))}
@@ -3038,6 +3064,7 @@ function adminGeneralPanel() {
 }
 
 function adminCompliancePanel() {
+  if(!premiumAllowed('compliance_assessments'))return premiumLockPanel('Compliance readiness','Enterprise unlocks readiness checks and evidence exports.');
   return `<section class="panel" aria-labelledby="ln-readiness-title">
     <div class="panel-head"><div><span class="eyebrow">LOCAL EVIDENCE</span><h2 id="ln-readiness-title">Compliance readiness</h2>
     <p class="muted">Choose a profile to check relevant appliance settings and see which controls need more evidence. A result is not certification or a complete audit.</p></div></div>
@@ -3527,6 +3554,7 @@ function render(view) {
   applyRegionalNavigation();
   bindViewActions();
   syncSupportNavigation();
+  syncPremiumNavigation();
   void loadSupportStatus();
   if(state.view==='support')refreshSupportTickets(content.querySelector('[data-support-tickets]'));
   if (state.view === 'lds') loadLdsStatus(content.querySelector('#lds-status'));
@@ -3690,10 +3718,23 @@ function bindViewActions() {
       softwareLicenseLoad = null;
       state.softwareLoadedAt = 0;
       refreshVisibleLicenseSummary();
+      let overviewRefreshed = false;
+      try {
+        state.overview = await request('/api/overview');
+        overviewRefreshed = true;
+      } catch {
+        // The signed activation already succeeded. Do not display stale unlocks
+        // or imply that the user must submit the key again.
+        if (state.overview?.appliance) {
+          state.overview = {...state.overview, appliance:{...state.overview.appliance, premiumFeatures:{}}};
+        }
+      }
+      syncPremiumNavigation();
       resetSupportStatus();
       void loadSupportStatus(true);
       if (softwareSettingsVisible()) void loadSoftwareAndLicense().catch(() => {});
-      toast(`LightNAS ${activatedEdition} edition verified.`);
+      toast(`LightNAS ${activatedEdition} edition verified.` +
+        (overviewRefreshed ? '' : ' Feature status could not refresh.'));
     } catch (problem) {
       if (form.isConnected) error.textContent = problem.message;
       else toast(problem.message);
