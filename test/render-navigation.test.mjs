@@ -10,16 +10,25 @@ const renderSource = source.slice(source.indexOf('function render(view) {'), sou
 
 test('render updates every navigation item and reaches action binding', () => {
   const classes = () => ({values:new Map(), toggle(name, value) {this.values.set(name,value);}});
-  const links = ['home','storage','files','support','lds'].map(view=>({dataset:{view},classList:classes()}));
+  const links = ['home','storage','files','support','lds','kubernetes'].map(view=>({
+    dataset:{view},classList:classes(),attributes:{},
+    setAttribute(name,value){this.attributes[name]=value;},
+    querySelector(selector){return selector==='[data-premium-lock]'?this.marker:null;},
+    append(marker){this.marker=marker;},
+  }));
+  const document = {
+    querySelector(selector){return links.find(link=>selector==='#nav [data-view="'+link.dataset.view+'"]');},
+    createElement(){return {dataset:{},setAttribute(){}};},
+  };
   const marker = {classList:classes(),closest:()=>({setAttribute(){}})};
   const content = {dataset:{},classList:classes(),focus(){},querySelectorAll(){return [];},innerHTML:''};
   const ticketList = {}, complianceWidget = {}, ldsStatus = {};
   content.querySelector = selector => selector === '[data-support-tickets]' ? ticketList :
-    selector === '[data-dashboard-compliance]' ? complianceWidget : selector === '#lds-status' ? ldsStatus : null;
+    selector === '[data-dashboard-compliance]' ? complianceWidget : selector === '#lds-status' && content.innerHTML.includes('id="lds-status"') ? ldsStatus : null;
   const actions = [];
   const sandbox = vm.createContext({
     state:{view:'home',uiMode:'nas',overview:{appliance:{role:'administrator'}},runtimes:{docker:{},virtualization:{},catalog:[]}},
-    window:{LIGHTNAS_PRODUCT_MODE:'nas'},
+    window:{LIGHTNAS_PRODUCT_MODE:'nas'},document,escapeHtml:String,
     $:selector=>selector==='#content'?content:marker,
     $$:()=>links,
     canView:()=>true,
@@ -43,7 +52,7 @@ test('render updates every navigation item and reaches action binding', () => {
       actions.push('load compliance');
     }
   });
-  const ldsViewSource = source.slice(source.indexOf('function ldsView() {'), source.indexOf('async function loadLdsCluster('));
+  const ldsViewSource = source.slice(source.indexOf('function premiumAllowed('), source.indexOf('async function loadLdsCluster('));
   vm.runInContext(ldsViewSource + softwareVisibilitySource + renderSource+';render("home");',sandbox);
   assert.equal(content.dataset.currentView,'home');
   assert.equal(content.innerHTML,'<h1>Overview</h1>');
@@ -62,6 +71,19 @@ test('render updates every navigation item and reaches action binding', () => {
   assert.deepEqual(actions,['bind','sync support navigation','load support status','refresh tickets']);
   actions.length = 0;
   vm.runInContext('render("lds");',sandbox);
+  assert.match(content.innerHTML,/Enterprise unlocks/);
+  assert.doesNotMatch(content.innerHTML,/id="lds-live-mount"/);
+  assert.equal(links[4].marker.hidden,false);
+  assert.match(links[4].attributes['aria-label'],/Enterprise required/);
+  assert.equal(links[5].marker.hidden,false);
+  assert.ok(!actions.includes('load LDS status'));
+
+  sandbox.state.overview.appliance.premiumFeatures={distributed_lds:true};
+  actions.length = 0;
+  vm.runInContext('render("lds");',sandbox);
+  assert.equal(links[4].marker.hidden,true);
+  assert.equal(links[4].attributes['aria-label'],'LDS');
+  assert.equal(links[5].marker.hidden,false);
   assert.equal(content.dataset.currentView,'lds');
   assert.match(content.innerHTML,/id="lds-cluster"/);
   assert.match(content.innerHTML,/id="lds-live-mount"/);
