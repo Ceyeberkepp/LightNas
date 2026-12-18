@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,18 +12,35 @@ const apiFetch = (url, options = {}) => fetch(url, { ...options, headers: { ...o
 async function configuredServer(context, suffix) {
   const temporary = await mkdtemp(join(tmpdir(), `lightnas-${suffix}-`));
   process.env.NAS_DATA_FILE = join(temporary, 'state.json');
+  const receipt = join(temporary,'receipt.json');
+  const {privateKey,publicKey} = generateKeyPairSync('ed25519');
+  const licenseEnv = {LIGHTNAS_LICENSE_RECEIPT:receipt,
+    LIGHTNAS_LICENSE_PUBLIC_KEY_PEM:publicKey.export({type:'spki',format:'pem'}), LIGHTNAS_LICENSE_SERVER_URL:''};
+  const previous = Object.fromEntries(Object.keys(licenseEnv).map(key => [key,process.env[key]]));
+  Object.assign(process.env,licenseEnv);
   const { createServer } = await import(`../src/server.mjs?${suffix}=${Date.now()}`);
   const server = createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   context.after(async () => {
     await new Promise(resolve => server.close(resolve));
+    for (const [key,value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await rm(temporary, { recursive: true, force: true });
   });
-  return { server, base: `http://127.0.0.1:${server.address().port}` };
+  const grantTestEntitlements = async instanceId => {
+    const payload = Buffer.from(JSON.stringify({instanceId,edition:'enterprise',
+      expiresAt:new Date(Date.now()+300000).toISOString(),
+      features:{compliance_assessments:true,distributed_lds:true}}));
+    await writeFile(receipt,JSON.stringify({payload:payload.toString('base64url'),
+      signature:sign(null,payload,privateKey).toString('base64url')}),{mode:0o600});
+  };
+  return { server, grantTestEntitlements, base: `http://127.0.0.1:${server.address().port}` };
 }
 
 test('LightNAS 0.12 setup and owner APIs', async context => {
-  const { base } = await configuredServer(context, 'api');
+  const { base, grantTestEntitlements } = await configuredServer(context, 'api');
   let response = await apiFetch(`${base}/api/status`);
   assert.deepEqual(await response.json(), { version: '0.12.0', setupRequired: true });
 
@@ -54,6 +72,14 @@ test('LightNAS 0.12 setup and owner APIs', async context => {
 
   const compliance = `${base}/api/admin/compliance?profile=hipaa`;
   assert.equal((await apiFetch(compliance)).status,401);
+  const locked = await apiFetch(compliance,{headers:{Cookie:cookie}});
+  assert.equal(locked.status,403);
+  assert.equal((await locked.json()).code,'FEATURE_LOCKED');
+  const instance = await apiFetch(`${base}/api/license`,{headers:{Cookie:cookie}});
+  assert.equal(instance.status,200);
+  const {instanceId} = await instance.json();
+  assert.ok(instanceId);
+  await grantTestEntitlements(instanceId);
   const check = await apiFetch(compliance,{headers:{Cookie:cookie}});
   assert.equal(check.status,200);
   assert.equal(check.headers.get('cache-control'),'no-store');

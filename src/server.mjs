@@ -73,7 +73,7 @@ import {
 import { generateTotpSecret, totpUri, verifyTotp } from './totp.mjs';
 import { premiumEntitlements } from './premium-entitlements.mjs';
 import { featureGateState } from './feature-gates.mjs';
-import { licenseStatus, verifyLicense } from './license.mjs';
+import { licenseStatus, pollLicenseRevocation, verifyLicense } from './license.mjs';
 import {SUPPORT_GUIDES,supportGuide,supportEndpoint,supportTickets} from './control-center-support.mjs';
 import { checkSignedUpdates } from './secure-updates.mjs';
 import { createUpdateCheckCache, UPDATE_CHECK_INTERVAL_MS } from './update-check-cache.mjs';
@@ -2692,7 +2692,8 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     const [system, filesystems] = await Promise.all([getSystemSnapshot(), getFilesystems()]);
     const storage = overviewStorageCache || quickStorageSummary(filesystems);
     if (!overviewStorageCache || Date.now() - overviewStorageCacheAt >= OVERVIEW_STORAGE_TTL_MS) warmOverviewStorage();
-    const canBrand = await brandingUnlocked();
+    const premiumFeatures=(await appliancePremiumEntitlements()).features;
+    const canBrand=premiumFeatures.branding;
     return send(res, 200, {
       appliance: {
         deviceName: isAdmin || account.showDeviceName ? store.state.config.deviceName : '',
@@ -2704,6 +2705,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
         online: true,
         ...publicBranding(canBrand ? store.state.config : undefined),
         brandingUnlocked: canBrand,
+        premiumFeatures,
         username,
         role: isAdmin ? 'administrator' : context.apiToken ? 'api' : 'user',
         ...(!context.apiToken ? {regional:validatedRegional(account.regional) ?? defaultRegional} : {}),
@@ -3415,5 +3417,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const poll = () => void refreshSignedUpdates().catch(() => {});
     setTimeout(poll, 1000).unref();
     setInterval(poll, UPDATE_CHECK_INTERVAL_MS).unref();
+    const checkLicense = async () => {
+      if (!store.state.config?.instanceId) return;
+      const revoked = await pollLicenseRevocation({ instanceId: store.state.config.instanceId, version: SOFTWARE_VERSION });
+      if (revoked) await refreshSignedUpdates();
+    };
+    const pollLicense = () => void checkLicense().catch(() => {});
+    setTimeout(pollLicense, 1000).unref();
+    setInterval(pollLicense, 60_000).unref();
   });
 }
