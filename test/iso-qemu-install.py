@@ -182,6 +182,49 @@ def verify_installer_admin_https():
         raise RuntimeError("Authenticated installed identity did not match native setup")
     print("Installed identity PASS: short hostname and full hostname separated; appliance time zone retained", flush=True)
 
+def console_ocr_lines(blocks, words):
+    """Fuse only neighboring OCR words on the same physical text row."""
+    rows = []
+    for token in sorted((token for block in blocks for token in block),
+                        key=lambda token: ((token[2] + token[4]) / 2, token[1])):
+        top, bottom = token[2], token[4]
+        if bottom <= top:
+            continue
+        for row in rows:
+            ref_top, ref_bottom = row[0][2], row[0][4]
+            overlap = min(bottom, ref_bottom) - max(top, ref_top)
+            if overlap * 2 >= min(bottom - top, ref_bottom - ref_top):
+                row.append(token)
+                break
+        else:
+            rows.append([token])
+    plain = []
+    for row in rows:
+        chunk = []
+        previous_end = None
+        for text, left, top, right, bottom in sorted(row, key=lambda token: token[1]):
+            if chunk and left - previous_end > max(18, 2 * (bottom - top)):
+                plain.append(" ".join(words(" ".join(chunk))))
+                chunk = []
+            chunk.append(text)
+            previous_end = right
+        if chunk:
+            plain.append(" ".join(words(" ".join(chunk))))
+    return [line for line in plain if line]
+
+
+def check_console_ocr_lines():
+    tokenize = lambda value: re.findall(r"[a-z0-9]+", value.lower())
+    hostname = ("lightnas-ci", 2, 36, 82, 49)
+    prompt = ("login:", 89, 37, 134, 50)
+    pattern = r"lightnas ci login"
+    assert re.fullmatch(pattern, console_ocr_lines([[prompt], [hostname]], tokenize)[-1])
+    separate_row = ("login:", 89, 55, 134, 68)
+    distant_word = ("login:", 200, 37, 245, 50)
+    for word in (separate_row, distant_word):
+        assert not any(re.fullmatch(pattern, line) for line in console_ocr_lines([[word], [hostname]], tokenize))
+
+
 def verify_installed_vga(child, endpoint, scratch):
     # Use the shipped VGA/getty, not a test-added ttyS0 or modified GRUB.
     spec = importlib.util.spec_from_file_location("iso_gui", Path(__file__).with_name("iso-qemu-gui-dwell.py"))
@@ -201,8 +244,7 @@ def verify_installed_vga(child, endpoint, scratch):
             while time.monotonic() < until:
                 drain_installed_console(child)
                 lines = display.observe(min(10, max(.1, until - time.monotonic())), scale=2)
-                plain = [" ".join(gui.words(" ".join(w[0] for w in row))) for row in
-                         sorted(lines, key=lambda row: min(w[2] for w in row))]
+                plain = console_ocr_lines(lines, gui.words)
                 if report_initial:
                     observations.add("ocr-text" if plain else "no-ocr-text")
                     if any("lightnas appliance" in row for row in plain):
@@ -273,6 +315,10 @@ def verify_installed_vga(child, endpoint, scratch):
 
 
 def main():
+    if sys.argv[1:] == ["--check-console-ocr"]:
+        check_console_ocr_lines()
+        print("Console OCR check PASS: joins only adjacent same-row words", flush=True)
+        return
     if len(sys.argv) != 2:
         raise SystemExit("usage: iso-qemu-install.py <LightNAS-amd64.iso>")
     iso = Path(sys.argv[1]).resolve(strict=True)
