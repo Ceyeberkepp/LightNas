@@ -1,0 +1,104 @@
+name: Sidebar visibility survives restart and mobile sign-in
+on:
+  push:
+    branches: [dot/qa-sidebar-restart-and-mobile]
+    paths: [.github/workflows/qa-sidebar-restart-and-mobile.yml]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Qualify persisted Global Admin sidebar settings in real Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = 45996b27384d94df672b1f5605a2a4314530eb69
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/qa-sidebar-restart-and-mobile.yml
+          npm install --no-audit --no-fund --no-package-lock --ignore-scripts playwright@1.51.1
+          npx --no-install playwright install --with-deps chromium
+          cat > test-support/sidebar-restart-browser.mjs <<'JS'
+          import assert from 'node:assert/strict';
+          import {fork} from 'node:child_process';
+          import {mkdtemp,rm} from 'node:fs/promises';
+          import {join} from 'node:path';
+          import {tmpdir} from 'node:os';
+          import {once} from 'node:events';
+          import {chromium} from 'playwright';
+          const root=await mkdtemp(join(tmpdir(),'ln-sidebar-restart-'));
+          const env={PATH:process.env.PATH,HOME:root,NAS_DATA_FILE:join(root,'state.json'),
+            LIGHTNAS_HOST_SOCKET:join(root,'nohost.sock'),LIGHTNAS_STORAGE_AGENT_SOCKET:join(root,'nostorage.sock'),
+            LIGHTNAS_MIGRATION_RESUME_DIR:join(root,'imports'),LIGHTNAS_CATALOG_CACHE_DIR:join(root,'catalog'),
+            LIGHTNAS_LICENSE_RECEIPT:join(root,'nolicense.json'),LIGHTNAS_LICENSE_SERVER_URL:'',LIGHTNAS_UPDATE_MANIFEST_URL:''};
+          let instance,browser,context;
+          async function start(){
+            instance=fork('test-support/sidebar-restart-server.mjs',[],{env,stdio:['ignore','ignore','ignore','ipc']});
+            const [data]=await Promise.race([once(instance,'message'),once(instance,'exit').then(()=>{throw Error('fixture exited before serving requests');})]);
+            assert.ok(Number.isInteger(data.port));return 'http://127.0.0.1:'+data.port;
+          }
+          async function stop(){
+            if(!instance||instance.exitCode!==null||instance.signalCode!==null)return;
+            const closed=once(instance,'exit');instance.kill();await closed;
+          }
+          const headers={'X-LightNAS-Request':'1'};
+          const login={username:'owner',password:'Fixture-Sidebar-7382'};
+          const appNav='.sidebar [data-view="apps"]';
+          const adminNav='.sidebar [data-view="admin"]';
+          async function showForm(page,origin){
+            await page.goto(origin+'/#admin');
+            await page.getByRole('button',{name:'Sidebar',exact:true}).click();
+            return page.locator('[data-sidebar-visibility-form]');
+          }
+          try {
+            browser=await chromium.launch();
+            let origin=await start();
+            context=await browser.newContext({viewport:{width:1150,height:800}});
+            let page=await context.newPage();
+            const setup=await page.request.post(origin+'/api/setup',{headers,data:{...login,deviceName:'sidebar-fixture',timezone:'UTC'}});
+            assert.equal(setup.status(),201);
+            let form=await showForm(page,origin);
+            await form.getByRole('checkbox',{name:'Apps',exact:true}).uncheck();
+            await form.getByRole('button',{name:'Save sidebar',exact:true}).click();
+            await page.locator(appNav+'.ln-sidebar-preference-hidden').waitFor({state:'attached'});
+            await context.close();context=null;
+            await stop();
+            origin=await start();
+            context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+            page=await context.newPage();
+            const fresh=await page.request.post(origin+'/api/login',{headers,data:login});
+            assert.equal(fresh.status(),200);
+            form=await showForm(page,origin);
+            const apps=form.getByRole('checkbox',{name:'Apps',exact:true});
+            assert.equal(await apps.isChecked(),false);
+            await page.locator(appNav+'.ln-sidebar-preference-hidden').waitFor({state:'attached'});
+            await page.locator(adminNav+':not(.ln-sidebar-preference-hidden)').waitFor({state:'attached'});
+            await page.goto(origin+'/#apps');
+            await page.getByRole('heading',{name:/App Store|Apps/}).first().waitFor();
+            form=await showForm(page,origin);
+            await form.getByRole('checkbox',{name:'Apps',exact:true}).check();
+            await form.getByRole('button',{name:'Save sidebar',exact:true}).click();
+            await page.locator(appNav+':not(.ln-sidebar-preference-hidden)').waitFor({state:'attached'});
+            console.log('PASS sidebar visibility survived service restart and a new mobile session; direct Apps and Admin Center remained reachable.');
+          } finally {
+            await context?.close();
+            await browser?.close();
+            await stop();
+            await rm(root,{recursive:true,force:true});
+          }
+          JS
+          cat > test-support/sidebar-restart-server.mjs <<'JS'
+          import {createServer} from '../src/server.mjs';
+          const server=createServer();
+          server.listen(0,'127.0.0.1',()=>process.send({port:server.address().port}));
+          JS
+          node --test test/sidebar-visibility-api.test.mjs
+          timeout 100s node test-support/sidebar-restart-browser.mjs
