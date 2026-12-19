@@ -1,3 +1,5 @@
+import {ldsWorkspaceMarkup,renderLdsClusterOverview} from './lds-workspace.js';
+import {supportPanel as supportWorkspace, supportTicketRows} from './support-workspace.js';
 import {dashboardComplianceSummary, workloadStatusRing} from './compliance-dashboard.js';
 import {complianceProfiles} from './compliance-profiles.js';
 import {setProfileImageSource} from './profile-image-source.js';
@@ -144,6 +146,89 @@ const $$ = (selector, parent = document) => [...parent.querySelectorAll(selector
 const themeChoices = ['system', 'light', 'dark'];
 let theme = themeChoices.includes(localStorage.getItem('lightnas-theme')) ? localStorage.getItem('lightnas-theme') : 'system';
 let overviewTimer = null;
+let licenseScreenRevision = 0;
+let liveLicenseCheck = false;
+let licenseVerifyInFlight = false;
+let lastLiveLicenseCheck = 0;
+function hasEnterpriseUiSnapshot(){
+  return Boolean(state.overview?.appliance?.enterpriseManagementExpiresAt||
+    lastBranding?.enterpriseManagementExpiresAt||state.license?.edition==='enterprise');
+}
+async function refreshActiveEnterprise(){
+  const before=state.overview;
+  if(!before?.appliance||!hasEnterpriseUiSnapshot()||liveLicenseCheck||licenseVerifyInFlight||document.hidden||
+     (state.view!=='home'&&Date.now()-lastLiveLicenseCheck<10000))return;
+  liveLicenseCheck=true;
+  lastLiveLicenseCheck=Date.now();
+  const revision=licenseScreenRevision;
+  try {
+    const overview=await request('/api/overview',{cache:'no-store'});
+    if(!overview?.appliance||state.overview!==before||revision!==licenseScreenRevision||
+       $('#console').classList.contains('hidden'))return;
+    const changed=overview.appliance.enterpriseManagementExpiresAt!==before.appliance.enterpriseManagementExpiresAt||
+      overview.appliance.brandingUnlocked!==before.appliance.brandingUnlocked||
+      (!overview.appliance.enterpriseManagementExpiresAt&&hasEnterpriseUiSnapshot());
+    if(!changed&&state.view!=='home')return;
+    state.overview=overview;
+    window.LightNASOverview=overview;
+    if(!changed){captureOverviewMetrics();render('home');return;}
+    const transition=++licenseScreenRevision;
+    state.license=null;
+    state.softwareLoadedAt=0;
+    applyApplianceBranding(overview.appliance);
+    syncEnterpriseNavigation();
+    const settings=state.view==='settings'||(state.view==='admin'&&state.adminSection==='settings');
+    if(settings&&(settingsPermission('settings.software.view')||settingsPermission('settings.software.manage'))){
+      try {
+        const license=await request('/api/license',{cache:'no-store'});
+        if(transition!==licenseScreenRevision||state.overview!==overview||$('#console').classList.contains('hidden'))return;
+        state.license=license;
+      } catch {
+        if(transition!==licenseScreenRevision||state.overview!==overview||$('#console').classList.contains('hidden'))return;
+        state.license={statusError:'License status unavailable.'};
+      }
+      refreshVisibleLicenseLabels();
+    }
+    const view=state.view;
+    const currentSettings=view==='settings'||(view==='admin'&&state.adminSection==='settings');
+    if(view==='admin'&&!currentSettings&&state.adminSection!=='compliance'){
+      const compliance=$('[data-admin-section="compliance"]');
+      if(compliance){
+        const locked=!enterpriseManagementAvailable();
+        compliance.setAttribute('aria-label',locked?'Compliance — Enterprise required':'Compliance');
+        compliance.title=locked?'Enterprise required':'';
+        compliance.replaceChildren(document.createTextNode('Compliance'));
+        if(locked){
+          const marker=document.createElement('small');
+          marker.setAttribute('aria-hidden','true');
+          marker.dataset.complianceLock='';
+          marker.textContent=' 🔒';
+          compliance.append(marker);
+        }
+      }
+    }
+    if(currentSettings||(view==='admin'&&state.adminSection==='compliance')||['lds','kubernetes','home'].includes(view)){
+      const branding=$('[data-settings-tab="branding"][aria-selected="true"]');
+      const draft=$('[data-license-form] [name="licenseKey"]')?.value;
+      render(view);
+      if(branding)applySettingsTab('branding');
+      const key=$('[data-license-form] [name="licenseKey"]');
+      if(key&&draft)key.value=draft;
+    }
+  } catch {} finally {liveLicenseCheck=false;}
+}
+function refreshVisibleLicenseLabels(){
+  const license=state.license;
+  const fields={
+    edition:license?.edition==='community'?'Community':license?.edition||'Community',
+    verification:license?.statusError?'Unavailable':license?.verified?'Verified':license?.serverConfigured?'Not activated':'Server not configured',
+    instance:license?.instanceId||'—'
+  };
+  for(const [key,value] of Object.entries(fields)){
+    const node=$('[data-license-live="'+key+'"]');
+    if(node)node.textContent=value;
+  }
+}
 let lastBranding = null;
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
@@ -412,6 +497,7 @@ function applyApplianceBranding(appliance = state.overview?.appliance) {
 }
 
 async function showConsole() {
+  licenseScreenRevision++;
   resetSupportStatus();
   $('#boot').classList.add('hidden');
   $('#auth').classList.add('hidden');
@@ -470,6 +556,10 @@ async function showConsole() {
     const supportUnlocked=syncSupportNavigation();
     if (!supportUnlocked && state.view==='support' && $('[data-support-ticket]', $('#content'))) render('support');
     void loadSupportStatus();
+    if (hasEnterpriseUiSnapshot()) {
+      await refreshActiveEnterprise();
+      return;
+    }
     if (state.view !== 'home') return;
     try {
       state.overview = await request('/api/overview');
@@ -1071,9 +1161,7 @@ function ldsView() {
   const unlocked = enterpriseManagementAvailable();
   return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
     ${unlocked ? '' : enterpriseFeatureLockPanel('LightNAS Distributed Storage','Enterprise unlocks namespace setup and mount controls. You can still check storage health. Existing mounts keep running.')}
-    ${admin ? '<section class="panel"><h2>Cluster setup &amp; health</h2><div id="lds-cluster" aria-live="polite">Checking cluster…</div></section>' : ''}
-    ${admin ? '<section class="panel"><h2>Writable mount (experimental)</h2><div id="lds-live-mount" aria-live="polite"></div></section>' : ''}
-    <section class="panel"><h2>Native filesystem</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>`;
+    ${ldsWorkspaceMarkup(admin)}`;
 }
 
 async function loadLdsCluster(target, mountTarget) {
@@ -1091,14 +1179,8 @@ async function loadLdsCluster(target, mountTarget) {
       target.textContent = lockNote + messages[cluster.phase];
       return;
     }
-    const ready = cluster.phase === 'initialized';
-    const peers = Array.isArray(cluster.peers) ? cluster.peers : [];
-    target.innerHTML = `${lockNote ? '<p class="module-note">'+escapeHtml(lockNote)+'</p>' : ''}<p><strong>${escapeHtml(cluster.cluster)}</strong> · ${ready ? 'Namespace initialized' : 'Namespace not initialized'}</p>
-      <p>${Number(cluster.reachable)} of ${peers.length} replicas reachable. Writes require at least ${Number(cluster.required)} replicas. This check verifies connectivity and certificate identity, not data integrity.</p>
-      <div class="storage-list">${peers.map(peer => `<article class="storage-row"><div><h3>${escapeHtml(peer.id)}</h3><p>Failure domain: ${escapeHtml(peer.domain)}</p></div><span>${peer.reachable ? 'Authenticated · ' + Number(peer.latencyMs) + ' ms' : 'Unreachable or authentication failed'}</span></article>`).join('')}</div>
-      ${ready ? '<p class="muted">The namespace has a single metadata owner. Automatic metadata failover is not available.</p>' :
-        cluster.enterpriseLocked ? '' : cluster.canInitialize ? '<form id="lds-initialize"><p>Creates a new LDS metadata namespace in the configured directory. No disks are formatted or enrolled.</p><label><input name="confirmed" type="checkbox" required> Initialize this LDS namespace</label> <button class="primary" type="submit">Initialize namespace</button></form>' :
-        '<p>Bring all configured replicas online, then refresh to continue setup.</p>'}`;
+    target.innerHTML = (lockNote ? '<p class="module-note">'+escapeHtml(lockNote)+'</p>' : '') +
+      renderLdsClusterOverview(cluster);
     const form = target.querySelector('#lds-initialize');
     if (form) form.onsubmit = async event => {
       event.preventDefault();
@@ -2570,10 +2652,12 @@ function aiView() {
 
 
 async function loadSoftwareAndLicense(check = false) {
+  const revision=licenseScreenRevision;
   const [software, license] = await Promise.allSettled([
     request(`/api/software${check ? '?check=1' : ''}`),
     request('/api/license')
   ]);
+  if(revision!==licenseScreenRevision)return;
   state.softwareLoadedAt = Date.now();
   state.software = software.status === 'fulfilled' ? software.value : {
     version: 'Unavailable', updateAvailable: false, updateEnabled: false,
@@ -2583,6 +2667,7 @@ async function loadSoftwareAndLicense(check = false) {
     edition: 'community', verified: false, serverConfigured: false,
     statusError: license.reason?.message || 'License status unavailable.'
   };
+  refreshVisibleLicenseLabels();
   if (state.view === 'settings') render('settings');
   if (check && software.status === 'rejected') throw software.reason;
 }
@@ -2693,9 +2778,9 @@ function settingsView() {
           <div><span>Channel</span><b>${escapeHtml(state.software?.channel || 'stable')}</b></div>
           <div><span>Update</span><b>${state.software?.checkStatus === 'not_configured' ? 'Repository not configured' : state.software?.checkStatus === 'error' ? 'Unavailable' : state.software?.checkStatus === 'pending' ? 'Waiting for verification' : state.software?.updateAvailable ? 'Available' : state.software ? 'No update available' : 'Loading…'}</b></div>
           <div><span>Last update check</span><b>${escapeHtml(state.software?.checkedAt ? new Date(state.software.checkedAt).toLocaleString() : 'Not checked yet')}</b></div>
-          <div><span>Edition</span><b>${escapeHtml(state.license?.edition === 'community' ? 'Community' : (state.license?.edition || 'Community'))}</b></div>
-          <div><span>License verification</span><b>${state.license?.statusError ? 'Unavailable' : state.license?.verified ? 'Verified' : state.license?.serverConfigured ? 'Not activated' : 'Server not configured'}</b></div>
-          <div><span>Instance ID</span><b class="mono">${escapeHtml(state.license?.instanceId || '—')}</b></div>
+          <div><span>Edition</span><b data-license-live="edition">${escapeHtml(state.license?.edition === 'community' ? 'Community' : (state.license?.edition || 'Community'))}</b></div>
+          <div><span>License verification</span><b data-license-live="verification">${state.license?.statusError ? 'Unavailable' : state.license?.verified ? 'Verified' : state.license?.serverConfigured ? 'Not activated' : 'Server not configured'}</b></div>
+          <div><span>Instance ID</span><b class="mono" data-license-live="instance">${escapeHtml(state.license?.instanceId || '—')}</b></div>
         </div>
         <div class="head-actions software-actions">
           <button class="secondary" type="button" data-software-check>Check for updates</button>
@@ -2760,7 +2845,7 @@ function syncSupportNavigation(){
 async function loadSupportStatus(force=false){
   if(!supportPermission()||supportStatusPending||(!force&&Date.now()-supportCheckedAt<60000))return;
   const session=supportSession;
-  const wasAvailable=supportAvailable();
+  const previous=supportWorkspaceState();
   supportStatusPending=true;
   try {
     const result=await request('/api/support/status');
@@ -2773,49 +2858,39 @@ async function loadSupportStatus(force=false){
     if(session===supportSession){
       supportStatusPending=false;
       supportCheckedAt=Date.now();
-      const available=syncSupportNavigation();
-      if(wasAvailable!==available&&state.view==='support'&&!$('#console').classList.contains('hidden')){
+      syncSupportNavigation();
+      if(previous!==supportWorkspaceState()&&state.view==='support'&&!$('#console').classList.contains('hidden')){
         render(supportPermission()?'support':'admin');
       }
     }
   }
 }
+function supportWorkspaceState(){
+  if(!supportPermission())return 'locked';
+  if(supportStatus===null)return supportCheckedAt?'unavailable':'checking';
+  return supportAvailable()?'available':'locked';
+}
 function supportPanel(){
-  if(!supportAvailable())return `${pageHead('Support','LightNAS technical support and troubleshooting.')}<section class="admin-center-panel"><div class="admin-center-section"><h3>🔒 Support Center</h3><p>Support is available with a purchased Community support plan or an Enterprise license. Your core NAS features remain available.</p><p>After purchasing a plan, verify your updated license under Software updates and licensing. Support access will unlock automatically when the signed entitlement is confirmed.</p><a class="secondary" href="#admin">Open Admin Center</a></div></section>`;
-  const guides=supportStatus?.guides||[];
-  return `${pageHead('Support', 'LightNAS technical support and troubleshooting.') }<section class="admin-center-panel">
-    <div class="admin-center-panel-head"><div><h2>Support Center</h2><p>Paid LightNAS support · Connect with the LightNAS Control Center.</p></div></div>
-    <div class="admin-center-section"><h3>Create a support ticket</h3>
-      ${supportStatus?.configured?'':'<p class="module-note">Control Center ticket service is not configured. Contact your administrator.</p>'}
-      <form data-support-ticket class="settings-form">
-        <label>Subject<input required name="subject" maxlength="200" placeholder="Brief description of the issue"></label>
-        <label>Severity<select name="severity"><option value="3">3 — General question</option><option value="5">5 — Function degraded</option><option value="7">7 — Major service disruption</option><option value="10">10 — Critical outage</option></select></label>
-        <label>Description<textarea name="description" required maxlength="10000" rows="5" placeholder="What happened, when, and what you expected"></textarea></label>
-        <p class="module-note">Your description is sent to LightNAS Support. Do not include passwords, API keys, license keys, private data or unredacted logs.</p>
-        <label><input type="checkbox" name="allowAi"> Allow AI troubleshooting for this ticket (optional)</label>
-        <button class="primary" type="submit" ${supportStatus?.configured?'':'disabled'}>Create ticket</button>
-        <div data-support-result role="status"></div>
-      </form>
-    </div>
-    <div class="admin-center-section"><h3>Recent tickets</h3>
-      <button class="secondary" type="button" data-support-refresh>Refresh tickets</button>
-      <div data-support-tickets aria-live="polite">Loading tickets…</div>
-    </div>
-    <div class="admin-center-section"><h3>Common issues · Quick fixes</h3>
-      ${guides.map(g=>adminCenterRow(g.title,g.description,`<button class="secondary" type="button" data-support-guide="${escapeHtml(g.id)}">Open guide</button>`)).join('')}
-      <pre data-support-guide-content hidden style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:440px;overflow:auto"></pre>
-    </div>
-  </section>`;
+  return supportWorkspace(supportStatus,supportWorkspaceState(),{pageHead,adminCenterRow,escapeHtml});
 }
 async function refreshSupportTickets(target){
   if(!target)return;
-  target.textContent='Loading tickets…';
+  if(target.dataset.configured==='false'){
+    target.textContent='Control Center ticket service is not configured.';
+    return;
+  }
+  const revision=String(Number(target.dataset.requestRevision||0)+1);
+  target.dataset.requestRevision=revision;
+  target.setAttribute('aria-busy','true');
   try{
     const result=await request('/api/support/tickets');
-    if(!target.isConnected)return;
-    target.innerHTML=result.tickets.length?result.tickets.map(t=>adminCenterRow(t.subject,
-      `Severity ${t.severity} · ${t.status.replaceAll('_',' ')} · ${t.id}`)).join(''):'<p>No support tickets yet.</p>';
-  }catch(error){target.textContent=error.message;}
+    if(!target.isConnected||target.dataset.requestRevision!==revision)return;
+    target.innerHTML=supportTicketRows(result.tickets,escapeHtml);
+  }catch(error){
+    if(target.isConnected&&target.dataset.requestRevision===revision)target.textContent=error.message;
+  }finally{
+    if(target.dataset.requestRevision===revision)target.setAttribute('aria-busy','false');
+  }
 }
 const ADMIN_CENTER_SECTIONS = Object.freeze([
   ['general', 'General'],
@@ -3525,7 +3600,10 @@ function bindViewActions() {
     const form = event.currentTarget;
     const error = $('.form-error', form);
     error.textContent = '';
+    if(licenseVerifyInFlight)return;
+    licenseVerifyInFlight=true;
     try {
+      licenseScreenRevision++;
       state.license = await request('/api/license/verify', { method:'POST', body:JSON.stringify({ licenseKey:form.elements.licenseKey.value }) });
       form.reset();
       const activatedEdition = state.license.edition;
@@ -3541,6 +3619,7 @@ function bindViewActions() {
       }).catch(() => {});
       toast(`LightNAS ${activatedEdition} edition verified.`);
     } catch (problem) { error.textContent = problem.message; }
+      finally {licenseVerifyInFlight=false;}
   });
   $('[data-action="open-logs-modal"]', $('#content'))?.addEventListener('click', async () => { if (state.logs === null) { try { state.logs = (await request('/api/logs?limit=500')).logs || []; } catch (error) { toast(error.message); return; } } openLogsModal(); });
   $('[data-action="refresh-logs"]', $('#content'))?.addEventListener('click', async event => { event.currentTarget.disabled = true; try { state.logs = (await request('/api/logs?limit=500')).logs || []; render(state.view); } catch (error) { toast(error.message); } });
@@ -4583,6 +4662,7 @@ $('#logout').addEventListener('click', async () => {
   const key = mobileFilesCacheKey();
   if (key) sessionStorage.removeItem(key);
   await request('/api/logout', { method: 'POST' });
+  licenseScreenRevision++;
   resetSupportStatus();
   state.files = null;
   setLoginMethods([]);

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
+import {supportPanel as supportWorkspace} from '../public/support-workspace.js';
 
 const html=await readFile(new URL('../public/index.html',import.meta.url),'utf8');
 const app=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
@@ -15,12 +16,12 @@ test('authorized Community users see a locked item and signed support unlocks ti
  const canView=app.slice(app.indexOf('function canView('),app.indexOf('function hexRgb('));
  const support=app.slice(app.indexOf('function supportPermission('),app.indexOf('async function refreshSupportTickets('));
  const staticHelpers=support.slice(0,support.indexOf('async function loadSupportStatus('));
- const panel=support.slice(support.indexOf('function supportPanel()'));
+ const panel=support.slice(support.indexOf('function supportWorkspaceState()'));
  let hidden=true;
  const lock={hidden:true};
  const link={dataset:{},classList:{toggle:(_,v)=>{hidden=v;}},setAttribute(){},querySelector:()=>lock};
- const context=vm.createContext({state:{overview:{appliance:{role:'administrator'}}},supportStatus:null,
-  featureEnabled:()=>true,$:()=>link,pageHead:()=>''});
+ const context=vm.createContext({state:{overview:{appliance:{role:'administrator'}}},supportStatus:null,supportCheckedAt:0,
+  featureEnabled:()=>true,$:()=>link,pageHead:()=>'',adminCenterRow:()=>'',escapeHtml:String,supportWorkspace});
  vm.runInContext(canView+staticHelpers+panel,context);
  const check=()=>vm.runInContext("canView('support')",context);
  const refresh=()=>vm.runInContext('syncSupportNavigation()',context);

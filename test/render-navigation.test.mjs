@@ -24,6 +24,8 @@ test('render updates every navigation item and reaches action binding', () => {
     homeView:()=>'<h1>Overview</h1>',
     applyWorkspaceMode(){},
     bindViewActions(){bound++;},
+    enterpriseManagementAvailable:()=>false,
+    syncEnterpriseNavigation(){},
     syncSupportNavigation(){},
     loadSupportStatus(){},
     loadDashboardCompliance(target){
