@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ldsWorkspaceMarkup,renderLdsClusterOverview} from '../public/lds-workspace.js';
+import {ldsWorkspaceMarkup,renderLdsClusterOverview,renderLdsMountStatus} from '../public/lds-workspace.js';
 
 const peer=(n,reachable)=>({id:'replica'+n,domain:'rack'+n,reachable,latencyMs:15});
 test('existing LDS panels and roles are preserved without adding navigation',()=>{
@@ -32,4 +32,28 @@ test('uninitialized content preserves confirmation and does not invent usage met
  assert.match(html,/not data integrity or available capacity/);
  assert.doesNotMatch(html,/<script>|HEALTH_OK|standby|data used/i);
  assert.doesNotMatch(renderLdsClusterOverview({...cluster,canInitialize:false}),/<form id="lds-initialize">/);
+});
+
+test('mount observations distinguish absent, unavailable and incomplete inventory',()=>{
+ assert.match(renderLdsMountStatus({mountInventoryAvailable:true,mounts:[],fuseDevice:'present'}),/No LDS mounts detected/);
+ const unknown=renderLdsMountStatus({mountInventoryAvailable:false,mounts:[{mountPoint:'/not-verified',mode:'live',readOnly:false}]});
+ assert.match(unknown,/Mount inventory unavailable/);
+ assert.doesNotMatch(unknown,/not-verified|0 LDS mounts|No LDS mounts detected/);
+ const incomplete=renderLdsMountStatus({mountInventoryAvailable:true,mounts:[{mountPoint:'/wrong',mode:'live'}]});
+ assert.match(incomplete,/Mount inventory incomplete/);
+ assert.doesNotMatch(incomplete,/\/wrong|Read\/write live/);
+});
+test('observed paths are escaped and FUSE is disclosed as experimental interface, not native engine',()=>{
+ const result=renderLdsMountStatus({mountInventoryAvailable:true,fuseDevice:'present',mounts:[
+  {mountPoint:'/mnt/<script>',mode:'live',readOnly:false},
+  {mountPoint:'/mnt/readonly',mode:'snapshot',readOnly:true}
+ ]});
+ assert.match(result,/2 LDS mounts detected/);
+ assert.match(result,/Read\/write live namespace \(experimental\)/);
+ assert.match(result,/does not verify read\/write I\/O or replication health/);
+ assert.match(result,/not a native kernel filesystem driver/);
+ assert.match(result,/&lt;script&gt;/);
+ assert.doesNotMatch(result,/<script>|Healthy|Ready to mount/);
+ assert.match(ldsWorkspaceMarkup(true),/Filesystem mount status/);
+ assert.doesNotMatch(ldsWorkspaceMarkup(true),/Native filesystem/);
 });

@@ -5,7 +5,7 @@ import {createSupportQueue, supportQueueMarkup} from './support-workspace.js';
 import {makeComplianceDocumentation, makeComplianceAIBrief} from './compliance-documentation.js';
 import {dashboardComplianceSummary, workloadStatusRing} from './compliance-dashboard.js';
 import {complianceProfiles} from './compliance-profiles.js';
-import {ldsWorkspaceMarkup, renderLdsClusterOverview} from './lds-workspace.js';
+import {ldsWorkspaceMarkup, renderLdsClusterOverview, renderLdsMountStatus} from './lds-workspace.js';
 import {setProfileImageSource} from './profile-image-source.js';
 import {guidedWorkflowModel, shareConnectionEntries} from './guided-workflows.js';
 
@@ -1058,7 +1058,7 @@ function storageView() {
 
 function ldsView() {
   const admin = state.overview.appliance.role === 'administrator';
-  return `${pageHead('LDS', 'LightNAS Distributed Storage · native filesystem and distributed storage', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
+  return `${pageHead('LDS', 'LightNAS Distributed Storage · cluster and mount management', '<button type="button" class="secondary" id="lds-refresh">Refresh LDS status</button>')}
     ${ldsWorkspaceMarkup(admin)}`;
 }
 
@@ -1159,14 +1159,7 @@ async function loadLdsStatus(target) {
   try {
     const status = await request('/api/lds/status');
     if (!target.isConnected) return;
-    const fuse = {present:'Detected (mount permission not verified)', absent:'Not detected', 'not-device':'Not a character device', unknown:'Unknown'}[status.fuseDevice] || 'Unknown';
-    const mounts = Array.isArray(status.mounts) ? status.mounts : [];
-    const mountLabel = mount => mount.mode === 'live'
-      ? (mount.readOnly ? 'Read-only live namespace' : 'Writable live namespace (experimental)')
-      : (mount.readOnly ? 'Read-only snapshot' : 'Unexpected writable snapshot');
-    target.innerHTML = `<div class="storage-list"><article class="storage-row"><div><h3>Linux FUSE device</h3><p>${escapeHtml(fuse)}</p></div></article>
-      <article class="storage-row"><div><h3>Observed LDS mounts</h3><p>${status.mountInventoryAvailable ? mounts.length + ' in the appliance service mount namespace' : 'Mount inventory unavailable'}</p></div></article>
-      ${mounts.map(mount => `<article class="storage-row"><div><h3>${escapeHtml(mount.mountPoint)}</h3><p>${mountLabel(mount)}</p></div></article>`).join('')}</div>`;
+    target.innerHTML = renderLdsMountStatus(status);
   } catch (error) {
     if (target.isConnected) target.textContent = 'Unable to read LDS status: ' + error.message;
   } finally {
