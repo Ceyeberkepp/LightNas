@@ -5,7 +5,7 @@ import {createHostS3BackupApproval} from './s3-backup-approval.mjs';
 import {createHostS3BackupProbe} from './s3-backup-host.mjs';
 import {ldsStatus} from './lds-status.mjs';
 import {localLdsLiveMount} from './local-host.mjs';
-import {createLdsManagement} from './lds-management.mjs';
+import {createLdsManagement, hasLdsMountQuorum} from './lds-management.mjs';
 import {RuntimeCreateJobs} from './runtime-create-jobs.mjs';
 import {executeVerifiedWorkloadRestore} from './migration-restore-pipeline.mjs';
 import {preserveVerifiedApplication} from './migration-app-preserve.mjs';
@@ -2722,7 +2722,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     if (req.method === 'GET') {
       const [mount, cluster] = await Promise.all([localLdsLiveMount(), ldsManagement.status()]);
       const canMount = mount.available && mount.state === 'unmounted' &&
-        cluster.phase === 'initialized' && cluster.reachable >= cluster.required;
+        hasLdsMountQuorum(cluster);
       return send(res,200,{...mount,canMount,binding:canMount ? cluster.binding : undefined});
     }
     const input = await bodyJson(req);
@@ -2730,7 +2730,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
       return send(res,400,{error:'Confirm the LDS mount operation.'});
     if (input.operation === 'mount') {
       const cluster = await ldsManagement.status();
-      if (cluster.phase !== 'initialized' || cluster.reachable < cluster.required || input.binding !== cluster.binding)
+      if (!hasLdsMountQuorum(cluster) || input.binding !== cluster.binding)
         return send(res,409,{error:'Refresh LDS: the initialized cluster and write quorum must be available.'});
     }
     return send(res,200,await localLdsLiveMount(input.operation,input.binding));

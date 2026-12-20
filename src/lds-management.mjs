@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { loadClusterConfig, privateFile } from './lds-cluster-config.mjs';
-import { ldsWriteQuorum } from './lds-replica-set.mjs';
+import { ldsWriteQuorum, validLdsReplicaCount } from './lds-replica-set.mjs';
 import { LdsRemoteStore } from './lds-transport.mjs';
 
 const run = promisify(execFile);
@@ -26,6 +26,24 @@ async function probe(peer, tls) {
     if (error.code !== 'ENOENT') return { reachable: false };
   }
   return { reachable: true, latencyMs: Math.round(performance.now() - start) };
+}
+
+// Require the same authenticated, internally consistent quorum for readiness and mounting.
+export function hasLdsMountQuorum(cluster) {
+  const peers = cluster?.peers;
+  if (cluster?.phase !== 'initialized' || typeof cluster.binding !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(cluster.binding) || !Array.isArray(peers) ||
+      peers.length > 9 || !validLdsReplicaCount(peers.length) ||
+      cluster.required !== ldsWriteQuorum(peers.length)) return false;
+  const ids = new Set(), domains = new Set();
+  for (const peer of peers) {
+    if (typeof peer?.id !== 'string' || !peer.id || ids.has(peer.id) ||
+        typeof peer.domain !== 'string' || !peer.domain || domains.has(peer.domain) ||
+        typeof peer.reachable !== 'boolean') return false;
+    ids.add(peer.id); domains.add(peer.domain);
+  }
+  const reachable = peers.filter(peer => peer.reachable === true).length;
+  return cluster.reachable === reachable && reachable >= cluster.required;
 }
 
 export function createLdsManagement({
@@ -51,10 +69,18 @@ export function createLdsManagement({
     const bound = marker?.toString() === cluster.binding + '\n';
     const ownedWal = wal?.isFile() && wal.uid === process.getuid() && (wal.mode & 0o077) === 0;
     if ((marker && !bound) || (wal && (!ownedWal || !bound))) return { phase: 'binding-error' };
-    const peers = await Promise.all(cluster.config.peers.map(async peer => ({
-      id: peer.id, domain: peer.domain, ...await checkPeer(peer, cluster.tls)
-    })));
-    const reachable = peers.filter(peer => peer.reachable).length;
+    const peers = await Promise.all(cluster.config.peers.map(async peer => {
+      const identity = {id:peer.id, domain:peer.domain};
+      try {
+        const result = await checkPeer(peer, cluster.tls);
+        if (result?.reachable !== true) return {...identity, reachable:false};
+        return {...identity, reachable:true,
+          ...(Number.isFinite(result.latencyMs) && result.latencyMs >= 0 ? {latencyMs:result.latencyMs} : {})};
+      } catch {
+        return {...identity, reachable:false};
+      }
+    }));
+    const reachable = peers.filter(peer => peer.reachable === true).length;
     return {
       phase: wal ? 'initialized' : 'ready-to-configure',
       cluster: cluster.config.cluster, peers, reachable,
