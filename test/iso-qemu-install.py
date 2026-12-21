@@ -8,7 +8,7 @@ that disk without the ISO and verify HTTPS answers on the forwarded host port.
 Never pass a host disk or a pre-existing disk. Not run inside the shipped ISO.
 """
 from pathlib import Path
-import os
+import json
 import pexpect
 import re
 import shutil
@@ -107,25 +107,59 @@ def run_installer(child, log):
     time.sleep(4)
 
 
-def verify_https(child, log, timeout=600):
-    end = time.monotonic() + timeout
-    context = ssl._create_unverified_context()
-    url = "https://127.0.0.1:13080/"
-    while time.monotonic() < end:
-        if not child.isalive():
-            raise RuntimeError("Installed OS stopped before HTTPS response: " + tail(log))
+def spawn_installed_qemu(args, log):
+    # Do not place the installed guest on an unread pexpect PTY. During the
+    # HTTPS polling window QEMU must be able to write serial output freely.
+    with log.open("wb") as serial:
+        return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=serial,
+                                stderr=subprocess.STDOUT)
+
+
+def stop_installed_qemu(child):
+    if child.poll() is None:
+        child.terminate()
         try:
-            with urllib.request.urlopen(url, context=context, timeout=4) as response:
-                print(f"HTTPS smoke PASS: {response.status} from installed LightNAS", flush=True)
-                return
+            child.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+class NoReadinessRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def verify_https(child, log, timeout=600, port=13080, retry_delay=5):
+    end = time.monotonic() + timeout
+    context = ssl._create_unverified_context()  # disposable loopback guest only
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                         urllib.request.HTTPSHandler(context=context),
+                                         NoReadinessRedirect())
+    url = f"https://127.0.0.1:{port}/api/status"
+    last = "no response"
+    while time.monotonic() < end:
+        code = child.poll()
+        if code is not None:
+            raise RuntimeError(f"Installed OS stopped before HTTPS readiness (QEMU exit {code}): " + tail(log))
+        try:
+            with opener.open(url, timeout=4) as response:
+                content = response.read(8193)
+                status = json.loads(content) if len(content) <= 8192 else None
+                if (response.status == 200 and isinstance(status, dict) and
+                    isinstance(status.get("version"), str) and status["version"] and
+                    isinstance(status.get("setupRequired"), bool)):
+                    print(f"HTTPS smoke PASS: installed LightNAS {status['version']} answered /api/status", flush=True)
+                    return
+                last = f"HTTP {response.status} without a LightNAS readiness response"
         except urllib.error.HTTPError as exc:
-            # Login pages can respond with 401/403; any valid HTTP response
-            # proves the installed HTTPS listener answered.
-            print(f"HTTPS smoke PASS: {exc.code} from installed LightNAS", flush=True)
-            return
-        except (urllib.error.URLError, TimeoutError, OSError):
-            time.sleep(5)
-    raise RuntimeError("Installed OS did not serve HTTPS on port 3080: " + tail(log))
+            last = f"HTTP {exc.code}"
+            exc.close()
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            last = str(exc)
+        time.sleep(min(retry_delay, max(0, end - time.monotonic())))
+    serial_tail = tail(log).strip() or "(no installed guest serial output)"
+    raise RuntimeError(f"Installed OS did not serve LightNAS HTTPS readiness: {last}\n{serial_tail}")
 
 
 def main():
@@ -166,12 +200,11 @@ def main():
             "-device", "virtio-net-pci,netdev=lan",
         ]
         boot_log = work / "installed-boot-serial.log"
-        vm, log = spawn_qemu(boot_args, boot_log)
+        vm = spawn_installed_qemu(boot_args, boot_log)
         try:
             verify_https(vm, boot_log)
         finally:
-            vm.terminate(force=True)
-            log.close()
+            stop_installed_qemu(vm)
         print("LightNAS ISO end-to-end qualification PASSED", flush=True)
 
 

@@ -318,6 +318,7 @@ jobs:
 
       - name: Full native install, disk reboot and HTTPS qualification
         run: |
+          python3 -m unittest discover -s test -p test_installed_https_probe.py
           timeout 1800s python3 test/iso-qemu-install.py dist/LightNAS-amd64.iso
 
       - uses: actions/upload-artifact@v6
