@@ -56,15 +56,17 @@ let attempts = 0;
 const maxAttempts = 5;
 
 function sendTerminalInput(data) {
-  if (!data || socket?.readyState !== WebSocket.OPEN) return;
-  socket.send(data);
+  if (!data) return;
+  if (socket?.readyState !== WebSocket.OPEN) { status.textContent = 'Not connected · input not sent'; return; }
+  if (socket.bufferedAmount > 1024 * 1024 || new TextEncoder().encode(data).length > 1024 * 1024) { status.textContent = 'Terminal input too large or connection busy · input not sent'; return; }
+  try { socket.send(data); } catch { status.textContent = 'Connection interrupted · input not sent'; }
 }
 terminal.onData(sendTerminalInput);
 terminal.onBinary(data => {
   if (socket?.readyState !== WebSocket.OPEN) return;
   const bytes = new Uint8Array(data.length);
   for (let index = 0; index < data.length; index += 1) bytes[index] = data.charCodeAt(index) & 255;
-  socket.send(bytes);
+  if (socket.bufferedAmount <= 1024 * 1024 && bytes.length <= 1024 * 1024) { try { socket.send(bytes); } catch { status.textContent = 'Connection interrupted · input not sent'; } }
 });
 
 function scheduleReconnect() {
@@ -86,6 +88,7 @@ function scheduleReconnect() {
 function connect() {
   if (closing || socket) return;
   attempts += 1;
+  terminal.reset();
   status.classList.remove('error');
   status.textContent = attempts === 1 ? 'Connecting…' : 'Reconnecting…';
   fit();
@@ -109,7 +112,7 @@ function connect() {
     if (socket !== current) return;
     socket = null;
     if (closing) return;
-    if (event.code === 1000 || event.code === 1008) {
+    if (event.code === 1000 || event.code === 1008 || event.code === 1009) {
       status.textContent = 'Terminal closed';
       terminal.writeln('\r\n[Terminal closed. Reopen it to start another session.]');
       return;
@@ -124,12 +127,14 @@ function connect() {
   });
 }
 
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 window.addEventListener('pagehide', () => {
   closing = true;
   if (reconnectTimer) clearTimeout(reconnectTimer);
   observer.disconnect();
   if (fitFrame) cancelAnimationFrame(fitFrame);
   socket?.close();
+  socket = null;
   terminal.dispose();
 });
 connect();
