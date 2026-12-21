@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
+import { renderKubernetesWorkspace } from '../public/kubernetes-workspace.js';
 
 const root=dirname(fileURLToPath(import.meta.url));
 let child,base;
@@ -152,4 +153,31 @@ test('Demo label, browser policy, and health endpoint are present',async()=>{
   assert.match(response.headers.get('content-security-policy'),/connect-src 'self'/);
   assert.equal(response.headers.get('x-frame-options'),'DENY');
   assert.equal(response.headers.get('cache-control'),'no-store');
+});
+
+test('New demo screens read sample data, never send operations to live services',async()=>{
+  const {cookie}=await signIn('demo-admin','LightNASAdmin2026!');
+  const regular=(await signIn('demo-user','LightNASUser2026!')).cookie;
+  const exampleRoutes=['/api/storage/agent/kubernetes','/api/lds/cluster','/api/lds/status','/api/lds/mount','/api/admin/compliance?profile=baseline','/api/support/status','/api/support/tickets'];
+  for(const route of exampleRoutes){
+    assert.equal((await fetch(base+route)).status,401,route);
+    assert.equal((await requestWithCookie(route,regular)).status,403,route);
+    assert.equal((await requestWithCookie(route,cookie,{method:'POST'})).status,403,route);
+  }
+  const get=async route=>(await requestWithCookie(route,cookie)).json();
+  assert.equal((await get('/api/lds/cluster')).required,2);
+  assert.equal((await get('/api/lds/mount')).canMount,false);
+  assert.match((await get('/api/admin/compliance?profile=baseline')).scope,/Simulated evidence/);
+  assert.equal((await get('/api/support/tickets')).tickets[0].id,'DEMO-001');
+  const kube=await get('/api/storage/agent/kubernetes');
+  assert.equal(kube.deployments[0].replicas,2);
+  assert.match(kube.notice,/Simulated cluster/);
+  const rendered=renderKubernetesWorkspace(kube);
+  assert.match(rendered,/Cluster overview/);
+  assert.match(rendered,/sample-dashboard-2/);
+  assert.match(rendered,/No live cluster is connected/);
+  const style=await(await fetch(base+'/_demo/native.css')).text();
+  assert.match(style,/\[data-k8s-service\],\[data-k8s-scale\],\[data-k8s-restart\]\{display:none!important\}/);
+
+  assert.match(style,/\[data-support-compose\]\{display:none!important\}/);
 });
