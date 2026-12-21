@@ -11,6 +11,11 @@ import time
 from PIL import Image, ImageChops
 
 artifact = Path(sys.argv[1]).resolve()
+profile_file = artifact / "PROFILE"
+profile = profile_file.read_text().strip() if profile_file.exists() else "standard"
+if profile not in ("standard", "secure"):
+    raise RuntimeError("Invalid firmware profile")
+secure_args = ["-global", "driver=cfi.pflash01,property=secure,value=on"] if profile == "secure" else []
 logo = Image.open(artifact / "Logo.bmp").convert("RGB")
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
@@ -19,7 +24,8 @@ with tempfile.TemporaryDirectory() as directory:
     qmp = root / "qmp.sock"
     screenshot = root / "screen.ppm"
     process = subprocess.Popen([
-        "qemu-system-x86_64", "-machine", "q35,accel=tcg", "-m", "512",
+        "qemu-system-x86_64", "-machine", "q35,accel=tcg,smm=on" if profile == "secure" else "q35,accel=tcg", "-m", "512",
+        *secure_args,
         "-drive", f"if=pflash,format=raw,readonly=on,file={artifact / 'OVMF_CODE.fd'}",
         "-drive", f"if=pflash,format=raw,file={vars_file}",
         "-display", "none", "-vga", "std", "-nic", "none",
