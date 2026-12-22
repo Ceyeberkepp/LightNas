@@ -1,13 +1,18 @@
-# Vendored: @cyverax/nova-engine 0.2.1
+# Vendored: @cyverax/nova-engine 0.2.2
 
-- Pin: `118513c` (`@cyverax/nova-engine@0.2.1`, Ceyeberkepp/NovaEngine)
-- Source tarball: `cyverax-nova-engine-0.2.1.tgz` (`npm pack` of a clean
-  `git archive` of pin `118513c` after `tsc` build)
-  sha256 `9515615f0b194e67435b605a6a85be841748e0c422bb421f5e47f7edbe7f6238`
-- Why: v0.2.1 strictly bounds the rate-limiter key map and the
-  BoundedPipeline queue (FIFO slot reservations; queued can never exceed
-  configured capacity), directly hardening the create-jobs queue. Public
-  contract unchanged: concurrency 4, 5th concurrent creation → HTTP 429.
+- Pin: `7744e91` (`@cyverax/nova-engine@0.2.2`, Ceyeberkepp/NovaEngine)
+- Source tarball: `cyverax-nova-engine-0.2.2.tgz` (`npm pack` of a clean
+  `git archive` of pin `7744e91` after `tsc` build)
+  sha256 `25f5a3f3f3483a00490fc494b61e9c858ac52c3848e25155c1dc3637cbe6d059`
+- Why: v0.2.2 bounds BoundedPipeline `wait`-policy waiters (`maxWaiters`,
+  default = `capacity`; submits beyond it throw `QueueFullError`, stats gain
+  `peakWaiting`) so total pending work is always bounded, and makes
+  RateLimiter eviction fail-closed: only a fully-refilled bucket may be
+  evicted, otherwise new keys are denied instead of a fresh-key flood
+  resetting a victim's quota. Public contract unchanged: concurrency 4,
+  5th concurrent creation → HTTP 429. LightNas create-jobs uses `reject`
+  backpressure, so the waiter bound hardens the vendored engine without
+  changing create-job behaviour.
 - Vendored contents: `dist/` (compiled JS + types), `package.json`,
   `README.md`, `LICENSE`. TypeScript sources are not vendored; the compiled
   output is what LightNas runs, so no build step or registry access is needed
