@@ -8,3 +8,7 @@ upload/
 .DS_Store
 
 native/**/target/
+
+# Vendored Nova Engine dist is shipped source, not a build artifact
+!vendor/nova-engine/dist/
+!vendor/nova-engine/dist/**

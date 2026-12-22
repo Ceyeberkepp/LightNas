@@ -2788,7 +2788,7 @@ async function api(req, res, url, checkS3BackupDestination, s3BackupApproval, ta
     const local = await getSystemSnapshot();
     let host = null;
     try { host = (await runtimeInventory()).virtualization?.host || null; } catch {}
-    return send(res, 200, { ...local, host });
+    return send(res, 200, { ...local, host, novaEngine: runtimeCreateJobs.stats() });
   }
   if (req.method === 'GET' && url.pathname === '/api/storage') {
     if (!requirePermission(res, permissions, 'storage.view')) return;
