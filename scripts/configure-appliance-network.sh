@@ -398,7 +398,7 @@ if [[ -d "${SYSFS_NET}/${default_dev}/bridge" ]]; then
   pool_state="$(derive_managed_lan_pool "${default_dev}" || true)"
   printf 'LIGHTNAS_NETWORK_MODE=bridge\nLIGHTNAS_LAN_BRIDGE=%s\nLIGHTNAS_UPLINK=%s\n%s\n' \
     "${default_dev}" "${uplink}" "${pool_state}" >"${STATE_FILE}"
-  echo "LightNAS network: existing ${default_dev} bridge on ${uplink} detected; preserving host and guest networking."
+  echo "LightNAS network: existing ${default_dev} bridge detected on ${uplink}; preserving host and guest networking."
   exit 0
 fi
 
