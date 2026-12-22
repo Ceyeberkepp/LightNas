@@ -1,7 +1,7 @@
 # Nova Engine in LightNas
 
 LightNas runs on the shared Cyverax Nova core engine,
-`@cyverax/nova-engine@0.1.0` (pin `b20758d`), vendored under
+`@cyverax/nova-engine@0.2.1` (pin `118513c`), vendored under
 `vendor/nova-engine/` (see `vendor/nova-engine/VENDOR.md` for provenance,
 checksum, and the update procedure). Vendoring the compiled `dist/` keeps the
 one-click installer self-contained: no registry access, no build step, no
@@ -39,8 +39,9 @@ node --test test/runtime-create-jobs.test.mjs test/nova-engine.test.mjs
 node scripts/bench-nova-create-jobs.mjs
 ```
 
-Benchmark (sandbox, Node v24.22.1, 2026-12-21): raw `BoundedPipeline` at
-concurrency 4 sustained ~277,000 jobs/s over 20,000 jobs; end-to-end
-create-jobs (batches of 4, respecting the 429 contract) ~13,200 jobs/s,
-~76 µs/job overhead. Re-run the script for numbers on target hardware —
-creation itself is host-bound, the engine overhead is negligible either way.
+Benchmark (sandbox, Node v24.22.1, 2026-12-22, engine v0.2.1): raw
+`BoundedPipeline` at concurrency 4 sustained ~186,000 jobs/s over 20,000
+jobs; end-to-end create-jobs (batches of 4, respecting the 429 contract)
+~5,500 jobs/s, ~181 µs/job overhead in this sandbox run. Re-run the script
+for numbers on target hardware — creation itself is host-bound, the engine
+overhead is negligible either way.
