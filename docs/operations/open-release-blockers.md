@@ -73,4 +73,13 @@ its existing recovery implementation, not a general unmanaged/networkd bridge
 migration with guest dependencies. That durable protocol and isolated physical
 NIC/switch, DHCP-loss and reboot/power-loss validation remain outstanding.
 
+Operator-confirmed bridges are now reboot-proof in configuration: bridge
+creation writes autoconnect bridge + bridge-slave profiles inheriting the
+uplink IP configuration and MAC, activates under the checkpoint, and boot
+detection recognizes any bridge carrying the default route with a physical
+port and re-activates a previously confirmed bridge NetworkManager did not
+restore. This is mocked-NetworkManager/fake-sysfs verified only; it does not
+close #449, and no real reboot, physical NIC/switch or DHCP-loss validation
+has been performed.
+
 No production host, disk, guest or network was operated during these checks.

@@ -1424,9 +1424,9 @@ document.addEventListener('click', async event => {
     showEditor({
       eyebrow: 'NETWORK BRIDGE',
       title: 'Create bridge',
-      description: 'Create a local Linux bridge for VMs and system containers and attach a wired Ethernet uplink.',
+      description: 'Create a persistent Linux bridge for VMs and system containers on a wired Ethernet uplink. The bridge inherits this host\u2019s IP configuration, activates immediately under a rollback checkpoint, and returns automatically after reboot. Confirm only if you can still reach LightNAS afterwards.',
       fields: [
-        { name: 'name', label: 'Bridge name', value: 'lightnas0', required: true },
+        { name: 'name', label: 'Bridge name', value: 'lnbr0', required: true },
         { name: 'uplink', label: 'Ethernet uplink', type: 'select', options: uplinks, required: true }
       ],
       submitLabel: 'Create bridge',
