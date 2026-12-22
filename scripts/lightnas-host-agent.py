@@ -2803,6 +2803,187 @@ def require_nmcli() -> None:
         raise RuntimeError("NetworkManager is not installed on this LightNAS host")
 
 
+def _split_nmcli_terse(line: str) -> list[str]:
+    """Split one nmcli -t row on unescaped colons, unescaping \\: and \\\\."""
+    fields, current, escaped = [], [], False
+    for char in line:
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ":":
+            fields.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    if escaped:
+        current.append("\\")
+    fields.append("".join(current))
+    return fields
+
+
+def _nmcli_profile_fields(profile: str, fields: list[str]) -> dict:
+    """Read named fields from a NetworkManager profile; {} if unreadable."""
+    output = run(
+        ["nmcli", "-t", "-f", ",".join(fields), "connection", "show", profile],
+        timeout=15, check=False,
+    )
+    if not output:
+        return {}
+    values = _split_nmcli_terse(output.splitlines()[0])
+    return {field: values[index] if index < len(values) else ""
+            for index, field in enumerate(fields)}
+
+
+def _active_connection_for(device: str) -> str:
+    output = run(
+        ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"],
+        timeout=15, check=False,
+    )
+    for line in output.splitlines():
+        row = _split_nmcli_terse(line)
+        if len(row) >= 4 and row[0] == device and row[3]:
+            return row[3]
+    return ""
+
+
+def _uplink_mac(device: str) -> str:
+    try:
+        mac = Path("/sys/class/net", device, "address").read_text(
+            encoding="utf-8").strip().lower()
+    except OSError:
+        return ""
+    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
+        return ""
+    if mac == "00:00:00:00:00:00" or int(mac.split(":")[0], 16) & 1:
+        return ""
+    return mac
+
+
+# Bridge names that already mean something else in LightNAS/libvirt/Docker.
+# lightnas0/lxcbr0 are the legacy private NAT bridges and are deliberately
+# excluded from guest bridge selection; reusing one for the LAN bridge would
+# make the new bridge invisible to containers.
+RESERVED_BRIDGE_NAMES = frozenset({"lo", "docker0", "lightnas0", "lxcbr0"})
+
+
+def create_lan_bridge(name: str, uplink: str) -> dict:
+    """Create, activate and persist an operator-confirmed LAN bridge.
+
+    Runs inside the NetworkManager checkpoint transaction: profiles are
+    written with autoconnect enabled, the host IP configuration is inherited
+    from the uplink's active profile, the bridge clones the uplink MAC so a
+    DHCP reservation keeps matching, and the bridge is brought up before the
+    operator confirms. If confirmation never arrives (or the host reboots
+    first) the checkpoint/boot recovery restores the previous profiles, so
+    an unconfirmed bridge can never become the boot-time topology. A
+    confirmed bridge comes back on its own after reboot through the
+    autoconnect bridge + bridge-slave profiles.
+    """
+    if not IFACE_RE.fullmatch(name) or not IFACE_RE.fullmatch(uplink):
+        raise ValueError("invalid bridge or uplink interface")
+    if name == uplink:
+        raise ValueError("bridge name must differ from the uplink interface")
+    if name in RESERVED_BRIDGE_NAMES:
+        raise ValueError(
+            f"{name} is reserved for legacy NAT networking; choose another bridge name")
+    uplink_sysfs = Path("/sys/class/net", uplink)
+    if uplink_sysfs.exists():
+        if (uplink_sysfs / "wireless").exists():
+            raise ValueError(
+                "Wi-Fi cannot be a transparent Ethernet bridge; "
+                "use a wired uplink or routed/NAT guest networking")
+        if (uplink_sysfs / "master").exists():
+            raise ValueError(f"{uplink} is already a bridge/bond port")
+    bridge_sysfs = Path("/sys/class/net", name)
+    if bridge_sysfs.exists() and not (bridge_sysfs / "bridge").exists():
+        raise ValueError(f"{name} already exists and is not a bridge")
+    slave = f"{name}-{uplink}"
+    for profile in (name, slave):
+        if run(["nmcli", "connection", "show", profile], timeout=15, check=False):
+            raise ValueError(f"NetworkManager profile {profile} already exists")
+
+    inherited = _active_connection_for(uplink)
+    ip_settings: list[str] = []
+    if inherited and inherited not in {name, slave}:
+        fields = _nmcli_profile_fields(inherited, [
+            "ipv4.method", "ipv4.addresses", "ipv4.gateway", "ipv4.dns",
+            "ipv4.routes", "ipv4.ignore-auto-dns", "ipv4.ignore-auto-routes",
+            "ipv6.method", "ipv6.addresses", "ipv6.gateway", "ipv6.dns",
+            "ipv6.routes", "ipv6.ignore-auto-dns", "ipv6.ignore-auto-routes",
+        ])
+        for family in ("ipv4", "ipv6"):
+            method = fields.get(f"{family}.method", "")
+            if method not in {"auto", "manual", "disabled", "link-local"}:
+                method = "auto"
+            ip_settings += [f"{family}.method", method]
+            for key in ("addresses", "gateway", "dns", "routes"):
+                value = fields.get(f"{family}.{key}", "").strip()
+                # Addresses/gateway/routes only carry over for manual
+                # configuration; DNS overrides are meaningful either way.
+                if value and (key == "dns" or method == "manual"):
+                    ip_settings += [f"{family}.{key}", value]
+            for key in ("ignore-auto-dns", "ignore-auto-routes"):
+                if fields.get(f"{family}.{key}") == "yes":
+                    ip_settings += [f"{family}.{key}", "yes"]
+    else:
+        inherited = ""
+        ip_settings = ["ipv4.method", "auto", "ipv6.method", "auto"]
+
+    mac = _uplink_mac(uplink)
+    bridge_args = [
+        "nmcli", "connection", "add", "type", "bridge",
+        "ifname", name, "con-name", name,
+        "connection.autoconnect", "yes",
+        "connection.autoconnect-priority", "100",
+        # Single-uplink LAN bridge: spanning tree only delays guest and host
+        # connectivity after every reboot.
+        "bridge.stp", "no", "bridge.forward-delay", "0",
+        *ip_settings,
+    ]
+    if mac:
+        bridge_args += ["ethernet.cloned-mac-address", mac]
+    run(bridge_args, timeout=30)
+    try:
+        run([
+            "nmcli", "connection", "add", "type", "bridge-slave",
+            "ifname", uplink, "master", name, "con-name", slave,
+            "connection.autoconnect", "yes",
+            "connection.autoconnect-priority", "100",
+        ], timeout=30)
+    except Exception:
+        # Never leave an orphan bridge profile behind; the checkpoint
+        # restore is the second line of defence, not the only one.
+        run(["nmcli", "connection", "delete", name], timeout=20, check=False)
+        raise
+    if inherited:
+        # The standalone uplink profile must not steal the NIC back from the
+        # bridge at the next boot. Rollback restores it if unconfirmed.
+        run(["nmcli", "connection", "modify", inherited,
+             "connection.autoconnect", "no"], timeout=20)
+    run(["nmcli", "--wait", "45", "connection", "up", name], timeout=60)
+    run(["nmcli", "--wait", "45", "connection", "up", slave], timeout=60)
+
+    # Verify persistence from NetworkManager's own readback before asking
+    # the operator to confirm: a bridge that is up now but not autoconnect
+    # would silently vanish on reboot.
+    for profile in (name, slave):
+        readback = _nmcli_profile_fields(
+            profile, ["connection.autoconnect", "connection.interface-name"])
+        expected_iface = name if profile == name else uplink
+        if (readback.get("connection.autoconnect") != "yes"
+                or readback.get("connection.interface-name") != expected_iface):
+            raise RuntimeError(
+                f"NetworkManager did not persist autoconnect profile {profile}; "
+                "bridge creation rolled back")
+    return {
+        "action": "bridge-create", "name": name, "uplink": uplink,
+        "activated": True, "persistent": True, "autoconnect": True,
+        "inheritedProfile": inherited or None, "clonedMac": bool(mac),
+    }
+
+
 NETWORK_CHECKPOINT = NetworkCheckpoint()
 NETWORK_CHECKPOINT_ACTIONS = frozenset({
     "connection-update", "connection-delete", "route-create", "route-update",
@@ -3118,13 +3299,8 @@ def network_action(data: dict, *, _checkpointed: bool = False) -> dict:
             run(["nmcli", "connection", "up", name], timeout=45)
         return {"action": action, "name": name, "method": method, "activated": bool(data.get("activate"))}
     if action == "bridge-create":
-        name = str(data.get("name") or "lightnas0")
-        uplink = str(data.get("uplink") or "")
-        if not IFACE_RE.fullmatch(name) or not IFACE_RE.fullmatch(uplink):
-            raise ValueError("invalid bridge or uplink interface")
-        run(["nmcli", "connection", "add", "type", "bridge", "ifname", name, "con-name", name], timeout=30)
-        run(["nmcli", "connection", "add", "type", "bridge-slave", "ifname", uplink, "master", name, "con-name", f"{name}-{uplink}"], timeout=30)
-        return {"action": action, "name": name, "uplink": uplink}
+        return create_lan_bridge(
+            str(data.get("name") or "lnbr0"), str(data.get("uplink") or ""))
     if action == "vlan-create":
         name = str(data.get("name") or "")
         parent = str(data.get("parent") or "")

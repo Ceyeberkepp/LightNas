@@ -43,6 +43,34 @@ Changing live management networking can disconnect an SSH session. Perform
 network cutovers from the appliance console. DHCP gateway and DNS values are
 read from the actual lease, not filled with made-up defaults.
 
+## Reboot-proof LAN bridge for VMs and containers
+
+Creating a bridge from **Networking → + Bridge** (default name `lnbr0`) is
+the supported way to put VMs and system containers on the real LAN:
+
+- The bridge and its Ethernet slave are saved as NetworkManager profiles
+  with autoconnect enabled, so both return automatically after reboot.
+- The bridge inherits the uplink's IP configuration (static address,
+  gateway, DNS and routes, or DHCP) and clones the uplink MAC address, so
+  the host keeps its address and any DHCP reservation keeps matching.
+- The standalone uplink profile's autoconnect is turned off so it cannot
+  steal the NIC back from the bridge at the next boot.
+- Activation happens immediately under a NetworkManager rollback
+  checkpoint: confirm in the UI only if you can still reach LightNAS. If
+  confirmation never arrives, or the host reboots first, the previous
+  profiles are restored before NetworkManager starts.
+- At boot, LightNAS recognizes any bridge carrying the default route with
+  a real physical port (not only `virbr0`), records the managed container
+  address pool for it, and re-activates a previously confirmed bridge if
+  NetworkManager did not bring it back. A bridge with only guest ports is
+  reported as `bridge-uplink-missing`, never claimed as a LAN bridge.
+
+Reserved names `lightnas0`, `lxcbr0` and `docker0` belong to legacy NAT
+networking and are rejected for the LAN bridge. Automatic conversion of a
+physical management uplink without operator confirmation is still not
+performed; that cutover requires the approved rollback transaction tracked
+in `docs/operations/open-release-blockers.md` (#449).
+
 The current ISO remains Debian Installer-based. A fully custom graphical
 Proxmox-like installation wizard has not yet replaced Debian's screens.
 Physical NIC firmware, BIOS/UEFI boot, wireless connection, FQDN and IPv4

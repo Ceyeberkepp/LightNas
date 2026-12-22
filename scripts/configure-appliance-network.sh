@@ -14,7 +14,22 @@ BRIDGE="${LIGHTNAS_LAN_BRIDGE:-virbr0}"
 STATE_DIR=/etc/lightnas
 STATE_FILE="${STATE_DIR}/network.env"
 CHOICE_FILE="${STATE_DIR}/network-choice.env"
+# Read-only topology root; overridable so tests can use a fake sysfs.
+SYSFS_NET="${LIGHTNAS_SYSFS_NET:-/sys/class/net}"
 mkdir -p "${STATE_DIR}"
+
+# Topology recorded by the previous boot, read before anything overwrites
+# the state file. A bridge the operator created and confirmed through the
+# checkpoint transaction is recorded here; boot may restore exactly that
+# topology, never invent a new cutover.
+previous_mode=""
+previous_bridge=""
+previous_uplink=""
+if [[ -r "${STATE_FILE}" ]]; then
+  previous_mode="$(sed -n 's/^LIGHTNAS_NETWORK_MODE=//p' "${STATE_FILE}" | tail -1)"
+  previous_bridge="$(sed -n 's/^LIGHTNAS_LAN_BRIDGE=//p' "${STATE_FILE}" | tail -1)"
+  previous_uplink="$(sed -n 's/^LIGHTNAS_UPLINK=//p' "${STATE_FILE}" | tail -1)"
+fi
 
 # WSL2's eth0, address, DNS and default route are provisioned by Windows.
 # It is not a physical appliance uplink and must NEVER be moved into virbr0,
@@ -71,8 +86,51 @@ bridge_uplink() {
   return 1
 }
 
+# Physical port of a specific bridge, ignoring guest veth/tap ports. A
+# bridge with only guest ports is not a LAN bridge, whatever its name.
+bridge_port_for() {
+  local bridge="$1" path port
+  [[ "${bridge}" =~ ^[A-Za-z0-9_.:-]{1,32}$ ]] || return 1
+  for path in "${SYSFS_NET}/${bridge}/brif/"*; do
+    [[ -e "${path}" ]] || continue
+    port="$(basename "${path}")"
+    [[ "${port}" =~ ^(veth|tap|tun|docker|br-|lightnas|lxcbr|virbr) ]] && continue
+    [[ -d "${SYSFS_NET}/${port}/wireless" ]] && continue
+    printf '%s\n' "${port}"
+    return 0
+  done
+  return 1
+}
+
+# Restore an operator-confirmed bridge that NetworkManager did not bring
+# back on its own after reboot. This only re-activates the exact bridge and
+# bridge-slave profiles recorded from the previous boot, and only while
+# both still exist with autoconnect enabled. It never creates profiles,
+# never touches a topology the operator did not confirm, and leaves working
+# standalone management networking alone if activation fails.
+repair_confirmed_bridge() {
+  local slave autoconnect profile
+  [[ "${previous_mode}" == "bridge" ]] || return 1
+  [[ "${previous_bridge}" =~ ^[A-Za-z0-9_.:-]{1,32}$ ]] || return 1
+  [[ "${previous_uplink}" =~ ^[A-Za-z0-9_.:-]{1,32}$ ]] || return 1
+  [[ "${previous_bridge}" != "${previous_uplink}" ]] || return 1
+  [[ -e "${SYSFS_NET}/${previous_uplink}" ]] || return 1
+  [[ -d "${SYSFS_NET}/${previous_uplink}/wireless" ]] && return 1
+  command -v nmcli >/dev/null 2>&1 || return 1
+  slave="${previous_bridge}-${previous_uplink}"
+  for profile in "${previous_bridge}" "${slave}"; do
+    autoconnect="$(nmcli -t -f connection.autoconnect connection show "${profile}" 2>/dev/null)" || return 1
+    [[ "${autoconnect}" == "yes" ]] || return 1
+  done
+  echo "LightNAS network: restoring confirmed LAN bridge ${previous_bridge} on ${previous_uplink}."
+  nmcli --wait 30 connection up "${previous_bridge}" >/dev/null 2>&1 || return 1
+  nmcli --wait 30 connection up "${slave}" >/dev/null 2>&1 || return 1
+  return 0
+}
+
 # Host bridge sysctl/firewall changes are not part of read-only discovery.
-# No automatic bridge mutation is permitted during install or repair.
+# No automatic bridge mutation is permitted during install or repair, other
+# than re-activating the operator-confirmed bridge above.
 
 derive_managed_lan_pool() {
   local dev="$1" cidr gateway
@@ -285,10 +343,21 @@ bootstrap_wired_dhcp() {
 default_dev="$(ip -4 route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
 default_gw="$(ip -4 route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')"
 
+# Reboot-proofing for a confirmed bridge: if the bridge did not come back
+# (no default route, or the standalone uplink profile won the NIC), restore
+# the recorded topology before declaring guest networking pending.
+if [[ -z "${default_dev}" || "${default_dev}" == "${previous_uplink}" ]]; then
+  if repair_confirmed_bridge; then
+    default_dev="$(ip -4 route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+    default_gw="$(ip -4 route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')"
+  fi
+fi
+
 # Changing the active management uplink is a network cutover. Preferences
 # only declare intent: never disconnect/reconfigure an existing uplink during
 # unattended install, upgrades or retries.
-if [[ -n "${preferred_uplink}" && "${default_dev}" != "${preferred_uplink}" ]]; then
+if [[ -n "${preferred_uplink}" && "${default_dev}" != "${preferred_uplink}" \
+      && "$(bridge_port_for "${default_dev}" || true)" != "${preferred_uplink}" ]]; then
   printf 'LIGHTNAS_NETWORK_MODE=pending-uplink\nLIGHTNAS_UPLINK=%s\nLIGHTNAS_NETWORK_ERROR=approved-uplink-switch-required\n' "${preferred_uplink}" >"${STATE_FILE}"
   echo "LightNAS network: saved uplink change requires a separately approved management migration." >&2
   exit 0
@@ -315,10 +384,21 @@ fi
 # bridged by its operator may continue using that existing configuration,
 # but automated install/repair MUST NOT alter a management uplink, NM
 # profiles, persistent networkd files, libvirt networks or bridge sysctls.
-if [[ "${default_dev}" == "${BRIDGE}" ]]; then
-  uplink="$(bridge_uplink || true)"
-  printf 'LIGHTNAS_NETWORK_MODE=bridge\nLIGHTNAS_LAN_BRIDGE=%s\nLIGHTNAS_UPLINK=%s\n' "${BRIDGE}" "${uplink}" >"${STATE_FILE}"
-  echo "LightNAS network: existing ${BRIDGE} bridge detected; preserving host and guest networking."
+# Any bridge name counts (lnbr0, virbr0, br0, ...): what matters is that the
+# default route leaves through a bridge with a real physical port, so host
+# and guests share the LAN after every reboot.
+if [[ -d "${SYSFS_NET}/${default_dev}/bridge" ]]; then
+  uplink="$(bridge_port_for "${default_dev}" || true)"
+  if [[ -z "${uplink}" ]]; then
+    printf 'LIGHTNAS_NETWORK_MODE=pending-uplink\nLIGHTNAS_LAN_BRIDGE=%s\nLIGHTNAS_NETWORK_ERROR=bridge-uplink-missing\n' \
+      "${default_dev}" >"${STATE_FILE}"
+    echo "LightNAS network: bridge ${default_dev} has no physical uplink port; guest LAN networking will wait instead of claiming a LAN bridge." >&2
+    exit 0
+  fi
+  pool_state="$(derive_managed_lan_pool "${default_dev}" || true)"
+  printf 'LIGHTNAS_NETWORK_MODE=bridge\nLIGHTNAS_LAN_BRIDGE=%s\nLIGHTNAS_UPLINK=%s\n%s\n' \
+    "${default_dev}" "${uplink}" "${pool_state}" >"${STATE_FILE}"
+  echo "LightNAS network: existing ${default_dev} bridge on ${uplink} detected; preserving host and guest networking."
   exit 0
 fi
 
