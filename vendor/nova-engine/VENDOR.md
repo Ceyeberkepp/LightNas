@@ -1,8 +1,13 @@
-# Vendored: @cyverax/nova-engine 0.1.0
+# Vendored: @cyverax/nova-engine 0.2.1
 
-- Pin: `b20758d` (`@cyverax/nova-engine@0.1.0`)
-- Source tarball: `cyverax-nova-engine-0.1.0.tgz`
-  sha256 `32d9d9be303ef934c4af845ca8c5f05a21b166bbab3e950242f8bb40126e92ae`
+- Pin: `118513c` (`@cyverax/nova-engine@0.2.1`, Ceyeberkepp/NovaEngine)
+- Source tarball: `cyverax-nova-engine-0.2.1.tgz` (`npm pack` of a clean
+  `git archive` of pin `118513c` after `tsc` build)
+  sha256 `9515615f0b194e67435b605a6a85be841748e0c422bb421f5e47f7edbe7f6238`
+- Why: v0.2.1 strictly bounds the rate-limiter key map and the
+  BoundedPipeline queue (FIFO slot reservations; queued can never exceed
+  configured capacity), directly hardening the create-jobs queue. Public
+  contract unchanged: concurrency 4, 5th concurrent creation → HTTP 429.
 - Vendored contents: `dist/` (compiled JS + types), `package.json`,
   `README.md`, `LICENSE`. TypeScript sources are not vendored; the compiled
   output is what LightNas runs, so no build step or registry access is needed
