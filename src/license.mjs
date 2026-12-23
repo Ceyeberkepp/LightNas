@@ -2,11 +2,26 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { atomic } from './storage-agent/persistence.js';
 import { dirname, resolve } from 'node:path';
 import { createPublicKey, verify as verifySignature } from 'node:crypto';
+import { loadDeviceIdentity, loadOrCreateDeviceIdentity } from './control-center-device-identity.mjs';
+import { enrollmentRequest } from './control-center-enrollment.mjs';
+import { deviceProofHeaders } from './control-center-device-proof.mjs';
 
 const receiptFile = resolve(process.env.LIGHTNAS_LICENSE_RECEIPT || '/var/lib/lightnas/license-receipt.json');
 const licenseServer = String(process.env.LIGHTNAS_LICENSE_SERVER_URL || '').trim();
 const publicKeyPem = String(process.env.LIGHTNAS_LICENSE_PUBLIC_KEY_PEM || '').trim();
 const publicKeyFile = String(process.env.LIGHTNAS_LICENSE_PUBLIC_KEY_FILE || '/etc/lightnas/license-public.pem').trim();
+// Migration flag is service configuration only. Do not enroll existing
+// appliances until all their paid transports support device-bound requests.
+const deviceEnrollmentEnabled = process.env.LIGHTNAS_CONTROL_CENTER_DEVICE_ENROLLMENT === '1';
+const deviceIdentityDirectory = resolve(dirname(receiptFile), 'device-identity');
+
+function exactControlCenterEndpoint() {
+  try {
+    const url = new URL(licenseServer);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash &&
+      url.pathname === '/api/v1/license/verify';
+  } catch { return false; }
+}
 
 function validReceiptPayload(payload, instanceId) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
@@ -105,14 +120,33 @@ function hasPaidSupport(payload) {
 
 // Never send the signed receipt to the browser. The local server uses the
 // exact signed bytes as a bearer credential only for the configured manager.
-export async function supportAuthorization({instanceId}) {
+async function entitledSupportReceipt(instanceId) {
   try {
     const receipt=JSON.parse(await readFile(receiptFile,'utf8'));
     const payload=signedReceiptPayload(receipt,instanceId,await configuredPublicKey());
     if (!hasPaidSupport(payload)) throw Error('support not entitled');
-    return receipt.payload+'.'+receipt.signature;
+    return {credential:receipt.payload+'.'+receipt.signature,payload};
   } catch {
     throw Object.assign(Error('A valid support entitlement is required.'),{status:403});
+  }
+}
+
+export async function supportAuthorization({instanceId}) {
+  return (await entitledSupportReceipt(instanceId)).credential;
+}
+
+// Both proof and bearer come from the same verified receipt snapshot. The
+// key never leaves this process; missing or unsafe identity fails closed.
+export async function supportRequestAuthorization({instanceId}) {
+  const {credential,payload}=await entitledSupportReceipt(instanceId);
+  if (!deviceEnrollmentEnabled) return {credential,proofHeaders:{}};
+  try {
+    if (!exactControlCenterEndpoint()) throw Error('Unexpected manager endpoint');
+    const {privateKey}=await loadDeviceIdentity(deviceIdentityDirectory);
+    return {credential,proofHeaders:deviceProofHeaders({privateKey,licenseId:payload.licenseId,
+      instanceId,purpose:'paid',credential})};
+  } catch {
+    throw Object.assign(Error('Device-bound support identity is unavailable. Contact your LightNAS administrator.'),{status:403});
   }
 }
 
@@ -168,6 +202,21 @@ export async function verifyLicense({ licenseKey, instanceId, version }) {
     throw Object.assign(new Error('Enter a valid license key.'), { status: 400 });
   }
 
+  if (key.startsWith('LA-') && !deviceEnrollmentEnabled) {
+    throw Object.assign(Error('This activation credential requires device enrollment.'),{status:409});
+  }
+  let request = {headers:{'Content-Type':'application/json'},body:JSON.stringify({licenseKey:key,instanceId,version})};
+  if (deviceEnrollmentEnabled) {
+    if (!exactControlCenterEndpoint()) throw Object.assign(Error('Device enrollment requires the configured Control Center activation endpoint.'),{status:409});
+    if (!/^(LN|LA)-[a-fA-F0-9]{64}$/.test(key)) throw Object.assign(Error('Enter a valid Control Center activation credential.'),{status:400});
+    try {
+      const {privateKey}=await loadOrCreateDeviceIdentity(deviceIdentityDirectory);
+      request=enrollmentRequest({privateKey,instanceId,licenseKey:key,version});
+    } catch {
+      throw Object.assign(Error('Unable to prepare appliance device enrollment.'),{status:409});
+    }
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   let body;
@@ -176,14 +225,20 @@ export async function verifyLicense({ licenseKey, instanceId, version }) {
       method: 'POST',
       redirect: 'error',
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', 'User-Agent': `LightNAS/${version}` },
-      body: JSON.stringify({ licenseKey: key, instanceId, version })
+      headers: { ...request.headers, 'User-Agent': `LightNAS/${version}` },
+      body: request.body
     });
     if (!response.ok) throw Object.assign(new Error(`License verification failed with HTTP ${response.status}.`), { status: 409 });
     body = await readBoundedLicenseResponse(response, controller.signal);
   } finally { clearTimeout(timer); }
   const receipt = { payload: body?.payload, signature: body?.signature };
-  try { signedReceiptPayload(receipt, instanceId, verificationKey); }
+  try {
+    const payload=signedReceiptPayload(receipt, instanceId, verificationKey);
+    if (deviceEnrollmentEnabled && (!['community','enterprise'].includes(payload.edition) ||
+      typeof payload.licenseId!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(payload.licenseId) || !payload.expiresAt)) {
+      throw Error('Control Center returned an incomplete device enrollment receipt.');
+    }
+  }
   catch (error) { throw Object.assign(error, { status: 409 }); }
 
   await mkdir(dirname(receiptFile), { recursive: true, mode: 0o700 });
