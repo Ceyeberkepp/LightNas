@@ -7,7 +7,7 @@ export function ldsWorkspaceMarkup(admin) {
     ${admin ? '<section class="panel ln-lds-cluster"><h2>Cluster setup &amp; health</h2><div id="lds-cluster" aria-live="polite">Checking cluster…</div></section>' : ''}
     <div class="ln-lds-runtime">
       ${admin ? '<section class="panel"><h2>Writable mount (experimental)</h2><div id="lds-live-mount" aria-live="polite"></div></section>' : ''}
-      <section class="panel"><h2>Native filesystem</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>
+      <section class="panel"><h2>Filesystem mount status</h2><div id="lds-status" aria-live="polite">Checking LDS mounts…</div></section>
     </div>
   </div>`;
 }
@@ -50,4 +50,23 @@ export function renderLdsClusterOverview(cluster) {
   <div class="ln-lds-setup">${ready ? '' :
     cluster.canInitialize === true ? '<form id="lds-initialize"><p>Creates a new LDS metadata namespace in the configured directory. No disks are formatted or enrolled.</p><label><input name="confirmed" type="checkbox" required> Initialize this LDS namespace</label> <button class="primary" type="submit">Initialize namespace</button></form>' :
     '<p>Bring all configured replicas online, then refresh to continue setup.</p>'}</div>`;
+}
+
+/** Mount inventory is an observation, not a filesystem health or I/O test. */
+export function renderLdsMountStatus(status) {
+  const available = status?.mountInventoryAvailable === true && Array.isArray(status.mounts);
+  const mounts = available ? status.mounts.filter(m => m &&
+    typeof m.mountPoint === 'string' && m.mountPoint.startsWith('/') &&
+    ['live','snapshot'].includes(m.mode) && typeof m.readOnly === 'boolean') : [];
+  const incomplete = available && mounts.length !== status.mounts.length;
+  const fuse = {present:'Detected; mount permission not verified', absent:'Not detected',
+    'not-device':'Not a character device', unknown:'Unknown'}[status?.fuseDevice] || 'Unknown';
+  const summary = !available ? 'Mount inventory unavailable' : incomplete ? 'Mount inventory incomplete' :
+    !mounts.length ? 'No LDS mounts detected' : mounts.length + (mounts.length === 1 ? ' LDS mount detected' : ' LDS mounts detected');
+  const label = m => m.mode === 'live'
+    ? (m.readOnly ? 'Read-only live namespace' : 'Read/write live namespace (experimental)')
+    : (m.readOnly ? 'Read-only snapshot' : 'Unexpected read/write snapshot');
+  return `<div class="storage-list"><article class="storage-row"><div><h3>${html(summary)}</h3><p>Observed in the LightNAS service mount namespace. Mount presence does not verify read/write I/O or replication health.</p></div></article>
+    ${mounts.map(m => `<article class="storage-row"><div><h3>${html(m.mountPoint)}</h3><p>${html(label(m))}</p></div></article>`).join('')}
+    </div><details class="ln-lds-diagnostics"><summary>Filesystem diagnostics</summary><p>Current experimental LDS mounts use Linux FUSE as their operating-system interface. This is not a native kernel filesystem driver.</p><p>Linux FUSE device: ${html(fuse)}</p></details>`;
 }
