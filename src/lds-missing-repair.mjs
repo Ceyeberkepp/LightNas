@@ -1,8 +1,9 @@
 import {createHash} from 'node:crypto';
+import {validLdsReplicaCount} from './lds-replica-set.mjs';
 // Experimental missing-replica repair only. No overwrite, deletion or metadata changes.
 // Caller supplies an already authorized fixed placement; this is not a placement authority.
 export async function repairMissingChunk(id,nodes){
- if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id)||!Array.isArray(nodes)||nodes.length<3||nodes.length%2!==1)throw Error('invalid repair scope');
+ if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id)||!Array.isArray(nodes)||!validLdsReplicaCount(nodes.length))throw Error('invalid repair scope');
  if(nodes.some(n=>!n||typeof n.id!=='string'||!n.id||typeof n.domain!=='string'||!n.domain||typeof n.store?.get!=='function'||typeof n.store?.put!=='function')||new Set(nodes.map(n=>n.id)).size!==nodes.length||new Set(nodes.map(n=>n.domain)).size!==nodes.length)throw Error('invalid repair placement');
  const hash=b=>createHash('sha256').update(b).digest('hex');
  const observations=await Promise.all(nodes.map(async n=>{

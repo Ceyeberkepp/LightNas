@@ -45,3 +45,27 @@ test('real stores distinguish corruption from missing replicas without overwriti
  assert.deepEqual(repaired.results.map(x=>x.status),['healthy','repaired','corrupt']);
  await assert.rejects(nodes[2].store.get(id),{code:'LDS_CHECKSUM_MISMATCH'});
 });
+
+test('an initialized pair restores its missing copy without altering the survivor',async()=>{
+ const source=node('a',bytes),destination=node('b');
+ const repaired=await repairMissingChunk(id,[source,destination]);
+ assert.deepEqual(repaired.results,[{node:'a',status:'healthy'},{node:'b',status:'repaired'}]);
+ assert.equal(repaired.healthy,2);
+ assert.deepEqual(await destination.store.get(id),bytes);
+ assert.equal(source.writes,0);
+ assert.equal(destination.writes,1);
+ await repairMissingChunk(id,[source,destination]);
+ assert.equal(destination.writes,1);
+});
+
+test('a pair does not overwrite corruption or copy from an unverified source',async()=>{
+ const damaged=Buffer.from('damaged');
+ const survivor=node('a',bytes),corrupt=node('b',damaged),missing=node('c');
+ const result=await repairMissingChunk(id,[survivor,corrupt]);
+ assert.deepEqual(result.results.map(x=>x.status),['healthy','corrupt']);
+ assert.equal(corrupt.writes,0);
+ assert.deepEqual(await corrupt.store.get(id),damaged);
+ await assert.rejects(repairMissingChunk(id,[corrupt,missing]),/no verified repair source/);
+ assert.equal(missing.writes,0);
+ await assert.rejects(repairMissingChunk(id,[survivor]),/invalid repair scope/);
+});
