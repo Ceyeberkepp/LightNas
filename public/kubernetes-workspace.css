@@ -1,7 +1,7 @@
 .ln-kube-workspace { display:grid; gap:14px; min-width:0; }
 .ln-kube-workspace [hidden] { display:none !important; }
 .ln-kube-banner,.ln-kube-card,.ln-kube-metric { border:1px solid var(--line); border-radius:12px; background:var(--panel); min-width:0; padding:1rem; }
-.ln-kube-banner { border-inline-start:3px solid var(--accent); background:var(--panel-2); }
+.ln-kube-banner { border-inline-start:3px solid var(--accent); background:var(--panel-2); background:color-mix(in srgb,var(--panel) 58%,var(--panel-2)); }
 .ln-kube-banner h2 { margin:.28rem 0; } .ln-kube-banner p { margin:.55rem 0; }
 .ln-kube-live { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
 .ln-kube-kicker { color:var(--muted); font-size:.74rem; font-weight:700; text-transform:uppercase; letter-spacing:.055em; }
@@ -11,6 +11,7 @@
 .ln-kube-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
 .ln-kube-metric strong { display:block; font-size:1.55rem; margin:.35rem 0; }
 .ln-kube-inventory,.ln-kube-setup { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; align-items:start; }
+.ln-kube-metric { background:color-mix(in srgb,var(--panel) 76%,var(--panel-2)); }
 .ln-kube-card h3 { margin:0 0 .7em; }
 .ln-kube-scroll { overflow:auto; }
 .ln-kube-scroll table { width:100%; border-collapse:collapse; }

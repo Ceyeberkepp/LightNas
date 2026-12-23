@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { request as httpsRequest } from 'node:https';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { complianceReadiness } from '../src/compliance-readiness.mjs';
@@ -36,12 +37,27 @@ function request(server, ca, version, path, {cookie, body} = {}) {
 
 test('administrator readiness API reports real TLS 1.2 and 1.3 handshakes', async context => {
   const directory = await mkdtemp(join(tmpdir(),'lightnas-compliance-tls-'));
-  const previousDataFile = process.env.NAS_DATA_FILE;
+  const {privateKey,publicKey} = generateKeyPairSync('ed25519');
+  const receiptPath = join(directory,'receipt.json');
+  const environment = {
+    NAS_DATA_FILE: join(directory,'state.json'),
+    NAS_SHARE_ROOT: join(directory,'shares'),
+    LIGHTNAS_HOST_SOCKET: join(directory,'absent-host.sock'),
+    LIGHTNAS_STORAGE_AGENT_SOCKET: join(directory,'absent-storage-agent.sock'),
+    LIGHTNAS_LICENSE_RECEIPT: receiptPath,
+    LIGHTNAS_LICENSE_PUBLIC_KEY_PEM: publicKey.export({type:'spki',format:'pem'}),
+    LIGHTNAS_LICENSE_SERVER_URL: '',
+    LIGHTNAS_UPDATE_MANIFEST_URL: '',
+  };
+  const previous = Object.fromEntries(Object.keys(environment).map(key => [key,process.env[key]]));
+  Object.assign(process.env,environment);
   let server;
   context.after(async () => {
     if (server?.listening) await new Promise(resolve => server.close(resolve));
-    if (previousDataFile === undefined) delete process.env.NAS_DATA_FILE;
-    else process.env.NAS_DATA_FILE = previousDataFile;
+    for (const [key,value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await rm(directory, {recursive:true,force:true});
   });
   const certPath = join(directory,'cert.pem');
@@ -49,7 +65,6 @@ test('administrator readiness API reports real TLS 1.2 and 1.3 handshakes', asyn
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
     '-addext','subjectAltName=IP:127.0.0.1','-keyout',keyPath,'-out',certPath],{stdio:'ignore'});
   const [cert,key] = await Promise.all([readFile(certPath),readFile(keyPath)]);
-  process.env.NAS_DATA_FILE = join(directory,'state.json');
   const { createServer } = await import('../src/server.mjs');
   server = createServer({tls:{cert,key,minVersion:'TLSv1.2'}});
   await new Promise((resolve,reject) => server.once('error',reject).listen(0,'127.0.0.1',resolve));
@@ -60,6 +75,23 @@ test('administrator readiness API reports real TLS 1.2 and 1.3 handshakes', asyn
   }});
   assert.equal(setup.status,201);
   const cookie = setup.headers['set-cookie'][0].split(';')[0];
+  const blocked = await request(server,cert,'TLSv1.3',path,{cookie});
+  assert.equal(blocked.status,403);
+  assert.equal(blocked.body.code,'FEATURE_LOCKED');
+  const license = await request(server,cert,'TLSv1.3','/api/license',{cookie});
+  assert.equal(license.status,200);
+  assert.ok(license.body.instanceId);
+  async function installReceipt(features) {
+    const payload = Buffer.from(JSON.stringify({instanceId:license.body.instanceId,
+      edition:'enterprise',expiresAt:new Date(Date.now()+300000).toISOString(),features}));
+    await writeFile(receiptPath,JSON.stringify({payload:payload.toString('base64url'),
+      signature:sign(null,payload,privateKey).toString('base64url')}),{mode:0o600});
+  }
+  await installReceipt({branding:true});
+  const otherFeature = await request(server,cert,'TLSv1.3',path,{cookie});
+  assert.equal(otherFeature.status,403);
+  assert.equal(otherFeature.body.code,'FEATURE_LOCKED');
+  await installReceipt({compliance_assessments:true});
   for (const version of ['TLSv1.2','TLSv1.3']) {
     const scan = await request(server,cert,version,path,{cookie});
     assert.equal(scan.status,200);
