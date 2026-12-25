@@ -13,14 +13,27 @@ esac
 apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends build-essential python3 ca-certificates curl xz-utils pkg-config
 stage="$(mktemp -d)"
 trap 'rm -rf "${stage}"' EXIT
-curl --proto '=https' --tlsv1.2 -fsSL https://nodejs.org/dist/index.tab -o "${stage}/index.tab"
-version="$(awk '$1 ~ /^v22[.][0-9]+[.][0-9]+$/ {print $1; exit}' "${stage}/index.tab")"
+# Optional curated CI override requires both a maintained line version and
+# exact source checksum; default appliance resolution remains unchanged.
+pinned_version="${LIGHTNAS_RUNTIME_SOURCE_VERSION:-}"
+pinned_sha="${LIGHTNAS_RUNTIME_SOURCE_SHA256:-}"
+if [[ -n "${pinned_version}" || -n "${pinned_sha}" ]]; then
+  [[ "${pinned_version}" =~ ^v22\.[0-9]+\.[0-9]+$ && "${pinned_sha}" =~ ^[0-9a-f]{64}$ ]] ||
+    { echo 'Invalid or incomplete reviewed Node source pin.' >&2; exit 1; }
+  version="${pinned_version}"
+else
+  curl --proto '=https' --tlsv1.2 -fsSL https://nodejs.org/dist/index.tab -o "${stage}/index.tab"
+  version="$(awk '$1 ~ /^v22[.][0-9]+[.][0-9]+$/ {print $1; exit}' "${stage}/index.tab")"
+fi
 [[ "${version}" =~ ^v22\.[0-9]+\.[0-9]+$ ]] || { echo 'Cannot resolve maintained Node 22 source release.' >&2; exit 1; }
 archive="node-${version}.tar.xz"
 curl --proto '=https' --tlsv1.2 -fsSL "https://nodejs.org/dist/${version}/SHASUMS256.txt" -o "${stage}/SHASUMS256.txt"
 curl --proto '=https' --tlsv1.2 -fsSL "https://nodejs.org/dist/${version}/${archive}" -o "${stage}/${archive}"
 expected="$(awk -v name="${archive}" '$2==name {print $1}' "${stage}/SHASUMS256.txt")"
 [[ "${expected}" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing Node source checksum.' >&2; exit 1; }
+if [[ -n "${pinned_sha}" && "${expected}" != "${pinned_sha}" ]]; then
+  echo 'Official Node checksum does not match the reviewed source pin.' >&2; exit 1
+fi
 printf '%s  %s\n' "${expected}" "${stage}/${archive}" | sha256sum -c -
 tar -xJf "${stage}/${archive}" --no-same-owner -C "${stage}"
 cd "${stage}/node-${version}"
@@ -29,8 +42,11 @@ options=(--dest-cpu="${node_cpu}" --prefix="${prefix}")
 if [[ "${architecture}" == armel ]]; then options+=(--with-arm-float-abi=soft --with-arm-fpu=vfp); fi
 # Use portable OpenSSL C paths on 32-bit x86 and ARMv6: upstream generated
 # assembly can reject the toolchain or require instructions absent on old CPUs.
+# On RISC-V, Node 22's bundled OpenSSL assembly dispatch falls back to
+# linux-x86_64; the upstream no-asm dispatch has an explicit linux64-riscv64
+# target. Use the maintained portable implementation, not x86 flags/objects.
 # This retains cryptography/features; it only trades acceleration for portability.
-if [[ "${architecture}" == i386 || "${architecture}" == armel ]]; then options+=(--openssl-no-asm); fi
+if [[ "${architecture}" == i386 || "${architecture}" == armel || "${architecture}" == riscv64 ]]; then options+=(--openssl-no-asm); fi
 # V8's ia32 target already requires SSE2. Its bundled zlib C sources need
 # the same baseline explicitly; Debian i386 GCC otherwise omits SSE2 for C.
 if [[ "${architecture}" == i386 ]]; then

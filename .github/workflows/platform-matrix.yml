@@ -16,7 +16,9 @@ permissions:
 jobs:
   native-runtime:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # RISC-V may need a complete maintained source build under QEMU.
+    # Keep the existing job identity and bounded runner maximum.
+    timeout-minutes: ${{ matrix.architecture == 'riscv64' && 360 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -48,12 +50,36 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.architecture }}
         run: |
           docker run --rm --platform "$TARGET_PLATFORM" -e EXPECTED_ARCH -v "$PWD:/source:ro" "$TARGET_IMAGE" bash -ec '
-            apt-get update
+            if [ "$EXPECTED_ARCH" = riscv64 ]; then
+              # Fail on any stale/unavailable mirror or signature failure.
+              apt-get -o APT::Update::Error-Mode=any -o Acquire::Check-Valid-Until=true -o Acquire::AllowInsecureRepositories=false update
+            else
+              apt-get update
+            fi
             apt-get install -y --no-install-recommends python3 curl openssl util-linux
-            if ! command -v node >/dev/null; then apt-get install -y nodejs npm; fi
+            if [ "$EXPECTED_ARCH" = riscv64 ]; then
+              test "$(dpkg --print-architecture)" = riscv64
+              # Signed rolling metadata must have been refreshed successfully.
+              # A solver conflict is not a reason to skip native qualification.
+              if apt-get --simulate --no-install-recommends install nodejs npm; then
+                apt-get install -y --no-install-recommends nodejs npm
+              else
+                echo "RISC-V distribution runtime dependency set is unsatisfiable; building curated upstream Node source."
+              fi
+            elif ! command -v node >/dev/null; then
+              apt-get install -y nodejs npm
+            fi
             cp -a /source /work
             cd /work
             python3 scripts/platform-preflight.py --architecture "$EXPECTED_ARCH"
+            if [ "$EXPECTED_ARCH" = riscv64 ] && ! command -v node >/dev/null; then
+              # Review and rotate the source pin with upstream Node22 security
+              # releases; do not silently accept a different archive.
+              LIGHTNAS_ARCH=riscv64 LIGHTNAS_RUNTIME_BUILD_JOBS=2 \
+                LIGHTNAS_RUNTIME_SOURCE_VERSION=v22.24.0 \
+                LIGHTNAS_RUNTIME_SOURCE_SHA256=96126a642227a60dc2c2b30d8ded771141da9e126903618e6ce2a6ac6d452102 \
+                bash scripts/build-node-runtime.sh
+            fi
             LIGHTNAS_ARCH="$EXPECTED_ARCH" bash scripts/install-node-runtime.sh
             npm install --omit=dev --no-audit --no-fund
             node --test test/platform-qualification.test.mjs test/kubernetes.test.mjs

@@ -6,6 +6,7 @@ on:
     paths:
       - 'iso/**'
       - 'src/**'
+      - 'vendor/nova-engine/**'
       - 'public/**'
       - 'config/**'
       - '.github/workflows/build-iso.yml'
@@ -14,6 +15,7 @@ on:
       - 'scripts/provision-control-center.py'
       - 'test/test_control_center_provisioning.py'
       - 'test/iso-qemu-install.py'
+      - 'test/iso-runtime-payload.test.mjs'
       - 'scripts/lightnas-network-*.py'
       - 'scripts/lightnas-network-wizard.sh'
       - 'public/assets/lightnas-logo.png'
