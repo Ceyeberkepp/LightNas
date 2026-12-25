@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, cp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, cp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,9 +59,30 @@ test('actual ISO payload stages exact pinned queue runtime and its production HT
   probe.listen(0,'127.0.0.1'); await once(probe,'listening');
   const port = probe.address().port;
   await new Promise(resolve=>probe.close(resolve));
-  const child = spawn(process.execPath,[join(payload,'src/server.mjs')],{
-    cwd:payload, env:{PATH:process.env.PATH,HOME:directory,NODE_ENV:'production',NAS_HOST:'127.0.0.1',NAS_PORT:String(port),NAS_DATA_FILE:join(directory,'state.json'),LIGHTNAS_HOST_SOCKET:join(directory,'missing-host-agent.sock'),LIGHTNAS_TLS_CERT_FILE:join(directory,'cert.pem'),LIGHTNAS_TLS_KEY_FILE:join(directory,'key.pem')},
-    stdio:['ignore','pipe','pipe']
+  // Production defaults point at appliance state under /var/lib and /etc.
+  // Explicitly redirect every configured service data path and deny out-of-
+  // fixture file reads/writes and host subprocesses with Node permissions.
+  const fixtureEnv = {
+    PATH:process.env.PATH,HOME:directory,NODE_ENV:'production',
+    NAS_HOST:'127.0.0.1',NAS_PORT:String(port),NAS_DATA_FILE:join(directory,'state.json'),
+    LIGHTNAS_HOST_SOCKET:join(directory,'missing-host-agent.sock'),
+    LIGHTNAS_TLS_CERT_FILE:join(directory,'cert.pem'),LIGHTNAS_TLS_KEY_FILE:join(directory,'key.pem'),
+    LIGHTNAS_MIGRATION_RESUME_DIR:join(directory,'imports','resumable'),
+    LIGHTNAS_MIGRATION_IMPORT_DIR:join(directory,'imports','incoming'),
+    LIGHTNAS_MIGRATION_STAGING_DIR:join(directory,'imports','verified'),
+    LIGHTNAS_VM_VERIFY_ROOTS:join(directory,'storage'),
+    LIGHTNAS_VM_ISO_DIR:join(directory,'vm-images'),
+    LIGHTNAS_LOCAL_STORAGE_ROOT:join(directory,'storage','local'),
+    LIGHTNAS_CATALOG_CACHE_DIR:join(directory,'catalogs'),
+    LIGHTNAS_COMMUNITY_APP_DIR:join(directory,'apps','community'),
+    LIGHTNAS_LICENSE_RECEIPT:join(directory,'license-receipt.json'),
+    LIGHTNAS_LICENSE_PUBLIC_KEY_FILE:join(directory,'missing-license-key.pem'),
+    LIGHTNAS_FEATURE_GATES_FILE:join(directory,'missing-feature-gates.json'),
+    LIGHTNAS_STORAGE_AGENT_TOKEN_FILE:join(directory,'missing-storage-agent.token'),
+    LIGHTNAS_NOVNC_ROOT:join(directory,'novnc')
+  };
+  const child = spawn(process.execPath,['--permission',`--allow-fs-read=${directory}`,`--allow-fs-write=${directory}`,join(payload,'src/server.mjs')],{
+    cwd:payload, env:fixtureEnv, stdio:['ignore','pipe','pipe']
   });
   let logs='';
   child.stdout.on('data',chunk=>{logs+=chunk;}); child.stderr.on('data',chunk=>{logs+=chunk;});
@@ -82,6 +103,7 @@ test('actual ISO payload stages exact pinned queue runtime and its production HT
     }
     assert.equal(result?.status,200,logs);
     assert.equal(result?.body?.setupRequired,true);
+    assert.equal((await stat(fixtureEnv.LIGHTNAS_MIGRATION_RESUME_DIR)).isDirectory(),true);
     assert.equal(result?.body?.version,JSON.parse(await readFile(join(payload,'package.json'),'utf8')).version);
   } finally {
     child.kill('SIGTERM');
