@@ -13,14 +13,27 @@ esac
 apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends build-essential python3 ca-certificates curl xz-utils pkg-config
 stage="$(mktemp -d)"
 trap 'rm -rf "${stage}"' EXIT
-curl --proto '=https' --tlsv1.2 -fsSL https://nodejs.org/dist/index.tab -o "${stage}/index.tab"
-version="$(awk '$1 ~ /^v22[.][0-9]+[.][0-9]+$/ {print $1; exit}' "${stage}/index.tab")"
+# Optional curated CI override requires both a maintained line version and
+# exact source checksum; default appliance resolution remains unchanged.
+pinned_version="${LIGHTNAS_RUNTIME_SOURCE_VERSION:-}"
+pinned_sha="${LIGHTNAS_RUNTIME_SOURCE_SHA256:-}"
+if [[ -n "${pinned_version}" || -n "${pinned_sha}" ]]; then
+  [[ "${pinned_version}" =~ ^v22\.[0-9]+\.[0-9]+$ && "${pinned_sha}" =~ ^[0-9a-f]{64}$ ]] ||
+    { echo 'Invalid or incomplete reviewed Node source pin.' >&2; exit 1; }
+  version="${pinned_version}"
+else
+  curl --proto '=https' --tlsv1.2 -fsSL https://nodejs.org/dist/index.tab -o "${stage}/index.tab"
+  version="$(awk '$1 ~ /^v22[.][0-9]+[.][0-9]+$/ {print $1; exit}' "${stage}/index.tab")"
+fi
 [[ "${version}" =~ ^v22\.[0-9]+\.[0-9]+$ ]] || { echo 'Cannot resolve maintained Node 22 source release.' >&2; exit 1; }
 archive="node-${version}.tar.xz"
 curl --proto '=https' --tlsv1.2 -fsSL "https://nodejs.org/dist/${version}/SHASUMS256.txt" -o "${stage}/SHASUMS256.txt"
 curl --proto '=https' --tlsv1.2 -fsSL "https://nodejs.org/dist/${version}/${archive}" -o "${stage}/${archive}"
 expected="$(awk -v name="${archive}" '$2==name {print $1}' "${stage}/SHASUMS256.txt")"
 [[ "${expected}" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing Node source checksum.' >&2; exit 1; }
+if [[ -n "${pinned_sha}" && "${expected}" != "${pinned_sha}" ]]; then
+  echo 'Official Node checksum does not match the reviewed source pin.' >&2; exit 1
+fi
 printf '%s  %s\n' "${expected}" "${stage}/${archive}" | sha256sum -c -
 tar -xJf "${stage}/${archive}" --no-same-owner -C "${stage}"
 cd "${stage}/node-${version}"
