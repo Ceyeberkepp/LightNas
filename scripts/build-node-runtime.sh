@@ -42,8 +42,11 @@ options=(--dest-cpu="${node_cpu}" --prefix="${prefix}")
 if [[ "${architecture}" == armel ]]; then options+=(--with-arm-float-abi=soft --with-arm-fpu=vfp); fi
 # Use portable OpenSSL C paths on 32-bit x86 and ARMv6: upstream generated
 # assembly can reject the toolchain or require instructions absent on old CPUs.
+# On RISC-V, Node 22's bundled OpenSSL assembly dispatch falls back to
+# linux-x86_64; the upstream no-asm dispatch has an explicit linux64-riscv64
+# target. Use the maintained portable implementation, not x86 flags/objects.
 # This retains cryptography/features; it only trades acceleration for portability.
-if [[ "${architecture}" == i386 || "${architecture}" == armel ]]; then options+=(--openssl-no-asm); fi
+if [[ "${architecture}" == i386 || "${architecture}" == armel || "${architecture}" == riscv64 ]]; then options+=(--openssl-no-asm); fi
 # V8's ia32 target already requires SSE2. Its bundled zlib C sources need
 # the same baseline explicitly; Debian i386 GCC otherwise omits SSE2 for C.
 if [[ "${architecture}" == i386 ]]; then
