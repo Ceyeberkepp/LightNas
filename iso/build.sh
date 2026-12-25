@@ -424,6 +424,13 @@ cp -a \
   "${REPO_ROOT}/package.json" \
   config/includes.chroot/opt/lightnas/
 
+# Runtime creation jobs import this pinned, already-compiled Nova Engine
+# package directly. It is not installed by npm or provided by Debian.
+test -s "${REPO_ROOT}/vendor/nova-engine/package.json"
+test -s "${REPO_ROOT}/vendor/nova-engine/dist/index.js"
+install -d config/includes.chroot/opt/lightnas/vendor
+cp -a "${REPO_ROOT}/vendor/nova-engine" config/includes.chroot/opt/lightnas/vendor/
+
 # Stage only public trust anchors, not a license receipt, private key or identity.
 cc_required=()
 [[ "${LIGHTNAS_REQUIRE_CONTROL_CENTER:-0}" != 1 && -z "${LIGHTNAS_CONTROL_CENTER_PROFILE:-}" ]] || cc_required+=(--required)
@@ -1039,6 +1046,12 @@ if [[ -f /opt/lightnas/package-lock.json ]]; then
 else
   npm --prefix /opt/lightnas install --omit=dev --no-audit --no-fund --prefer-offline
 fi
+
+#
+# Verify actual transitive ESM linkage in the chroot, not just that an entry
+# file exists. Importing the queue module neither creates jobs nor starts a
+# service, and catches missing vendored siblings before the ISO is built.
+(cd /opt/lightnas && node --input-type=module -e 'import {readFileSync} from "node:fs"; import {RuntimeCreateJobs} from "./src/runtime-create-jobs.mjs"; const q = new RuntimeCreateJobs(); const pinned = JSON.parse(readFileSync("./vendor/nova-engine/package.json", "utf8")).version; if (!pinned || q.stats().engineVersion !== pinned) throw Error("Unexpected Nova Engine version in ISO");')
 
 #
 # ------------------------------------------------------------
