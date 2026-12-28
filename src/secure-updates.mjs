@@ -90,6 +90,18 @@ export async function checkSignedUpdates({ currentVersion, edition = 'community'
     if (p.product !== 'lightnas-nas' || p.tier !== tier || p.channel !== selectedChannel || p.arch !== arch || p.platform !== platform) throw new Error('Manifest does not match device or edition.');
     if (!Number.isFinite(Date.parse(p.expiresAt)) || Date.parse(p.expiresAt) <= Date.now()) throw new Error('Update metadata expired.');
     const a = parseReleaseVersion(p.version);
+    // Older check-only feeds did not include package metadata. When present,
+    // bind the package to the already verified scope before advertising it.
+    if (Object.hasOwn(p, 'artifact')) {
+      const artifact = p.artifact;
+      if (typeof artifact?.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(artifact.sha256) ||
+          !Number.isSafeInteger(artifact.bytes) || artifact.bytes < 1) {
+        throw new Error('Invalid signed package digest or byte count.');
+      }
+      const path = [tier, selectedChannel, platform, arch, p.version,
+        'lightnas-' + artifact.sha256 + '.tar.gz'].join('/');
+      if (artifact.path !== path) throw new Error('Signed package path does not match the release scope.');
+    }
     let b;
     try { b = parseReleaseVersion(currentVersion); }
     catch { throw new Error('Installed version cannot be compared safely.'); }
