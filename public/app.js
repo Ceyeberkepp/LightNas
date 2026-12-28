@@ -2584,6 +2584,23 @@ function refreshVisibleLicenseSummary() {
     const field = $(`[data-license-status="${key}"]`);
     if (field) field.textContent = value;
   }
+  refreshEnterpriseReporting();
+}
+
+let enterpriseReportingPending = false;
+function refreshEnterpriseReporting() {
+  const button = $('[data-enterprise-reporting]');
+  if (!button) return;
+  const reporting = state.license?.enterpriseReporting;
+  const enabled = reporting?.enabled === true;
+  button.disabled = enterpriseReportingPending || (!enabled && reporting?.available !== true);
+  button.textContent = enabled ? 'Turn reporting off' : 'Turn reporting on';
+  const status = $('[data-enterprise-reporting-status]');
+  if (status) status.textContent = !reporting ? 'Reporting status unavailable'
+    : enabled && reporting.available ? 'Reporting enabled'
+    : enabled ? 'Reporting paused'
+    : reporting.available ? 'Reporting off'
+    : 'Reporting off. Verified Enterprise and Control Center required.';
 }
 
 function softwareSummary(software) {
@@ -2843,6 +2860,12 @@ function settingsView() {
           <button class="secondary" type="submit" ${licenseVerificationPending ? 'disabled' : ''}>Verify edition</button>
           <div class="form-error" role="alert"></div>
         </form>` : ''}
+        ${canSoftwareManage ? `<div class="module-note">
+          <b>Enterprise health reporting</b>
+          <p>Share agent version, confirmed physical CPU socket count, and basic service health with your configured Control Center. No file or workload names are sent.</p>
+          <p data-enterprise-reporting-status role="status"></p>
+          <button class="secondary" type="button" data-enterprise-reporting disabled>Turn reporting on</button>
+        </div>` : ''}
         <p class="module-note"><b>Update repository:</b> <span data-software-status="message">${escapeHtml(displayedSoftware.message)}</span> Community NAS functions remain available without a paid activation. Premium and Enterprise activation requires a configured HTTPS license server and a valid signed receipt. Existing license terms remain in effect until updated and approved.</p>
         </div>
       </section>` : ''}
@@ -3672,6 +3695,26 @@ function bindViewActions() {
       await request('/api/software/update', { method:'POST', body:'{}' });
       toast('Update started. LightNAS will restart when installation finishes.');
     } catch (error) { toast(error.message); event.currentTarget.disabled = false; }
+  });
+  refreshEnterpriseReporting();
+  $('[data-enterprise-reporting]', $('#content'))?.addEventListener('click', async event => {
+    if (enterpriseReportingPending || event.currentTarget.disabled) return;
+    const enabled = state.license?.enterpriseReporting?.enabled !== true;
+    enterpriseReportingPending = true;
+    softwareLicenseRevision++;
+    softwareLicenseLoad = null;
+    refreshEnterpriseReporting();
+    try {
+      state.license = await request('/api/license/enterprise-reporting', {method:'POST', body:JSON.stringify({enabled})});
+      softwareLicenseRevision++;
+      softwareLicenseLoad = null;
+      toast(enabled ? 'Enterprise health reporting enabled.' : 'Enterprise health reporting turned off.');
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      enterpriseReportingPending = false;
+      refreshVisibleLicenseSummary();
+    }
   });
   $('[data-license-form]', $('#content'))?.addEventListener('submit', async event => {
     event.preventDefault();
